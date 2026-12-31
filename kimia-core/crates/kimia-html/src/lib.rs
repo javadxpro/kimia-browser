@@ -7,10 +7,10 @@
 //! consumption (named subset + numeric decimal/hex with the WHATWG
 //! Windows-1252 mapping for 0x80..0x9F).
 //!
-//! Deliberate gaps (see kimia-core/README.md): the script-data escaped
-//! states (script content is matched with plain RAWTEXT rules) and
-//! CDATA sections in foreign content (treated as bogus comments, which
-//! is correct for HTML content). Tree construction lives in `kimia-dom`.
+//! Deliberate gap (see kimia-core/README.md): CDATA sections in
+//! foreign content (treated as bogus comments, which is correct for
+//! HTML content). Script-data escaped states are implemented.
+//! Tree construction lives in `kimia-dom`.
 
 mod entities;
 
@@ -84,6 +84,9 @@ pub struct Tokenizer {
     // (tag name, is_rcdata). Consumed at the top of the run loop.
     pending_raw: Option<(String, bool)>,
     raw_tag: String,
+    /// Script-data escape level: 0 = plain script data, 1 = escaped
+    /// (after `<!--`), 2 = double-escaped (after a nested `<script`).
+    script_escape: u8,
 }
 
 impl Tokenizer {
@@ -104,6 +107,7 @@ impl Tokenizer {
             doctype_name: String::new(),
             pending_raw: None,
             raw_tag: String::new(),
+            script_escape: 0,
         }
     }
 
@@ -739,7 +743,19 @@ impl Tokenizer {
                     }
                 },
                 State::Rawtext | State::Rcdata => {
-                    if self.at_raw_end_tag() {
+                    // Script-data escaped states: `<!--` escapes, a
+                    // nested `<script` double-escapes, and `</script>`
+                    // in the double-escaped state only drops back to
+                    // escaped instead of closing the element.
+                    if state == State::Rawtext && self.raw_tag == "script" {
+                        match self.script_escape {
+                            0 if self.at_script_comment_start() => self.script_escape = 1,
+                            1 if self.at_script_start_keyword() => self.script_escape = 2,
+                            2 if self.at_raw_end_tag() => self.script_escape = 1,
+                            _ => {}
+                        }
+                    }
+                    if self.at_raw_end_tag() && self.script_escape != 2 {
                         self.flush_text();
                         self.bump(); // '<'
                         self.bump(); // '/'
@@ -772,6 +788,7 @@ impl Tokenizer {
                         if closed {
                             self.emit_tag();
                         }
+                        self.script_escape = 0;
                         state = State::Data;
                     } else if state == State::Rcdata && c == '&' {
                         self.bump();
@@ -821,6 +838,33 @@ impl Tokenizer {
             }
         }
         match self.peek_at(2 + name_len) {
+            None => true,
+            Some(c) => matches!(c, '\t' | '\n' | '\x0C' | ' ' | '/' | '>'),
+        }
+    }
+
+    /// True when the input at the cursor starts with `<!--`.
+    fn at_script_comment_start(&self) -> bool {
+        self.peek() == Some('<')
+            && self.peek_at(1) == Some('!')
+            && self.peek_at(2) == Some('-')
+            && self.peek_at(3) == Some('-')
+    }
+
+    /// True when the input at the cursor is a `<script` start-tag
+    /// opener: `<' + "script"` (case-insensitive) followed by tab,
+    /// LF, FF, space, `/`, `>` or EOF.
+    fn at_script_start_keyword(&self) -> bool {
+        if self.peek() != Some('<') {
+            return false;
+        }
+        for (i, k) in b"script".iter().enumerate() {
+            match self.peek_at(1 + i) {
+                Some(c) if c.to_ascii_lowercase() == (*k as char) => {}
+                _ => return false,
+            }
+        }
+        match self.peek_at(1 + "script".len()) {
             None => true,
             Some(c) => matches!(c, '\t' | '\n' | '\x0C' | ' ' | '/' | '>'),
         }
@@ -1225,6 +1269,60 @@ mod tests {
                     name: "a".to_string(),
                     attributes: vec![("title".to_string(), "\u{AC}".to_string())],
                     self_closing: false
+                },
+                Token::Eof,
+            ]
+        );
+    }
+
+
+    #[test]
+    fn script_data_double_escaped() {
+        // Inside a double-escaped script, the inner </script> is text.
+        assert_eq!(
+            Tokenizer::tokenize("<script><!--<script></script>--></script>after"),
+            vec![
+                Token::StartTag {
+                    name: "script".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("<!--<script></script>-->".to_string()),
+                Token::EndTag {
+                    name: "script".to_string()
+                },
+                Token::Character("after".to_string()),
+                Token::Eof,
+            ]
+        );
+        // In the merely escaped state, </script> still closes.
+        assert_eq!(
+            Tokenizer::tokenize("<script><!--</script>"),
+            vec![
+                Token::StartTag {
+                    name: "script".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("<!--".to_string()),
+                Token::EndTag {
+                    name: "script".to_string()
+                },
+                Token::Eof,
+            ]
+        );
+        // And a plain script is unaffected by the escape machinery.
+        assert_eq!(
+            Tokenizer::tokenize("<script>1 < 2</script>"),
+            vec![
+                Token::StartTag {
+                    name: "script".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("1 < 2".to_string()),
+                Token::EndTag {
+                    name: "script".to_string()
                 },
                 Token::Eof,
             ]

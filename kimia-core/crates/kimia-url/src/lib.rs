@@ -10,8 +10,7 @@
 //! Deliberate subset gaps (tracked in kimia-core/README.md): the
 //! UTS-46 mapping tables (domain-to-ASCII here is a subset: Unicode
 //! lowercasing, punycode conversion per RFC 3492, and A-label
-//! validation), drive letters for `file:` URLs, and implementation
-//! quirks beyond the standard.
+//! validation) and implementation quirks beyond the standard.
 
 mod punycode;
 
@@ -97,6 +96,12 @@ impl Url {
                 .map(|segment| percent_encode(segment, EncodeSet::Path))
                 .collect();
             out.push_str(&encoded_path.join("/"));
+            if self.scheme == "file"
+                && self.path.len() == 1
+                && is_windows_drive_letter(&self.path[0])
+            {
+                out.push('/');
+            }
         }
         if let Some(q) = &self.query {
             out.push('?');
@@ -238,6 +243,9 @@ fn parse_absolute(scheme: &str, rest: &str) -> Result<Url, ParseError> {
     };
 
     if special {
+        if scheme == "file" {
+            return parse_file_url(main, query, fragment);
+        }
         // Special schemes ignore any number of leading '/' and '\'.
         let trimmed = main.trim_start_matches(['/', '\\']);
         let (authority, path_str) = split_authority_path(trimmed, true);
@@ -249,7 +257,7 @@ fn parse_absolute(scheme: &str, rest: &str) -> Result<Url, ParseError> {
         url.password = pass;
         url.host = host;
         url.port = port;
-        url.path = parse_path(&path_str, true, &[]);
+        url.path = parse_path(&path_str, true, &[], false);
         return Ok(url);
     }
 
@@ -260,7 +268,7 @@ fn parse_absolute(scheme: &str, rest: &str) -> Result<Url, ParseError> {
         url.password = pass;
         url.host = host;
         url.port = port;
-        url.path = parse_path(&path_str, false, &[]);
+        url.path = parse_path(&path_str, false, &[], false);
         return Ok(url);
     }
 
@@ -297,13 +305,25 @@ fn resolve_relative(input: &str, base: &Url) -> Result<Url, ParseError> {
     let mut url = base.clone();
     url.query = query;
     url.fragment = fragment;
+    let file_base = base.scheme == "file";
+    if file_base {
+        // A drive-letter path replaces the whole path (the host is
+        // inherited from the base).
+        let bs = char::from(92u8);
+        let trimmed = main.trim_start_matches(['/', bs]);
+        let first_seg_end = trimmed.find(['/', bs]).unwrap_or(trimmed.len());
+        if is_windows_drive_letter(&trimmed[..first_seg_end]) {
+            url.path = parse_path(trimmed, true, &[], true);
+            return Ok(url);
+        }
+    }
     let starts_abs = main.starts_with('/') || (special && main.starts_with('\\'));
     if starts_abs {
-        url.path = parse_path(&main, special, &[]);
+        url.path = parse_path(&main, special, &[], file_base);
     } else {
         let mut initial = base.path.clone();
         initial.pop(); // drop the last ("file") segment before merging
-        url.path = parse_path(&main, special, &initial);
+        url.path = parse_path(&main, special, &initial, file_base);
     }
     Ok(url)
 }
@@ -797,11 +817,17 @@ fn is_double_dot(s: &str) -> bool {
         || s.eq_ignore_ascii_case("%2e%2e")
 }
 
-fn process_segments(out: &mut Vec<String>, input: &[String]) {
+fn process_segments(out: &mut Vec<String>, input: &[String], protect_drive: bool) {
     for (idx, seg) in input.iter().enumerate() {
         let last = idx + 1 == input.len();
         if is_double_dot(seg) {
-            out.pop();
+            // A `file:` path may never pop above its drive letter.
+            let at_drive_root = protect_drive
+                && out.len() == 1
+                && is_windows_drive_letter(&out[0]);
+            if !at_drive_root {
+                out.pop();
+            }
             if last {
                 out.push(String::new());
             }
@@ -817,7 +843,7 @@ fn process_segments(out: &mut Vec<String>, input: &[String]) {
 
 /// Parses a path string (already stripped of query/fragment), continuing
 /// dot-segment normalization from `initial` segments.
-fn parse_path(path_str: &str, special: bool, initial: &[String]) -> Vec<String> {
+fn parse_path(path_str: &str, special: bool, initial: &[String], is_file: bool) -> Vec<String> {
     let mut out: Vec<String> = initial.to_vec();
     if path_str.is_empty() {
         if out.is_empty() {
@@ -838,11 +864,79 @@ fn parse_path(path_str: &str, special: bool, initial: &[String]) -> Vec<String> 
     if starts_with_delim && segments.first().map(|s| s.is_empty()).unwrap_or(false) {
         segments.remove(0);
     }
-    process_segments(&mut out, &segments);
+    process_segments(&mut out, &segments, is_file);
+    if is_file {
+        if let Some(first) = out.first_mut() {
+            if is_windows_drive_letter(first) {
+                *first = normalize_drive_letter(first);
+            }
+        }
+    }
     if out.is_empty() {
         out.push(String::new());
     }
     out
+}
+
+/// A Windows drive letter segment: ASCII letter + ':' or '|'.
+fn is_windows_drive_letter(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 2 && b[0].is_ascii_alphabetic() && (b[1] == b':' || b[1] == b'|')
+}
+
+fn normalize_drive_letter(s: &str) -> String {
+    format!("{}:", &s[..1])
+}
+
+/// Parses a `file:` URL (WHATWG file scheme state, subset): an
+/// optional host (`localhost` normalizes to empty), and paths that
+/// may begin with a Windows drive letter.
+fn parse_file_url(
+    main: String,
+    query: Option<String>,
+    fragment: Option<String>,
+) -> Result<Url, ParseError> {
+    let mut url = Url {
+        scheme: "file".to_string(),
+        username: String::new(),
+        password: None,
+        host: Host::Empty,
+        port: None,
+        path: Vec::new(),
+        query,
+        fragment,
+        cannot_be_a_base: false,
+    };
+    let bs = char::from(92u8);
+    let trimmed = main.trim_start_matches(['/', bs]);
+    let first_seg_end = trimmed.find(['/', bs]).unwrap_or(trimmed.len());
+    if is_windows_drive_letter(&trimmed[..first_seg_end]) {
+        url.path = parse_path(trimmed, true, &[], true);
+        return Ok(url);
+    }
+    let has_authority = main.starts_with("//")
+        || main.starts_with("/" + &bs.to_string())
+        || main.starts_with(&(bs.to_string() + "/"))
+        || main.starts_with(&(bs.to_string() + &bs.to_string()));
+    if has_authority {
+        let (authority, path_str) = split_authority_path(&main[2..], true);
+        url.host = parse_file_host(&authority)?;
+        url.path = parse_path(&path_str, true, &[], true);
+        return Ok(url);
+    }
+    url.path = parse_path(trimmed, true, &[], true);
+    Ok(url)
+}
+
+fn parse_file_host(authority: &str) -> Result<Host, ParseError> {
+    if authority.is_empty() || authority.eq_ignore_ascii_case("localhost") {
+        return Ok(Host::Empty);
+    }
+    match parse_host(authority, true)? {
+        Host::Domain(domain) => Ok(Host::Domain(domain)),
+        Host::Empty => Ok(Host::Empty),
+        _ => Err(ParseError::InvalidHost),
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -1005,6 +1099,43 @@ mod tests {
         assert_eq!(ser("https://ex.com/a%20b"), "https://ex.com/a%20b");
         // Opaque hosts percent-encode non-ASCII.
         assert_eq!(ser("custom://exämple.com/"), "custom://ex%C3%A4mple.com/");
+    }
+
+
+    #[test]
+    fn file_scheme_drive_letters() {
+        assert_eq!(ser("file:///C:/Users/test.txt"), "file:///C:/Users/test.txt");
+        assert_eq!(ser("file:///c|/x"), "file:///c:/x");
+        assert_eq!(ser("file:C:/x"), "file:///C:/x");
+        assert_eq!(ser("file:/C:/x"), "file:///C:/x");
+        assert_eq!(ser("file://localhost/C:/x"), "file:///C:/x");
+        assert_eq!(ser("file://server/share/f.txt"), "file://server/share/f.txt");
+        assert_eq!(ser("file:///C:/a/../b"), "file:///C:/b");
+        // ".." may never pop above the drive letter.
+        assert_eq!(ser("file:///C:/../b"), "file:///C:/b");
+        assert_eq!(ser("file:///C:"), "file:///C:/");
+        assert_eq!(ser("file:///etc/hosts"), "file:///etc/hosts");
+    }
+
+    #[test]
+    fn file_scheme_relative_resolution() {
+        let base = Url::parse("file:///C:/a/b.txt").unwrap();
+        assert_eq!(
+            Url::parse_with_base("D:/x/y", Some(&base)).unwrap().serialize(),
+            "file:///D:/x/y"
+        );
+        assert_eq!(
+            Url::parse_with_base("/D:/x", Some(&base)).unwrap().serialize(),
+            "file:///D:/x"
+        );
+        assert_eq!(
+            Url::parse_with_base("sub/f.txt", Some(&base)).unwrap().serialize(),
+            "file:///C:/a/sub/f.txt"
+        );
+        assert_eq!(
+            Url::parse_with_base("../up.txt", Some(&base)).unwrap().serialize(),
+            "file:///C:/up.txt"
+        );
     }
 
     }

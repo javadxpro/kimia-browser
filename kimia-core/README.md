@@ -42,8 +42,8 @@ time comes, and no runtime on the parsing hot paths.
 1. `kimia-net`: TLS transport (until then `https` fails loudly with
    `TlsUnavailable` — never a silent downgrade), HTTP/2, connection
    reuse, cookies.
-2. `kimia-url`: full UTS-46 mapping tables, `file:` drive letters.
-3. `kimia-html`: script-data escaped states, CDATA in foreign content.
+2. `kimia-url`: full UTS-46 mapping tables.
+3. `kimia-html`: CDATA in foreign content.
 4. `kimia-dom`: adoption-agency/formatting reconstruction, `<template>`
    contents, frameset/select modes, foreign content.
 5. Layout/paint: a first block layout pass (no JS engine — scripting is a
