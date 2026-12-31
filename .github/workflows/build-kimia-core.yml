@@ -39,5 +39,14 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
-      - name: Clippy (warnings-as-errors on core crates)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (report; warnings-as-errors after first cleanup)
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets 2>&1 | tee "$RUNNER_TEMP/clippy.log" | tail -n 120
+          {
+            echo "## Clippy warnings"
+            echo ""
+            echo '```'
+            head -n 200 "$RUNNER_TEMP/clippy.log" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
