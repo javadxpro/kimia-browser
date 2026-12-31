@@ -27,14 +27,14 @@
 //! requests fail loudly with [`NetError::TlsUnavailable`] instead
 //! of falling back to cleartext.
 //!
-//! Deliberate gaps (see kimia-core/README.md): HTTP/2 and Brotli
-//! content coding. Plain HTTP/1.1 keep-alive connection reuse is
+//! Deliberate gaps (see kimia-core/README.md): HTTP/2. Plain
+//! HTTP/1.1 keep-alive connection reuse is
 //! built into [`TcpTransport`] (framed response reads, pooled
 //! connections per origin, one transparent retry on a stale
 //! pooled connection for safe methods). Cookies are handled by a built-in jar
-//! (RFC 6265 subset, see the `cookies` module). `gzip` and `deflate`
-//! response bodies are decompressed by the from-scratch decoder in
-//! the `inflate` module.
+//! (RFC 6265 subset, see the `cookies` module). `gzip`, `deflate`
+//! and `br` (Brotli, RFC 7932) response bodies are decompressed by
+//! the from-scratch decoders in the `inflate` and `brotli` modules.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -47,6 +47,7 @@ use std::time::Duration;
 use kimia_security::{Decision, Reason, SiteTrustPolicy};
 use kimia_url::{default_port, Host, ParseError, Url};
 
+mod brotli;
 mod certs;
 mod cookies;
 mod crypto;
@@ -86,7 +87,7 @@ pub enum NetError {
     /// Transport-level failure (DNS, connect, read, write, timeout).
     Transport(String),
     /// The server used a content coding we do not implement
-    /// (identity, gzip and deflate are supported).
+    /// (identity, gzip, deflate and br are supported).
     UnsupportedContentEncoding(String),
     /// The peer's response was not well-formed HTTP.
     MalformedResponse(String),
@@ -876,7 +877,7 @@ fn build_request(
     out.extend_from_slice(format!("Host: {}\r\n", authority(url)).as_bytes());
     out.extend_from_slice(format!("User-Agent: {USER_AGENT}\r\n").as_bytes());
     out.extend_from_slice(b"Accept: */*\r\n");
-    out.extend_from_slice(b"Accept-Encoding: gzip, deflate\r\n");
+    out.extend_from_slice(b"Accept-Encoding: gzip, deflate, br\r\n");
     // Jar cookies are sent unless the caller set their own Cookie
     // header, which always wins.
     let user_cookie = headers
@@ -966,6 +967,7 @@ pub fn parse_response(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, Vec<u8>
             body = match token.as_str() {
                 "gzip" | "x-gzip" => inflate::gzip_decode(&body, inflate::MAX_DECODED_BYTES)?,
                 "deflate" => inflate::zlib_decode(&body, inflate::MAX_DECODED_BYTES)?,
+                "br" => brotli::brotli_decompress(&body, inflate::MAX_DECODED_BYTES)?,
                 "identity" => body,
                 other => {
                     return Err(NetError::UnsupportedContentEncoding(other.to_string()));
