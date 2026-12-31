@@ -55,7 +55,7 @@ mod inflate;
 pub mod tls;
 
 pub use cookies::{Cookie, CookieJar};
-pub use tls::{TlsConfig, TlsStream};
+pub use tls::{SessionCache, TlsConfig, TlsStream};
 
 /// User-Agent advertised by this client. Deliberately minimal: it
 /// claims no other engine's identity.
@@ -539,10 +539,15 @@ impl TcpTransport {
             .set_write_timeout(Some(self.timeout))
             .map_err(|e| NetError::Transport(e.to_string()))?;
         let boxed: Box<dyn ReadWrite> = if use_tls {
+            // One process-wide session cache so tickets issued
+            // on earlier connections can resume later ones.
+            static TLS_SESSIONS: std::sync::OnceLock<SessionCache> =
+                std::sync::OnceLock::new();
             let config = TlsConfig {
                 roots: self.tls_roots.clone(),
                 server_name: host.to_string(),
                 now_unix: tls::now_unix(),
+                sessions: Some(TLS_SESSIONS.get_or_init(SessionCache::new).clone()),
             };
             Box::new(
                 TlsStream::connect(stream, &config)

@@ -41,9 +41,10 @@ time comes, and no runtime on the parsing hot paths.
 
 ## Current gaps (next milestones, in order)
 
-1. `kimia-net`: HTTP/2, session resumption (PSK).
-   (HTTP/1.1 keep-alive pooling, the AES-GCM TLS suites and Brotli
-   decoding are done.)
+1. `kimia-net`: HTTP/2.
+   (HTTP/1.1 keep-alive pooling, the AES-GCM TLS suites, TLS 1.3
+   PSK session resumption with NewSessionTicket capture, and
+   Brotli decoding are done.)
 2. `kimia-url`: full UTS-46 mapping tables.
 3. `kimia-layout`: parent/child margin collapsing, floats, positioning,
    table formatting, at-rules and combinators in CSS.

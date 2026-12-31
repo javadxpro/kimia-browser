@@ -5,12 +5,15 @@
 //! TLS_CHACHA20_POLY1305_SHA256 cipher suites with X25519 key
 //! exchange, RSA/ECDSA certificate signatures (PKCS#1 v1.5, PSS,
 //! ECDSA P-256 with SHA-256/SHA-384), SNI, ALPN `http/1.1`, and one
-//! HelloRetryRequest round. Deliberate gaps: PSK/resumption,
-//! client certificates, and post-handshake messages other than
-//! close_notify.
+//! HelloRetryRequest round, PSK session resumption
+//! (NewSessionTicket capture and abbreviated handshakes), and
+//! post-handshake NewSessionTicket handling. Deliberate gaps:
+//! 0-RTT early data, client certificates, and other
+//! post-handshake messages (KeyUpdate is ignored).
 
 use std::fmt;
 use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::certs::{
@@ -91,6 +94,10 @@ pub struct TlsConfig {
     pub server_name: String,
     /// Seconds since the Unix epoch for validity-window checks.
     pub now_unix: i64,
+    /// Optional resumption-session cache. When set, tickets from
+    /// NewSessionTicket messages are stored here and offered on
+    /// later connections to the same server name.
+    pub sessions: Option<SessionCache>,
 }
 
 const CT_CHANGE_CIPHER: u8 = 20;
@@ -152,6 +159,174 @@ fn nonce_for(iv: &Iv12, seq: u64) -> [u8; 12] {
     nonce
 }
 
+/// A resumption ticket captured from a NewSessionTicket message,
+/// together with the PSK derived for it (RFC 8446 section 4.6.1).
+#[derive(Clone)]
+struct StoredSession {
+    server_name: String,
+    psk: Vec<u8>,
+    ticket: Vec<u8>,
+    ticket_age_add: u32,
+    issued_unix: i64,
+    lifetime_secs: u32,
+    hash: SuiteHash,
+}
+
+impl StoredSession {
+    fn is_valid(&self, now_unix: i64) -> bool {
+        if self.lifetime_secs == 0 {
+            return false;
+        }
+        let cap = self.lifetime_secs.min(604_800) as i64;
+        let age = (now_unix - self.issued_unix).max(0);
+        age <= cap
+    }
+}
+
+/// Thread-safe cache of TLS 1.3 resumption sessions, keyed by
+/// server name. Share one instance through `TlsConfig::sessions`
+/// to enable ticket capture and PSK resumption across connections.
+#[derive(Clone, Default)]
+pub struct SessionCache {
+    inner: Arc<Mutex<Vec<StoredSession>>>,
+}
+
+impl SessionCache {
+    pub fn new() -> SessionCache {
+        SessionCache {
+            inner: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Returns the newest still-valid session for `server_name`,
+    /// opportunistically dropping expired entries.
+    fn lookup(&self, server_name: &str, now_unix: i64) -> Option<StoredSession> {
+        let mut guard = self.inner.lock().ok()?;
+        guard.retain(|s| s.is_valid(now_unix));
+        guard
+            .iter()
+            .rev()
+            .find(|s| s.server_name == server_name)
+            .cloned()
+    }
+
+    /// Stores a session, replacing any identical ticket and
+    /// keeping at most four tickets per server name.
+    fn store(&self, session: StoredSession) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.retain(|s| {
+                !(s.server_name == session.server_name && s.ticket == session.ticket)
+            });
+            let mut same_name = guard
+                .iter()
+                .filter(|s| s.server_name == session.server_name)
+                .count();
+            while same_name >= 4 {
+                match guard
+                    .iter()
+                    .position(|s| s.server_name == session.server_name)
+                {
+                    Some(pos) => {
+                        guard.remove(pos);
+                        same_name -= 1;
+                    }
+                    None => break,
+                }
+            }
+            guard.push(session);
+        }
+    }
+
+    /// Drops a ticket once the server has accepted it (tickets
+    /// are treated as single-use).
+    fn consume(&self, server_name: &str, ticket: &[u8]) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.retain(|s| !(s.server_name == server_name && s.ticket == ticket));
+        }
+    }
+}
+
+/// ClientHello fields reused verbatim when a
+/// HelloRetryRequest forces a second ClientHello.
+struct ChParams<'a> {
+    random: &'a [u8; 32],
+    session_id: &'a [u8; 32],
+    public: &'a [u8; 32],
+}
+
+/// One PSK being offered in a ClientHello, with everything
+/// needed to compute its binder.
+struct PskOffer {
+    identity: Vec<u8>,
+    obfuscated_age: u32,
+    hash: SuiteHash,
+    early_secret: Vec<u8>,
+    /// Transcript prefix hashed before the truncated
+    /// ClientHello when computing the binder: empty for the
+    /// first ClientHello, or the `message_hash` construct plus
+    /// HelloRetryRequest after a retry (RFC 8446 section 4.2.11.2).
+    binder_prefix: Vec<u8>,
+}
+
+/// Computes a PSK binder (RFC 8446 section 4.2.11.2): an HMAC,
+/// keyed like a Finished MAC from the resumption binder key,
+/// over the transcript hash of the partial ClientHello.
+fn psk_binder(hash: SuiteHash, early_secret: &[u8], partial_transcript: &[u8]) -> Vec<u8> {
+    let hlen = hash.output_len();
+    let empty_hash = hash.digest(b"");
+    let binder_key = hkdf_expand_label_g(hash, early_secret, "res binder", &empty_hash, hlen);
+    let finished_key = hkdf_expand_label_g(hash, &binder_key, "finished", &[], hlen);
+    hmac_g(hash, &finished_key, &hash.digest(partial_transcript))
+}
+
+/// Derives the PSK for a ticket from the resumption master
+/// secret and the ticket nonce (RFC 8446 section 4.6.1).
+fn derive_ticket_psk(hash: SuiteHash, resumption_secret: &[u8], ticket_nonce: &[u8]) -> Vec<u8> {
+    hkdf_expand_label_g(
+        hash,
+        resumption_secret,
+        "resumption",
+        ticket_nonce,
+        hash.output_len(),
+    )
+}
+
+/// Parsed NewSessionTicket message (RFC 8446 section 4.6.1).
+struct ParsedTicket {
+    lifetime_secs: u32,
+    age_add: u32,
+    nonce: Vec<u8>,
+    ticket: Vec<u8>,
+}
+
+fn parse_new_session_ticket(body: &[u8]) -> Option<ParsedTicket> {
+    if body.len() < 9 {
+        return None;
+    }
+    let lifetime_secs = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+    let age_add = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
+    let mut pos = 8usize;
+    let nonce_len = body[pos] as usize;
+    pos += 1;
+    if pos + nonce_len + 2 > body.len() {
+        return None;
+    }
+    let nonce = body[pos..pos + nonce_len].to_vec();
+    pos += nonce_len;
+    let ticket_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+    pos += 2;
+    if pos + ticket_len > body.len() {
+        return None;
+    }
+    let ticket = body[pos..pos + ticket_len].to_vec();
+    Some(ParsedTicket {
+        lifetime_secs,
+        age_add,
+        nonce,
+        ticket,
+    })
+}
+
 pub struct TlsStream<S: Read + Write> {
     inner: S,
     read_key: Vec<u8>,
@@ -167,6 +342,13 @@ pub struct TlsStream<S: Read + Write> {
     plain_buf: Vec<u8>,
     plain_pos: usize,
     saw_close_notify: bool,
+    // Session-resumption state (RFC 8446 section 4.6.1).
+    sessions: Option<SessionCache>,
+    session_name: String,
+    session_issued_at: i64,
+    resumption_secret: Vec<u8>,
+    session_hash: SuiteHash,
+    psk_resumed: bool,
 }
 
 impl<S: Read + Write> TlsStream<S> {
@@ -188,6 +370,12 @@ impl<S: Read + Write> TlsStream<S> {
             plain_buf: Vec::new(),
             plain_pos: 0,
             saw_close_notify: false,
+            sessions: config.sessions.clone(),
+            session_name: config.server_name.clone(),
+            session_issued_at: config.now_unix,
+            resumption_secret: Vec::new(),
+            session_hash: SuiteHash::Sha256,
+            psk_resumed: false,
         };
         tls.handshake(config)?;
         Ok(tls)
@@ -203,21 +391,82 @@ impl<S: Read + Write> TlsStream<S> {
         let mut session_id = [0u8; 32];
         fill_random(&mut session_id);
 
-        let client_hello = build_client_hello(config, &client_random, &session_id, &ec_public);
+        // Session resumption: offer a cached ticket PSK when one
+        // is available for this server name (RFC 8446 sections
+        // 4.2.11 and 4.6.1). 0-RTT early data is never sent.
+        let mut offer: Option<PskOffer> = None;
+        if let Some(cache) = &self.sessions {
+            if let Some(stored) = cache.lookup(&config.server_name, config.now_unix) {
+                let psk_hlen = stored.hash.output_len();
+                let age_ms = ((config.now_unix - stored.issued_unix).max(0) as u64 * 1000) as u32;
+                let early = hkdf_extract_g(stored.hash, &vec![0u8; psk_hlen], &stored.psk);
+                offer = Some(PskOffer {
+                    identity: stored.ticket.clone(),
+                    obfuscated_age: stored.ticket_age_add.wrapping_add(age_ms),
+                    hash: stored.hash,
+                    early_secret: early,
+                    binder_prefix: Vec::new(),
+                });
+            }
+        }
+
+        let client_hello =
+            build_client_hello(config, &client_random, &session_id, &ec_public, offer.as_ref());
         self.send_record(CT_HANDSHAKE, &client_hello, false)?;
         let mut transcript: Vec<u8> = client_hello.clone();
 
         // ServerHello (possibly after one HelloRetryRequest).
-        let (server_pub, suite) = self.read_server_hello(&mut transcript, &client_hello)?;
+        let ch_params = ChParams {
+            random: &client_random,
+            session_id: &session_id,
+            public: &ec_public,
+        };
+        let (server_pub, suite, selected) = self.read_server_hello(
+            config,
+            &mut transcript,
+            &client_hello,
+            &offer,
+            &ch_params,
+        )?;
         self.suite = suite;
         let hash = suite.hash();
         let hlen = hash.output_len();
+
+        // If the server selected our PSK, the handshake proceeds
+        // without Certificate/CertificateVerify and the Early
+        // Secret comes from the PSK; otherwise it is the usual
+        // zero-PSK value for the negotiated suite hash (RFC 8446
+        // sections 4.2.11 and 7.1).
+        let psk_accepted = match selected {
+            Some(idx) => {
+                let off = offer
+                    .as_ref()
+                    .ok_or(TlsError::Protocol("server selected an unoffered PSK"))?;
+                if idx != 0 {
+                    return Err(TlsError::Protocol("PSK selected_identity out of range"));
+                }
+                if hash != off.hash {
+                    return Err(TlsError::Protocol("suite hash differs from PSK hash"));
+                }
+                if let Some(cache) = &self.sessions {
+                    cache.consume(&config.server_name, &off.identity);
+                }
+                self.psk_resumed = true;
+                true
+            }
+            None => false,
+        };
+
         let shared = x25519(&ec_private, &server_pub);
         let empty_hash = hash.digest(b"");
-        // RFC 8446 section 7.1: Early Secret = Extract(0, PSK=0);
+        // RFC 8446 section 7.1: Early Secret = Extract(0, PSK);
         // Handshake Secret = Extract(Derive-Secret(early, "derived"), ECDHE).
         let zero_salt = vec![0u8; hlen];
-        let early_secret = hkdf_extract_g(hash, &zero_salt, &zero_salt);
+        let early_secret = if psk_accepted {
+            offer.as_ref().expect("accepted PSK").early_secret.clone()
+        } else {
+            hkdf_extract_g(hash, &zero_salt, &zero_salt)
+        };
         let derived = hkdf_expand_label_g(hash, &early_secret, "derived", &empty_hash, hlen);
         let handshake_secret = hkdf_extract_g(hash, &derived, &shared);
 
@@ -248,6 +497,9 @@ impl<S: Read + Write> TlsStream<S> {
                     // EncryptedExtensions: nothing required.
                 }
                 11 => {
+                    if psk_accepted {
+                        return Err(TlsError::Protocol("Certificate in PSK handshake"));
+                    }
                     cert_chain = parse_certificate_message(&body)?;
                     if let Some(first) = cert_chain.first() {
                         let leaf = parse_certificate(first).ok_or(TlsError::Protocol("bad leaf cert"))?;
@@ -255,6 +507,9 @@ impl<S: Read + Write> TlsStream<S> {
                     }
                 }
                 15 => {
+                    if psk_accepted {
+                        return Err(TlsError::Protocol("CertificateVerify in PSK handshake"));
+                    }
                     let key = leaf_key
                         .as_ref()
                         .ok_or(TlsError::Protocol("CertificateVerify before Certificate"))?;
@@ -270,7 +525,7 @@ impl<S: Read + Write> TlsStream<S> {
                         return Err(TlsError::Protocol("server Finished mismatch"));
                     }
                     transcript.extend_from_slice(&raw);
-                    if !verified {
+                    if !psk_accepted && !verified {
                         return Err(TlsError::Protocol("missing CertificateVerify"));
                     }
                     break;
@@ -282,11 +537,18 @@ impl<S: Read + Write> TlsStream<S> {
             transcript.extend_from_slice(&raw);
         }
 
-        if cert_chain.is_empty() {
-            return Err(TlsError::Protocol("no certificate presented"));
-        }
-        verify_certificate_chain(&cert_chain, &config.roots, &config.server_name, config.now_unix)
+        if !psk_accepted {
+            if cert_chain.is_empty() {
+                return Err(TlsError::Protocol("no certificate presented"));
+            }
+            verify_certificate_chain(
+                &cert_chain,
+                &config.roots,
+                &config.server_name,
+                config.now_unix,
+            )
             .map_err(TlsError::Certificate)?;
+        }
 
         // Client Finished.
         let cfk = hkdf_expand_label_g(hash, &client_hs, "finished", &[], hlen);
@@ -316,6 +578,22 @@ impl<S: Read + Write> TlsStream<S> {
         self.write_key = wk;
         self.write_iv = wiv;
         self.write_seq = 0;
+
+        // Resumption master secret (RFC 8446 section 7.1): PSKs
+        // for future NewSessionTicket messages derive from it.
+        // The transcript here runs through our Finished.
+        self.resumption_secret = hkdf_expand_label_g(
+            hash,
+            &master_secret,
+            "res master",
+            &hash.digest(&transcript),
+            hlen,
+        );
+        self.session_hash = hash;
+        // Process any post-handshake messages already buffered
+        // (a ticket sent right after the server Finished); later
+        // ones are handled in fill_application.
+        self.process_post_handshake();
         Ok(())
     }
 
@@ -324,30 +602,73 @@ impl<S: Read + Write> TlsStream<S> {
     /// returns the server's X25519 public key.
     fn read_server_hello(
         &mut self,
+        config: &TlsConfig,
         transcript: &mut Vec<u8>,
         client_hello: &[u8],
-    ) -> Result<([u8; 32], Suite), TlsError> {
+        offer: &Option<PskOffer>,
+        params: &ChParams,
+    ) -> Result<([u8; 32], Suite, Option<u16>), TlsError> {
         for attempt in 0..2 {
             let (msg_type, body, raw) = self.next_hs_message()?;
             if msg_type != 2 {
                 return Err(TlsError::Protocol("expected ServerHello"));
             }
-            let (server_random, server_pub, suite) = parse_server_hello(&body)?;
-            transcript.extend_from_slice(&raw);
+            let (server_random, server_pub, suite, selected) = parse_server_hello(&body)?;
             let hrr_random = sha256(b"HelloRetryRequest");
             if server_random.as_slice() == hrr_random.as_slice() {
                 if attempt > 0 {
                     return Err(TlsError::Protocol("repeated HelloRetryRequest"));
                 }
-                // RFC 8446 section 4.1.2: transcript becomes
-                // Hash(CH1) || CH2. We resend an identical CH2.
-                let first_hash = sha256(client_hello);
-                *transcript = first_hash.to_vec();
-                self.send_record(CT_HANDSHAKE, client_hello, false)?;
-                transcript.extend_from_slice(client_hello);
+                // RFC 8446 section 4.4.1: the transcript restarts
+                // with the `message_hash` synthetic message
+                // (type 254 || length || Hash(ClientHello1))
+                // followed by the HelloRetryRequest itself.
+                // The hash is the negotiated suite hash; with a
+                // PSK offer that is the PSK hash.
+                let mh_hash = match offer {
+                    Some(off) => off.hash,
+                    None => suite.hash(),
+                };
+                let mut prefix: Vec<u8> = vec![254u8, 0, 0, 0];
+                let mh_len = mh_hash.output_len();
+                prefix[1..4].copy_from_slice(&(mh_len as u32).to_be_bytes()[1..]);
+                prefix.extend_from_slice(&mh_hash.digest(client_hello));
+                prefix.extend_from_slice(&raw);
+                match offer {
+                    Some(off) => {
+                        // The retried ClientHello carries a fresh
+                        // binder over message_hash || HelloRetryRequest
+                        // || Truncate(ClientHello2) (section 4.2.11.2).
+                        let offer2 = PskOffer {
+                            identity: off.identity.clone(),
+                            obfuscated_age: off.obfuscated_age,
+                            hash: off.hash,
+                            early_secret: off.early_secret.clone(),
+                            binder_prefix: prefix.clone(),
+                        };
+                        let ch2 = build_client_hello(
+                            config,
+                            params.random,
+                            params.session_id,
+                            params.public,
+                            Some(&offer2),
+                        );
+                        *transcript = prefix;
+                        self.send_record(CT_HANDSHAKE, &ch2, false)?;
+                        transcript.extend_from_slice(&ch2);
+                    }
+                    None => {
+                        *transcript = prefix;
+                        self.send_record(CT_HANDSHAKE, client_hello, false)?;
+                        transcript.extend_from_slice(client_hello);
+                    }
+                }
                 continue;
             }
-            return Ok((server_pub, suite));
+            transcript.extend_from_slice(&raw);
+            let server_pub =
+                server_pub.ok_or(TlsError::Protocol("missing server key_share"))?;
+            return Ok((server_pub, suite, selected));
         }
         Err(TlsError::Protocol("unreachable"))
     }
@@ -529,10 +850,11 @@ impl<S: Read + Write> TlsStream<S> {
         match inner_type {
             CT_APPLICATION => self.plain_buf.extend_from_slice(&plain),
             CT_HANDSHAKE => {
-                // Post-handshake handshake messages are ignored
-                // (no NewSessionTicket handling in this subset),
-                // but keep them out of the application stream.
+                // Post-handshake messages (NewSessionTicket,
+                // KeyUpdate) stay out of the application stream;
+                // tickets are captured for resumption.
                 self.hs_buf.extend_from_slice(&plain);
+                self.process_post_handshake();
             }
             CT_ALERT => {
                 let (level, desc) = if plain.len() >= 2 {
@@ -549,6 +871,57 @@ impl<S: Read + Write> TlsStream<S> {
             _ => return Err(TlsError::Protocol("unknown inner content type")),
         }
         Ok(())
+    }
+
+    /// Consumes any complete post-handshake messages buffered in
+    /// `hs_buf`. NewSessionTicket messages are turned into cached
+    /// resumption sessions; other types (e.g. KeyUpdate) are
+    /// dropped. Partial messages stay buffered.
+    fn process_post_handshake(&mut self) {
+        loop {
+            if self.hs_buf.len() < 4 {
+                return;
+            }
+            let len = ((self.hs_buf[1] as usize) << 16)
+                | ((self.hs_buf[2] as usize) << 8)
+                | self.hs_buf[3] as usize;
+            if self.hs_buf.len() < 4 + len {
+                return;
+            }
+            let msg_type = self.hs_buf[0];
+            let body: Vec<u8> = self.hs_buf[4..4 + len].to_vec();
+            self.hs_buf.drain(..4 + len);
+            if msg_type == 4 {
+                self.handle_new_session_ticket(&body);
+            }
+        }
+    }
+
+    fn handle_new_session_ticket(&mut self, body: &[u8]) {
+        let cache = match &self.sessions {
+            Some(c) => c.clone(),
+            None => return,
+        };
+        if self.resumption_secret.is_empty() {
+            return;
+        }
+        let parsed = match parse_new_session_ticket(body) {
+            Some(p) => p,
+            None => return,
+        };
+        if parsed.lifetime_secs == 0 {
+            return;
+        }
+        let psk = derive_ticket_psk(self.session_hash, &self.resumption_secret, &parsed.nonce);
+        cache.store(StoredSession {
+            server_name: self.session_name.clone(),
+            psk,
+            ticket: parsed.ticket,
+            ticket_age_add: parsed.age_add,
+            issued_unix: self.session_issued_at,
+            lifetime_secs: parsed.lifetime_secs,
+            hash: self.session_hash,
+        });
     }
 }
 
@@ -620,6 +993,7 @@ fn build_client_hello(
     random: &[u8; 32],
     session_id: &[u8; 32],
     ec_public: &[u8; 32],
+    offer: Option<&PskOffer>,
 ) -> Vec<u8> {
     let mut body: Vec<u8> = Vec::new();
     body.extend_from_slice(&[0x03, 0x03]); // legacy_version
@@ -679,6 +1053,24 @@ fn build_client_hello(
     alpn_list.extend_from_slice(&(alpn.len() as u16).to_be_bytes());
     alpn_list.extend_from_slice(&alpn);
     ext(&mut exts, 16, &alpn_list);
+    // pre_shared_key (must be the last extension). The binder is
+    // spliced in after the message is assembled, since it covers
+    // the truncated ClientHello (RFC 8446 section 4.2.11.2).
+    if let Some(off) = offer {
+        let binder_len = off.hash.output_len();
+        let mut identities: Vec<u8> = Vec::new();
+        identities.extend_from_slice(&(off.identity.len() as u16).to_be_bytes());
+        identities.extend_from_slice(&off.identity);
+        identities.extend_from_slice(&off.obfuscated_age.to_be_bytes());
+        let mut psk_data: Vec<u8> = Vec::new();
+        psk_data.extend_from_slice(&(identities.len() as u16).to_be_bytes());
+        psk_data.extend_from_slice(&identities);
+        let binders_len = 2 + 1 + binder_len;
+        psk_data.extend_from_slice(&(binders_len as u16).to_be_bytes());
+        psk_data.push(binder_len as u8);
+        psk_data.extend_from_slice(&vec![0u8; binder_len]); // binder placeholder
+        ext(&mut exts, 41, &psk_data);
+    }
 
     body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
     body.extend_from_slice(&exts);
@@ -688,10 +1080,28 @@ fn build_client_hello(
     msg.extend_from_slice(&[0, 0, 0]);
     msg[1..4].copy_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
     msg.extend_from_slice(&body);
+
+    // Replace the placeholder binder with the real one: HMAC
+    // over the transcript hash of everything up to (but not
+    // including) the binders list, prefixed after a
+    // HelloRetryRequest (RFC 8446 section 4.2.11.2).
+    if let Some(off) = offer {
+        let hlen = off.hash.output_len();
+        let binders_field_len = 2 + 1 + hlen;
+        let truncated_end = msg.len() - binders_field_len;
+        let mut partial: Vec<u8> = Vec::with_capacity(off.binder_prefix.len() + truncated_end);
+        partial.extend_from_slice(&off.binder_prefix);
+        partial.extend_from_slice(&msg[..truncated_end]);
+        let binder = psk_binder(off.hash, &off.early_secret, &partial);
+        let start = msg.len() - hlen;
+        msg[start..].copy_from_slice(&binder);
+    }
     msg
 }
 
-fn parse_server_hello(body: &[u8]) -> Result<([u8; 32], [u8; 32], Suite), TlsError> {
+fn parse_server_hello(
+    body: &[u8],
+) -> Result<([u8; 32], Option<[u8; 32]>, Suite, Option<u16>), TlsError> {
     let mut pos = 0;
     let take = |pos: &mut usize, n: usize| -> Result<&[u8], TlsError> {
         if *pos + n > body.len() {
@@ -714,6 +1124,7 @@ fn parse_server_hello(body: &[u8]) -> Result<([u8; 32], [u8; 32], Suite), TlsErr
     };
     let _compression = take(&mut pos, 1)?;
     let mut server_pub: Option<[u8; 32]> = None;
+    let mut selected_identity: Option<u16> = None;
     let mut negotiated_13 = false;
     if pos < body.len() {
         let ext_len_bytes = take(&mut pos, 2)?;
@@ -744,6 +1155,13 @@ fn parse_server_hello(body: &[u8]) -> Result<([u8; 32], [u8; 32], Suite), TlsErr
                         server_pub = Some(pub_key);
                     }
                 }
+                41 => {
+                    // pre_shared_key: selected_identity (uint16)
+                    if data.len() >= 2 {
+                        selected_identity =
+                            Some(u16::from_be_bytes([data[0], data[1]]));
+                    }
+                }
                 _ => {}
             }
             pos += elen;
@@ -752,10 +1170,7 @@ fn parse_server_hello(body: &[u8]) -> Result<([u8; 32], [u8; 32], Suite), TlsErr
     if !negotiated_13 {
         return Err(TlsError::Protocol("TLS 1.3 not negotiated"));
     }
-    match server_pub {
-        Some(pk) => Ok((random, pk, suite)),
-        None => Err(TlsError::Protocol("missing server key_share")),
-    }
+    Ok((random, server_pub, suite, selected_identity))
 }
 
 fn parse_certificate_message(body: &[u8]) -> Result<Vec<Vec<u8>>, TlsError> {
@@ -887,6 +1302,12 @@ mod tests {
             plain_buf: Vec::new(),
             plain_pos: 0,
             saw_close_notify: false,
+            sessions: None,
+            session_name: String::new(),
+            session_issued_at: 0,
+            resumption_secret: Vec::new(),
+            session_hash: SuiteHash::Sha256,
+            psk_resumed: false,
         };
         let (ctype, rheader, body) = tls.read_raw_record().unwrap();
         assert_eq!(ctype, CT_APPLICATION);
@@ -901,8 +1322,9 @@ mod tests {
             roots: vec![],
             server_name: "example.com".to_string(),
             now_unix: 0,
+            sessions: None,
         };
-        let ch = build_client_hello(&config, &[1u8; 32], &[2u8; 32], &[9u8; 32]);
+        let ch = build_client_hello(&config, &[1u8; 32], &[2u8; 32], &[9u8; 32], None);
         assert_eq!(ch[0], 1);
         let declared = ((ch[1] as usize) << 16) | ((ch[2] as usize) << 8) | ch[3] as usize;
         assert_eq!(declared, ch.len() - 4);
@@ -964,6 +1386,155 @@ mod tests {
         assert_eq!(hex(&client_app), "37cf9d71b9feddc10b45e2a7fd17512ac9e0017819b2c095ab96aece4a84e328", "client_app");
     }
 
+
+    #[test]
+    fn psk_binder_vectors() {
+        // Expected values were computed independently from the
+        // RFC 8446 section 7.1 / 4.2.11.2 formulas.
+        let mut partial = unhex("010000420303");
+        partial.extend_from_slice(&vec![0xabu8; 32]);
+        partial.extend_from_slice(&unhex("002100022a030002002d000203040033002600200024"));
+        partial.extend_from_slice(&vec![0xcdu8; 32]);
+
+        let psk256 = unhex("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+        let early256 = hkdf_extract_g(SuiteHash::Sha256, &[0u8; 32], &psk256);
+        assert_eq!(
+            hex(&early256),
+            "758a58e5c64d6b286b19065b18eae76936949f51d1c21f09e943403e6ea10d8a"
+        );
+        let binder256 = psk_binder(SuiteHash::Sha256, &early256, &partial);
+        assert_eq!(
+            hex(&binder256),
+            "3454623322f8a76ef828e11e1fa8ebeed5254da31527d6d00f1490826e98d48b"
+        );
+
+        let psk384 = unhex(
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+        );
+        let early384 = hkdf_extract_g(SuiteHash::Sha384, &vec![0u8; 48], &psk384);
+        assert_eq!(
+            hex(&early384),
+            "05c1fa1116624d44a68c398283ab4fec27ba1b4b409dd0651618d9c447b077e1b12f01c7f2e7437793a0ec56eb73e400"
+        );
+        let binder384 = psk_binder(SuiteHash::Sha384, &early384, &partial);
+        assert_eq!(
+            hex(&binder384),
+            "f765dc8a44aeea9d977e4490a466d520063e22aec5ba3f31b764bbf8262ca6cb2fa75934aac0a22f400c475e63b85e19"
+        );
+    }
+
+    #[test]
+    fn ticket_psk_vectors() {
+        let psk256 = derive_ticket_psk(SuiteHash::Sha256, &vec![0x10u8; 32], &[1, 2, 3, 4]);
+        assert_eq!(
+            hex(&psk256),
+            "6312891a9fddc6f9b8cc087269d805396eec6a234a1ae80b73685e667a45e407"
+        );
+        let psk384 = derive_ticket_psk(SuiteHash::Sha384, &vec![0x20u8; 48], &[5, 6, 7, 8]);
+        assert_eq!(
+            hex(&psk384),
+            "3694ba6d7bb9278f64720f24dc71703303e41740bf5949e13626bd7657ba90f0ce0d5aaae77ee506a6567d24bc28e8f4"
+        );
+    }
+
+    #[test]
+    fn client_hello_psk_shape() {
+        let config = TlsConfig {
+            roots: vec![],
+            server_name: "example.com".to_string(),
+            now_unix: 0,
+            sessions: None,
+        };
+        let psk = vec![0xaau8; 32];
+        let early = hkdf_extract_g(SuiteHash::Sha256, &[0u8; 32], &psk);
+        let offer = PskOffer {
+            identity: b"test-ticket".to_vec(),
+            obfuscated_age: 0x1234_5678,
+            hash: SuiteHash::Sha256,
+            early_secret: early.clone(),
+            binder_prefix: Vec::new(),
+        };
+        let ch = build_client_hello(&config, &[1u8; 32], &[2u8; 32], &[9u8; 32], Some(&offer));
+        // Walk the extension block: pre_shared_key (41) must be
+        // last, and its binder must validate over the truncated
+        // ClientHello.
+        let body = &ch[4..];
+        let mut pos = 2 + 32 + 1 + 32 + 2 + 6 + 1 + 1;
+        let ext_total = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+        pos += 2;
+        let ext_end = pos + ext_total;
+        let mut last_type = 0u16;
+        let mut psk_data: &[u8] = &[];
+        while pos + 4 <= ext_end {
+            let etype = u16::from_be_bytes([body[pos], body[pos + 1]]);
+            let elen = u16::from_be_bytes([body[pos + 2], body[pos + 3]]) as usize;
+            pos += 4;
+            if etype == 41 {
+                psk_data = &body[pos..pos + elen];
+            }
+            last_type = etype;
+            pos += elen;
+        }
+        assert_eq!(last_type, 41, "pre_shared_key must be the last extension");
+        assert!(!psk_data.is_empty());
+        let id_len = u16::from_be_bytes([psk_data[0], psk_data[1]]) as usize;
+        assert_eq!(&psk_data[2..2 + id_len], b"test-ticket".as_slice());
+        let age_pos = 2 + id_len;
+        assert_eq!(
+            u32::from_be_bytes([
+                psk_data[age_pos],
+                psk_data[age_pos + 1],
+                psk_data[age_pos + 2],
+                psk_data[age_pos + 3]
+            ]),
+            0x1234_5678
+        );
+        let binder_field_len = 2 + 1 + 32;
+        let expected = psk_binder(SuiteHash::Sha256, &early, &ch[..ch.len() - binder_field_len]);
+        assert_eq!(&ch[ch.len() - 32..], expected.as_slice());
+    }
+
+    #[test]
+    fn new_session_ticket_parse() {
+        let mut body = Vec::new();
+        body.extend_from_slice(&3600u32.to_be_bytes());
+        body.extend_from_slice(&0xdead_beefu32.to_be_bytes());
+        body.push(4);
+        body.extend_from_slice(&[1, 2, 3, 4]);
+        body.extend_from_slice(&11u16.to_be_bytes());
+        body.extend_from_slice(&b"ticket-bytes"[..11]);
+        body.extend_from_slice(&[0, 0]); // no extensions
+        let parsed = parse_new_session_ticket(&body).expect("ticket parses");
+        assert_eq!(parsed.lifetime_secs, 3600);
+        assert_eq!(parsed.age_add, 0xdead_beef);
+        assert_eq!(parsed.nonce, vec![1, 2, 3, 4]);
+        assert_eq!(parsed.ticket, b"ticket-bytes"[..11].to_vec());
+        assert!(parse_new_session_ticket(&body[..5]).is_none());
+        let mut truncated = body.clone();
+        truncated.truncate(body.len() - 3);
+        assert!(parse_new_session_ticket(&truncated).is_none());
+    }
+
+    #[test]
+    fn session_cache_expiry() {
+        let cache = SessionCache::new();
+        let mk = |issued: i64, lifetime: u32| StoredSession {
+            server_name: "example.com".to_string(),
+            psk: vec![7u8; 32],
+            ticket: vec![9u8; 8],
+            ticket_age_add: 5,
+            issued_unix: issued,
+            lifetime_secs: lifetime,
+            hash: SuiteHash::Sha256,
+        };
+        cache.store(mk(1000, 60));
+        assert!(cache.lookup("example.com", 1030).is_some());
+        assert!(cache.lookup("other.example", 1030).is_none());
+        assert!(cache.lookup("example.com", 2000).is_none());
+        cache.store(mk(1000, 0));
+        assert!(cache.lookup("example.com", 1000).is_none());
+    }
+
     /// Live end-to-end check against github.com. Skipped silently
     /// when the environment cannot reach the host (offline CI);
     /// when reachable, the full handshake + certificate chain
@@ -988,10 +1559,13 @@ mod tests {
         unhex("308202193082019fa003020102021009e09365acf7d9c8b93e1c0b042a2ef3300a06082a8648ce3d040303304e310b300906035504061302555331173015060355040a130e44696769436572742c20496e632e312630240603550403131d446967694365727420544c5320454343205033383420526f6f74204735301e170d3231303131353030303030305a170d3436303131343233353935395a304e310b300906035504061302555331173015060355040a130e44696769436572742c20496e632e312630240603550403131d446967694365727420544c5320454343205033383420526f6f742047353076301006072a8648ce3d020106052b8104002203620004c144a1cf1197509ade23823507cdd0cb189dd2f17f77354f3bdd947252edc23bf8ecfa7b6b5820ec99aec9fc68b375b9db09ecc813f54ec60a1d66304cbb1f470a3c611042297ca5080ee022e9d33568ce9b639f84b5994d58a08ef554e795c9a3423040301d0603551d0e04160414c151455059ab3ee72c5afa2022120780887c116a300e0603551d0f0101ff040403020186300f0603551d130101ff040530030101ff300a06082a8648ce3d0403030368003065023100896a8d47e7ecfc6e5503d9676c264e83c6fdc9fb2b13bcb77a8cb465d269696313633b26502e01a17906919d48bfc2be023047c3157bb1a091994993a83c7ce846068b2cf23100949d62c889bd198414e9a5fb01b80d76438c2e53cb7cdf0c179650"),
         unhex("308205663082034ea003020102021008f9b478a8fa7eda6a333789de7ccf8a300d06092a864886f70d01010c0500304d310b300906035504061302555331173015060355040a130e44696769436572742c20496e632e312530230603550403131c446967694365727420544c53205253413430393620526f6f74204735301e170d3231303131353030303030305a170d3436303131343233353935395a304d310b300906035504061302555331173015060355040a130e44696769436572742c20496e632e312530230603550403131c446967694365727420544c53205253413430393620526f6f7420473530820222300d06092a864886f70d01010105000382020f003082020a0282020100b3d0f4c979119dfdfc6681e7ccd5e4bcec813e6a358e2eb7e7deaff9074dcf309dea090b99bd6c57da184ab878ac3a39a8a648ac2e72e5bdebf11acde7a403a93f11b4d82f8916fb94013dbb2ff81305a1781c8e28e045e083f4591b95b3ae7e0345e5bec242feeef23cb6851398329d16a829c20b1c38dc9f31775cbf27a3fc27acb72bbd749b172df281da5db0e123173e884a1223d0eacf9dde0317b1424aa0164ca46d93e93f3aee3a7c9d589df44e8ffc3b23c86db8e205daccebecc331f4d7a7295480cf445b4c6f309ef3ccdd1f94439d4d7f70700dd43ad137f06c9d9bc0149358efcd413875bc1303957c7fe35ce9d50dd5e27c1062aa6bf03d76f33fa3e8b0c1fdefaa574dac86a718b429c12c0ebf64be298cd8022dcd5c2ff27fef15f40c15ac0ab0f1d30d4f6a4d779701a0f166b7b7ceefceececa575caace3e163f7b8a104c8bc7b3f5d2d162256ed4849fea72f7930259bba6b2d3f9d3bc417e71d2efbf2cfa6fce3142c9698218cb491e9196083f2302b067350d5983b06e9c78a0c608c28f8529b6ee1f64dbb06249bd72b263ffd2a2f71f5d624be7f319e0f6de88f4f4da33fff35eadf495e418f86f9f177794b1bb4a35e2ffb4602d066135e5e854fced870887bce01b59697d7cd7dfd82f8c224c1ca01394f8da2c114401f9c66d50c0946d6f2d0d14876563a43cbb60a1139ba8c136c06b59ecfeb0203010001a3423040301d0603551d0e0416041451331ced3640af17d325cd6968f2af4e233eb341300e0603551d0f0101ff040403020186300f0603551d130101ff040530030101ff300d06092a864886f70d01010c0500038202010060a6af5b5f57da89db4b50a9c4233521ffd061308491b73f10cf258ec9bf4634d9c121261c7019721ea3c987fea94364963ac853040ab641bbc44700d99f18183bb20ef334ea24f7ddaf2060ae92285f36e75de4dec73cdb5039adbb3d284d967c76c65bf4c1db14a5ab19620718405f9791dc9cc7abb5510de6695355cc397ddac5115572c53b8b89f8342da417e517e6997d30882137cd30173db8f2bca875a043dc3e894b90ae6d03e01ca3a09609bb7da3b72a10444b46073463ed31b904eea39b9aaee63178f4ea24613bab5864ffbb8727622581dfdca12ff6eda7ff7a8f512e30f8a401d285395f0199966f5a5b701946fe86603ead801009dd39252f587fbbd274f0f7461f46394ad853d0f32e3b71a5d46ffcf367e4078fdd2619e18d5bfaa393119be9c83ac355689a92e1527638e8e1babdfb4fd5efb3e7488331f08221e3b6bea7ab6fef9fdf4ccf01b8626a233de7094d801b7b30a4c3dd077f34bea426b2f641e8091de32098aa374ffff7f1e2297031473f74d01416fa218a02d58a0994772ef259288b7c50920a6678388375c4b55aa811c6e5c19d6655cf53c4afd77585a9421356ec217781935a0cea96d949caa108f2973b6d9b041824448e7c01f2dc25d85e869ab139dbf591326ad1a6708aa2f7dea4458526a81e8c5d295bc84bd89a6a035e70f2854f6c4b682fca54f68cda32fec36b833f38c67e")
         ];
+        let roots_keep = roots.clone();
+        let cache = SessionCache::new();
         let config = TlsConfig {
             roots,
             server_name: "github.com".to_string(),
             now_unix: now_unix(),
+            sessions: Some(cache.clone()),
         };
         let mut tls = match TlsStream::connect(stream, &config) {
             Ok(s) => s,
@@ -1010,5 +1584,61 @@ mod tests {
             "expected an HTTP response, got: {}",
             &text[..text.len().min(80)]
         );
+
+        // Resumption: if the server issued a ticket (captured
+        // while reading the first response), a follow-up
+        // connection should resume with our PSK. Servers may
+        // legitimately decline (full handshake instead), and a
+        // ticket may be bound to one edge node, so allow a few
+        // attempts; each completed connection may mint a fresh
+        // ticket into the cache meanwhile.
+        if cache.lookup("github.com", now_unix()).is_some() {
+            let mut resumed = false;
+            for _ in 0..3 {
+                let stream2 = match TcpStream::connect("github.com:443") {
+                    Ok(s) => s,
+                    Err(_) => break,
+                };
+                stream2
+                    .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+                    .unwrap();
+                stream2
+                    .set_write_timeout(Some(std::time::Duration::from_secs(15)))
+                    .unwrap();
+                let config2 = TlsConfig {
+                    roots: roots_keep.clone(),
+                    server_name: "github.com".to_string(),
+                    now_unix: now_unix(),
+                    sessions: Some(cache.clone()),
+                };
+                let mut tls2 = match TlsStream::connect(stream2, &config2) {
+                    Ok(s) => s,
+                    Err(e) => panic!("live resumption attempt failed: {e}"),
+                };
+                if tls2.psk_resumed {
+                    resumed = true;
+                }
+                tls2.write_all(
+                    b"GET /robots.txt HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\nUser-Agent: KIMIA-test\r\n\r\n",
+                )
+                .unwrap_or_else(|e| panic!("live: write failed: {e}"));
+                let mut buf2 = Vec::new();
+                tls2.read_to_end(&mut buf2)
+                    .unwrap_or_else(|e| panic!("live: read failed: {e}"));
+                let text2 = String::from_utf8_lossy(&buf2);
+                assert!(
+                    text2.starts_with("HTTP/"),
+                    "expected an HTTP response on resumption attempt, got: {}",
+                    &text2[..text2.len().min(80)]
+                );
+                if resumed {
+                    break;
+                }
+            }
+            assert!(
+                resumed,
+                "server issued a ticket but never accepted PSK resumption"
+            );
+        }
     }
 }
