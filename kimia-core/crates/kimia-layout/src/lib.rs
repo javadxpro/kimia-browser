@@ -4125,7 +4125,7 @@ mod tests {
             800.0,
         );
         // Two cells share one edge visual with one strip.
-        let paint = paint_list(&root);
+        let paint = paint(&root);
         let borders = paint
             .iter()
             .filter(|op| matches!(op, PaintOp::Fill(r, _) if close(r.height, 1.0)
