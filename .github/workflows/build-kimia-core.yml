@@ -50,7 +50,7 @@ jobs:
             head -n 200 "$RUNNER_TEMP/clippy.log" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          grep -E "^(warning|error)(\[|:)|-->" "$RUNNER_TEMP/clippy.log" | head -n 40 | while IFS= read -r line; do
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/clippy.log" | grep -E "warning:|error:|-->" | head -n 40 | while IFS= read -r line; do
             esc=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')
             echo "::error title=Clippy::$esc"
           done || true

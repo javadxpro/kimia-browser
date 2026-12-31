@@ -224,7 +224,7 @@ fn parse_absolute(scheme: &str, rest: &str) -> Result<Url, ParseError> {
 
     if special {
         // Special schemes ignore any number of leading '/' and '\'.
-        let trimmed = main.trim_start_matches(|c| c == '/' || c == '\\');
+        let trimmed = main.trim_start_matches(['/', '\\']);
         let (authority, path_str) = split_authority_path(trimmed, true);
         let (user, pass, host, port) = parse_authority(&authority, scheme)?;
         if scheme != "file" && matches!(host, Host::Empty) {
@@ -554,7 +554,6 @@ fn parse_ipv6(input: &str) -> Result<[u16; 8], ParseError> {
             address[piece_index] = ((v4[0] as u16) << 8) | v4[1] as u16;
             address[piece_index + 1] = ((v4[2] as u16) << 8) | v4[3] as u16;
             piece_index += 2;
-            i = chars.len();
             break;
         }
         if start == i || i - start > 4 {
@@ -621,8 +620,8 @@ fn serialize_ipv6(addr: &[u16; 8]) -> String {
     // Longest run of two or more zero pieces collapses to "::" (first wins).
     let (mut best_start, mut best_len) = (usize::MAX, 0usize);
     let (mut cur_start, mut cur_len) = (usize::MAX, 0usize);
-    for i in 0..8 {
-        if addr[i] == 0 {
+    for (i, &piece) in addr.iter().enumerate() {
+        if piece == 0 {
             if cur_start == usize::MAX {
                 cur_start = i;
                 cur_len = 1;
@@ -699,7 +698,7 @@ fn parse_path(path_str: &str, special: bool, initial: &[String]) -> Vec<String> 
     }
     let mut segments: Vec<String> = if special {
         path_str
-            .split(|c| c == '/' || c == '\\')
+            .split(['/', '\\'])
             .map(|s| s.to_string())
             .collect()
     } else {
