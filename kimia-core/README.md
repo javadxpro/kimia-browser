@@ -32,7 +32,7 @@ time comes, and no runtime on the parsing hot paths.
 
 | Crate | Contents |
 |---|---|
-| `crates/kimia-url` | WHATWG URL Standard parser: scheme/authority/host/port, domain/IPv4/IPv6/opaque hosts, IDNA domain-to-ASCII subset (RFC 3492 punycode), WHATWG percent-encode sets, dot-segment normalization, serialization, relative resolution |
+| `crates/kimia-url` | WHATWG URL Standard parser: scheme/authority/host/port, domain/IPv4/IPv6/opaque hosts, UTS #46 domain-to-ASCII with the full IdnaMappingTable, NFC normalization, IDNA2008 validity incl. bidi (RFC 5893) and CONTEXTJ/CONTEXTO rules, and RFC 3492 punycode, WHATWG percent-encode sets, dot-segment normalization, serialization, relative resolution |
 | `crates/kimia-html` | WHATWG HTML tokenizer (subset): data/tag/attribute states, comments, doctype, the full named character-reference table (2231 entries, longest-match) plus numeric references, RAWTEXT/RCDATA/plaintext |
 | `crates/kimia-dom` | Tree construction (subset): before-html/before-head/in-head/after-head/in-body/table modes (in-table, in-caption, in-column-group, in-table-body, in-row, in-cell) with foster parenting, template contents fragments, frameset/select modes, foreign-content subset (adjusted SVG/MathML names, integration points, breakout tags), adoption-agency algorithm with active-formatting-elements reconstruction, implied elements, auto-closing rules, document queries |
 | `crates/kimia-security` | Site-trust policy: curated trusted domains (HTTPS fast path), user allow/block lists, ask-by-default for unknown sites, popup and cross-domain-redirect guards |
@@ -41,10 +41,9 @@ time comes, and no runtime on the parsing hot paths.
 
 ## Current gaps (next milestones, in order)
 
-1. `kimia-url`: full UTS-46 mapping tables.
-2. `kimia-layout`: parent/child margin collapsing, floats, positioning,
+1. `kimia-layout`: parent/child margin collapsing, floats, positioning,
    table formatting, at-rules and combinators in CSS.
-3. JNI bridge into the Kotlin shell behind the existing `BrowserEngine`
+2. JNI bridge into the Kotlin shell behind the existing `BrowserEngine`
    seam, as an optional engine next to WebView. (Phases 1-2 done:
    `kimia-ffi` C ABI + Android `.so` builds in CI + host-verified JNI
    marshaling; next is adopting core calls in app paths.)

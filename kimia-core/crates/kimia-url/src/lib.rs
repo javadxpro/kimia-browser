@@ -7,12 +7,13 @@
 //! URL — the foundation every later layer (resource loading, navigation)
 //! needs.
 //!
-//! Deliberate subset gaps (tracked in kimia-core/README.md): the
-//! UTS-46 mapping tables (domain-to-ASCII here is a subset: Unicode
-//! lowercasing, punycode conversion per RFC 3492, and A-label
-//! validation) and implementation quirks beyond the standard.
+//! Domain-to-ASCII follows UTS #46 (see `uts46.rs`) with the URL
+//! Standard's parameters: non-transitional processing, STD3 ASCII
+//! rules and hyphen checks off, bidi/context checks on.
 
 mod punycode;
+mod uts46;
+pub(crate) mod uts46_tables;
 
 /// Host component of a parsed URL.
 #[derive(Debug, Clone, PartialEq)]
@@ -399,51 +400,6 @@ fn parse_authority(
     Ok((username, password, host, port))
 }
 
-/// Converts a (percent-decoded, lowercased) domain to its ASCII form:
-/// non-ASCII labels are punycode-encoded behind an `xn--` prefix, and
-/// existing `xn--` labels are validated by decoding and re-encoding
-/// them. This is the UTS-46 subset documented at the crate root.
-fn domain_to_ascii(domain: &str) -> Result<String, ParseError> {
-    let mut out = String::with_capacity(domain.len());
-    for (idx, label) in domain.split('.').enumerate() {
-        if idx > 0 {
-            out.push('.');
-        }
-        if label.is_empty() {
-            continue; // trailing root dot (or a lenient empty label)
-        }
-        if label.len() > 63 {
-            return Err(ParseError::InvalidHost);
-        }
-        if label.is_ascii() {
-            if let Some(rest) = label.strip_prefix("xn--") {
-                let decoded =
-                    punycode::decode(rest).map_err(|_| ParseError::InvalidHost)?;
-                if decoded.is_empty() || decoded.is_ascii() {
-                    return Err(ParseError::InvalidHost);
-                }
-                let reencoded =
-                    punycode::encode(&decoded).map_err(|_| ParseError::InvalidHost)?;
-                if !reencoded.eq_ignore_ascii_case(rest) {
-                    return Err(ParseError::InvalidHost);
-                }
-            }
-            out.push_str(label);
-        } else {
-            let encoded = punycode::encode(label).map_err(|_| ParseError::InvalidHost)?;
-            if encoded.len() + 4 > 63 {
-                return Err(ParseError::InvalidHost);
-            }
-            out.push_str("xn--");
-            out.push_str(&encoded);
-        }
-    }
-    if out.len() > 253 {
-        return Err(ParseError::InvalidHost);
-    }
-    Ok(out)
-}
-
 /// WHATWG percent-encode sets used during serialization.
 #[derive(Clone, Copy)]
 enum EncodeSet {
@@ -535,7 +491,12 @@ fn parse_host(input: &str, special: bool) -> Result<Host, ParseError> {
         if ends_in_a_number(&lowered) {
             return parse_ipv4(&lowered).map(Host::Ipv4);
         }
-        return domain_to_ascii(&lowered).map(Host::Domain);
+        // UTS-46 mapping subsumes the lowercasing above
+        // (uppercase letters map to lowercase), so the
+        // percent-decoded input goes straight to the mapper.
+        return uts46::domain_to_ascii(&decoded)
+            .map_err(|_| ParseError::InvalidHost)
+            .map(Host::Domain);
     }
     if input.is_empty() {
         return Ok(Host::Empty);
