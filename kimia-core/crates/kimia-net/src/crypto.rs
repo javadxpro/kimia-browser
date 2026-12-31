@@ -877,6 +877,39 @@ mod tests {
     }
 
     #[test]
+    fn fe_reduce_debug() {
+        // diff limbs for (P-5) - 7 before folding:
+        // value = 2^255 - 69, plus folded carry 38 gives P - 12.
+        let diff = Fe([
+            0xffff_ffff_ffff_ffbb,
+            0xffff_ffff_ffff_ffff,
+            0xffff_ffff_ffff_ffff,
+            0x7fff_ffff_ffff_ffff,
+        ]);
+        let expect_p_minus_12 =
+            unhex("e1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+        assert_eq!(diff.reduce_wide(38).to_bytes().to_vec(), expect_p_minus_12);
+        // Direct reduce of P-12 limbs must be identity.
+        let p12 = Fe([
+            0xffff_ffff_ffff_ffe1,
+            0xffff_ffff_ffff_ffff,
+            0xffff_ffff_ffff_ffff,
+            0x7fff_ffff_ffff_ffff,
+        ]);
+        assert_eq!(p12.reduce().to_bytes().to_vec(), expect_p_minus_12);
+        // sub_raw sanity: (P-12) - P borrows, limbs are 2^64-12, all-ones...
+        let prime = Fe([
+            0xffff_ffff_ffff_ffed,
+            0xffff_ffff_ffff_ffff,
+            0xffff_ffff_ffff_ffff,
+            0x7fff_ffff_ffff_ffff,
+        ]);
+        let (d, borrow) = p12.sub_raw(&prime);
+        assert_eq!(borrow, 1);
+        assert_eq!(d.0, [0xffff_ffff_ffff_fff4, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff]);
+    }
+
+    #[test]
     fn fe_ops_debug() {
         // a = P - 5 (all-ones-ish limbs), b = 7.
         let a_bytes = unhex("e8ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
