@@ -99,14 +99,19 @@ class KimiaClients(
             view: WebView?,
             request: WebResourceRequest?
         ): WebResourceResponse? {
+            // NOTE: Chromium calls this on a background thread. Calling any
+            // WebView method here (e.g. view.url) crashes the app, so the
+            // page URL comes from the host's main-thread cache.
             val url = request?.url?.toString() ?: return null
             val settings = host.currentSettings
             if (!settings.blockerEnabled) return null
             val engine = host.blockerEngine ?: return null
-            configureEngine(engine, settings)
             if (request.isForMainFrame) return null // never block the page itself
-            val pageUrl = view?.url ?: ""
-            val result = engine.decide(url, pageUrl)
+            val pageUrl = host.lastKnownUrl(tabId)
+            val result = synchronized(engine) {
+                configureEngine(engine, settings)
+                engine.decide(url, pageUrl)
+            }
             if (result.blocked) {
                 val blockedHost = UrlUtils.hostOf(url) ?: ""
                 val pageHost = UrlUtils.hostOf(pageUrl) ?: ""
@@ -122,11 +127,14 @@ class KimiaClients(
             val settings = host.currentSettings
             if (!settings.blockerEnabled) return null
             val engine = host.blockerEngine ?: return null
-            configureEngine(engine, settings)
-            val result = engine.decide(url, view?.url ?: "")
+            val pageUrl = host.lastKnownUrl(tabId)
+            val result = synchronized(engine) {
+                configureEngine(engine, settings)
+                engine.decide(url, pageUrl)
+            }
             if (result.blocked) {
                 val blockedHost = UrlUtils.hostOf(url) ?: ""
-                val pageHost = UrlUtils.hostOf(view?.url ?: "") ?: ""
+                val pageHost = UrlUtils.hostOf(pageUrl) ?: ""
                 host.onBlockedRequest?.invoke(pageHost, blockedHost, url, result.decision.name)
                 return WebResourceResponse("text/plain", "UTF-8", "".byteInputStream())
             }
@@ -135,12 +143,16 @@ class KimiaClients(
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             super.onPageStarted(view, url, favicon)
-            if (url != null) callbacks.onPageStarted(tabId, url)
+            if (url != null) {
+                host.notePageUrl(tabId, url)
+                callbacks.onPageStarted(tabId, url)
+            }
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
             val finalUrl = url ?: view?.url ?: return
+            host.notePageUrl(tabId, finalUrl)
             val title = view?.title
             callbacks.onPageFinished(tabId, finalUrl, title)
             if (title != null) {

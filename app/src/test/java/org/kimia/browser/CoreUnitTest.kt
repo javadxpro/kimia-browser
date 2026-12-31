@@ -95,6 +95,41 @@ class CoreUnitTest {
         assertEquals("Today", HistoryStats.groupByDay(entries, now).first().label)
     }
 
+    @Test fun blockerConcurrentAccess() {
+        // Regression: shouldInterceptRequest runs on Chromium background
+        // threads while the UI thread mutates rules/stats. Unsynchronized
+        // HashMap/HashSet access crashed with ConcurrentModificationException
+        // (and WebView.getUrl() off the main thread crashed separately).
+        val engine = BlockerEngine()
+        val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+        val threads = (1..4).map { tid ->
+            Thread {
+                try {
+                    repeat(3000) { i ->
+                        engine.decide("https://ads$tid-${i % 50}.doubleclick.net/x", "https://example.com/")
+                        engine.decide("https://sub.example.com/a$i", "https://example.com/")
+                        if (i % 500 == 0) {
+                            engine.setGlobalAllowlist(listOf("example.com"))
+                            engine.loadFilterList("t$tid", "||mut$tid.example.com^\n@@||ok.example.com^\n")
+                            engine.addCustomRule("||c$tid.example.com^")
+                            engine.resetStats()
+                            engine.exportPerHostCounts()
+                            engine.topBlockedHosts(5)
+                            engine.ruleCounts()
+                            engine.customRules()
+                        }
+                    }
+                } catch (e: Throwable) {
+                    errors.add(e)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join(30_000) }
+        assertTrue("no thread should still be running", threads.none { it.isAlive })
+        assertTrue("concurrent blocker access failed: $errors", errors.isEmpty())
+    }
+
     @Test fun blockerDecisions() {
         val blocker = BlockerEngine()
         assertTrue(blocker.decide("https://pagead2.googlesyndication.com/a.js", "https://news.site/").blocked)

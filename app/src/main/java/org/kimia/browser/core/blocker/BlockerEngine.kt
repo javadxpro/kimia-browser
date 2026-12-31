@@ -14,10 +14,20 @@ import org.kimia.browser.core.url.UrlUtils
  *  - Encrypted traffic is never intercepted outside WebView APIs.
  */
 class BlockerEngine(
-    var adsEnabled: Boolean = true,
-    var trackersEnabled: Boolean = true,
-    var customRulesEnabled: Boolean = true
+    @Volatile var adsEnabled: Boolean = true,
+    @Volatile var trackersEnabled: Boolean = true,
+    @Volatile var customRulesEnabled: Boolean = true
 ) {
+
+    /**
+     * Guards every mutable collection/counter below. `decide()` is called
+     * from Chromium's background threads via shouldInterceptRequest while
+     * the UI thread mutates rules/stats — unsynchronized HashMap/HashSet
+     * access here previously risked ConcurrentModificationException and
+     * corrupted counts. All public methods synchronize on [lock] (reentrant,
+     * so the web layer may also wrap configure+decide atomically).
+     */
+    private val lock = Any()
     enum class Decision { ALLOW, BLOCK_AD, BLOCK_TRACKER, BLOCK_CUSTOM }
 
     data class Result(val decision: Decision, val matchedPattern: String? = null) {
@@ -34,8 +44,12 @@ class BlockerEngine(
     /** Per-site allowlist: page hosts where blocking is disabled. */
     private val siteAllowlist = HashSet<String>()
 
-    var totalBlocked: Long = 0; private set
-    var blockedToday: Long = 0; private set
+    var totalBlocked: Long = 0
+        get() = synchronized(lock) { field }
+        private set(value) { synchronized(lock) { field = value } }
+    var blockedToday: Long = 0
+        get() = synchronized(lock) { field }
+        private set(value) { synchronized(lock) { field = value } }
     private var todayKey: String = todayKey()
     private val perHost = HashMap<String, Long>()
 
@@ -44,34 +58,38 @@ class BlockerEngine(
         trackerHosts.addAll(DEFAULT_TRACKER_HOSTS)
     }
 
-    fun setGlobalAllowlist(hosts: Collection<String>) {
+    fun setGlobalAllowlist(hosts: Collection<String>) = synchronized(lock) {
         allowHosts.clear()
         allowHosts.addAll(hosts.map { it.trim().lowercase() }.filter { it.isNotEmpty() })
     }
 
-    fun setSiteAllowlisted(pageHost: String, allowlisted: Boolean) {
+    fun setSiteAllowlisted(pageHost: String, allowlisted: Boolean) = synchronized(lock) {
         val h = pageHost.lowercase()
         if (allowlisted) siteAllowlist.add(h) else siteAllowlist.remove(h)
     }
 
-    fun isSiteAllowlisted(pageHost: String): Boolean = pageHost.lowercase() in siteAllowlist
+    fun isSiteAllowlisted(pageHost: String): Boolean = synchronized(lock) {
+        pageHost.lowercase() in siteAllowlist
+    }
 
-    fun addCustomRule(domain: String) {
+    fun addCustomRule(domain: String) = synchronized(lock) {
         val d = domain.trim().lowercase().removePrefix("||").substringBefore('^').substringBefore('/')
         if (d.isNotEmpty()) customDomainRules.add(d)
     }
 
-    fun addCustomTokenRule(token: String) {
+    fun addCustomTokenRule(token: String) = synchronized(lock) {
         val t = token.trim().lowercase()
         if (t.isNotEmpty() && t !in customTokenRules) customTokenRules.add(t)
     }
 
-    fun removeCustomRule(domain: String) { customDomainRules.remove(domain.trim().lowercase()) }
-    fun customRules(): Set<String> = customDomainRules.toSet()
-    fun customTokenRules(): List<String> = customTokenRules.toList()
+    fun removeCustomRule(domain: String) = synchronized(lock) {
+        customDomainRules.remove(domain.trim().lowercase())
+    }
+    fun customRules(): Set<String> = synchronized(lock) { customDomainRules.toSet() }
+    fun customTokenRules(): List<String> = synchronized(lock) { customTokenRules.toList() }
 
     /** Loads rules from an EasyList-style text body. Returns number of rules added. */
-    fun loadFilterList(listName: String, body: String): Int {
+    fun loadFilterList(listName: String, body: String): Int = synchronized(lock) {
         var added = 0
         for (raw in body.lineSequence()) {
             val line = raw.trim()
@@ -98,7 +116,7 @@ class BlockerEngine(
         return added
     }
 
-    fun decide(requestUrl: String, pageUrl: String): Result {
+    fun decide(requestUrl: String, pageUrl: String): Result = synchronized(lock) {
         val host = UrlUtils.hostOf(requestUrl) ?: return Result(Decision.ALLOW)
         val pageHost = UrlUtils.hostOf(pageUrl) ?: ""
 
@@ -127,13 +145,15 @@ class BlockerEngine(
         return Result(decision, pattern)
     }
 
-    fun topBlockedHosts(limit: Int = 10): List<Pair<String, Long>> =
+    fun topBlockedHosts(limit: Int = 10): List<Pair<String, Long>> = synchronized(lock) {
         perHost.entries.sortedByDescending { it.value }.take(limit).map { it.key to it.value }
+    }
 
-    fun exportPerHostCounts(): String =
+    fun exportPerHostCounts(): String = synchronized(lock) {
         perHost.entries.joinToString(",") { "${it.key}=${it.value}" }
+    }
 
-    fun importPerHostCounts(serialized: String, total: Long, today: Long) {
+    fun importPerHostCounts(serialized: String, total: Long, today: Long) = synchronized(lock) {
         totalBlocked = total
         blockedToday = today
         todayKey = todayKey()
@@ -145,12 +165,14 @@ class BlockerEngine(
         }
     }
 
-    fun resetStats() {
+    fun resetStats() = synchronized(lock) {
         totalBlocked = 0; blockedToday = 0; perHost.clear(); todayKey = todayKey()
     }
 
     /** Test/maintenance helper: how many rules of each kind are loaded. */
-    fun ruleCounts(): Triple<Int, Int, Int> = Triple(adHosts.size, trackerHosts.size, customDomainRules.size)
+    fun ruleCounts(): Triple<Int, Int, Int> = synchronized(lock) {
+        Triple(adHosts.size, trackerHosts.size, customDomainRules.size)
+    }
 
     private fun hostMatchesAny(host: String, set: Set<String>): Boolean {
         if (host.isBlank() || set.isEmpty()) return false

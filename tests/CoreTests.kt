@@ -129,6 +129,33 @@ fun main() {
     blocker.setSiteAllowlisted("news.site", true)
     check("site allowlist", !blocker.decide("https://www.google-analytics.com/collect", "https://news.site/").blocked)
     blocker.setSiteAllowlisted("news.site", false)
+    // Concurrent-access regression (Chromium calls decide() off the main thread)
+    run {
+        val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+        val threads = (1..4).map { tid ->
+            Thread {
+                try {
+                    repeat(3000) { i ->
+                        blocker.decide("https://ads$tid-${i % 50}.doubleclick.net/x", "https://example.com/")
+                        blocker.decide("https://sub.example.com/a$i", "https://example.com/")
+                        if (i % 500 == 0) {
+                            blocker.setGlobalAllowlist(listOf("example.com"))
+                            blocker.loadFilterList("t$tid", "||mut$tid.example.com^")
+                            blocker.resetStats()
+                            blocker.exportPerHostCounts()
+                            blocker.topBlockedHosts(5)
+                            blocker.ruleCounts()
+                        }
+                    }
+                } catch (e: Throwable) { errors.add(e) }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join(30_000) }
+        check("blocker concurrent access safe (${errors.size} errors)", errors.isEmpty() && threads.none { it.isAlive })
+        blocker.setGlobalAllowlist(emptyList())
+        blocker.setSiteAllowlisted("news.site", false)
+    }
     blocker.addCustomRule("||annoying.example^")
     check("custom rule", blocker.decide("https://annoying.example/banner", "https://news.site/").blocked)
     checkEq("filter list load", blocker.loadFilterList("test", "||ads.example.com^\n! comment\n@@||good.example^\nplain.example.org"), 3)

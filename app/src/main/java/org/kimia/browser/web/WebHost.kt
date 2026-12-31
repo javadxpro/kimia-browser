@@ -24,6 +24,7 @@ import org.kimia.browser.core.settings.BrowserSettings
 import org.kimia.browser.core.tabs.BrowserTab
 import org.kimia.browser.core.url.UrlUtils
 import kotlin.coroutines.resume
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Owns one WebView per active tab and applies the effective (global ×
@@ -56,6 +57,22 @@ class WebHost(
 
     private val webViews = HashMap<String, WebView>()
     private val clients = HashMap<String, KimiaClients>()
+
+    /**
+     * Last page URL per tab, updated only on the main thread (load /
+     * onPageStarted / onPageFinished). Read from
+     * `WebViewClient.shouldInterceptRequest`, which Chromium invokes on a
+     * background thread — calling `WebView.getUrl()` there crashes with
+     * "All WebView methods must be called on the same thread", so the
+     * interceptor must use this cache instead.
+     */
+    private val lastKnownUrls = ConcurrentHashMap<String, String>()
+
+    fun notePageUrl(tabId: String, url: String) {
+        if (url.isNotBlank()) lastKnownUrls[tabId] = url
+    }
+
+    fun lastKnownUrl(tabId: String): String = lastKnownUrls[tabId] ?: ""
 
     @Volatile var currentSettings: BrowserSettings = BrowserSettings.DEFAULT
     @Volatile var blockerEngine: org.kimia.browser.core.blocker.BlockerEngine? = null
@@ -121,6 +138,7 @@ class WebHost(
 
     /** Destroys a tab's WebView (tab suspension / close). State must be saved by caller first. */
     fun destroy(tabId: String) {
+        lastKnownUrls.remove(tabId)
         val wv = webViews.remove(tabId) ?: return
         clients.remove(tabId)
         (wv.parent as? ViewGroup)?.removeView(wv)
@@ -223,6 +241,7 @@ class WebHost(
         val wv = getOrCreate(tab)
         val s = currentSettings
         val target = if (s.httpsOnly) UrlUtils.upgrade(url) else url
+        notePageUrl(tab.id, target)
         if (s.doNotTrack) {
             wv.loadUrl(target, mapOf("DNT" to "1"))
         } else if (wv.url == target) {
