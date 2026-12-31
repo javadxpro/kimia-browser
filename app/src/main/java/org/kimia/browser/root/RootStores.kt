@@ -66,7 +66,8 @@ data class RootNetworkState(
                 s.hostsBackupPath = o.getString("hostsBackupPath") ?: ""
                 s.hostsInstalledHash = o.getString("hostsInstalledHash") ?: ""
                 s.hostsInstalledAt = o.getString("hostsInstalledAt")?.toLongOrNull() ?: 0
-                s.firewallRules = (o.getArray("firewallRules")?.strings() ?: emptyList()).toMutableList()
+                s.firewallRules = (o.getArray("firewallRules") ?: emptyList())
+                    .mapNotNull { (it as? JsonString)?.value }.toMutableList()
                 val dnsObj = o.getObject("dnsPrevious")
                 dnsObj?.entries?.forEach { (k, v) ->
                     (v as? JsonString)?.let { s.dnsPrevious[k] = it.value }

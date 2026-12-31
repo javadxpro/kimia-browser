@@ -774,7 +774,7 @@ class RootEngine(val app: KimiaApplication) {
         }
         val outcome = execRegistered(RootOpIds.CERT_LIST, emptyList(), RootModule.CERTIFICATES, useRoot = true)
         if (outcome.status == RootOpStatus.SUCCESS) {
-            val list = outcome.output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.sorted()
+            val list = outcome.output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.sorted().toList()
             RootOpResult(RootOpStatus.SUCCESS, "${list.size} system CA certificates", output = list.joinToString("\n"))
         } else {
             RootOpResult(RootOpStatus.FAILED, "Could not list the system CA store: ${outcome.stderr}")
