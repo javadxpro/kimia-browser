@@ -156,6 +156,13 @@ jobs:
               echo ""
               grep -E "^e: |error:|FAILURE:|What went wrong:|Execution failed|Could not|Unresolved reference|Compilation error" "$LOG" | head -n 100 || true
               echo ""
+              echo "## Flutter/Dart failure excerpt"
+              echo ""
+              grep -E "Error:|error:|Exception|Unhandled exception|\.dart:[0-9]+|Target .* failed|flutter assemble|compileFlutter" "$LOG" | head -n 80 || true
+              echo ""
+              echo "### Context before flutter task failure"
+              grep -B80 "Execution failed for task ':flutter" "$LOG" | tail -n 80 || true
+              echo ""
               echo "### Tail"
               tail -n 100 "$LOG" || true
             } >> "$GITHUB_STEP_SUMMARY"
@@ -163,6 +170,11 @@ jobs:
             grep -E "^e: " "$LOG" | head -n 30 | while IFS= read -r line; do
               esc=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')
               echo "::error title=Gradle build failed::$esc"
+            done
+
+            grep -E "Error:|Unhandled exception|\.dart:[0-9]+|Target .* failed" "$LOG" | head -n 30 | while IFS= read -r line; do
+              esc=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')
+              echo "::error title=Flutter/Dart build failed::$esc"
             done
 
             grep -A8 "What went wrong:" "$LOG" | head -n 40 | while IFS= read -r line; do
