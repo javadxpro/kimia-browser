@@ -158,6 +158,15 @@ jobs:
           cp target/x86_64-linux-android/release/libkimia_ffi.so ../app/src/main/jniLibs/x86_64/
           ls -la ../app/src/main/jniLibs/arm64-v8a ../app/src/main/jniLibs/x86_64
 
+      - name: Build host KIMIA core library for JVM tests
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd kimia-core
+          cargo build -p kimia-ffi
+          mkdir -p ../app/build/kimia-native
+          cp target/debug/libkimia_ffi.so ../app/build/kimia-native/
+
       - name: Run JVM unit tests
         shell: bash
         run: |

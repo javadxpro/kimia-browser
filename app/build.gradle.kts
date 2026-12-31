@@ -109,3 +109,13 @@ dependencies {
     // pre-v2-embedding. See flutter_ui/README.md.
     implementation(project(":flutter"))
 }
+
+// Host JVM unit tests may load the Rust core library when CI
+// places a host build under build/kimia-native (see the APK
+// workflow). Local builds without it simply skip those tests.
+tasks.withType<Test> {
+    systemProperty(
+        "java.library.path",
+        "${layout.buildDirectory.asFile.get()}/kimia-native",
+    )
+}
