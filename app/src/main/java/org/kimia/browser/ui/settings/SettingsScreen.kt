@@ -59,6 +59,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import org.kimia.browser.R
 import org.kimia.browser.core.settings.BrowserSettings
+import org.kimia.browser.core.KimiaCore
 import org.kimia.browser.core.url.UrlUtils
 import org.kimia.browser.ui.browser.BrowserViewModel
 import org.kimia.browser.ui.root.RootHubScreen
@@ -684,6 +685,17 @@ private fun AdvancedSection(vm: BrowserViewModel, onBack: () -> Unit, onOpenRoot
                 ) {
                     context.startActivity(Intent(context, KimiaFlutterActivity::class.java))
                 }
+            }
+        }
+        item {
+            SectionCard {
+                ActionRow(
+                    stringResource(R.string.kimia_core),
+                    stringResource(
+                        if (KimiaCore.isAvailable) R.string.kimia_core_loaded
+                        else R.string.kimia_core_missing
+                    )
+                ) {}
             }
         }
         item {

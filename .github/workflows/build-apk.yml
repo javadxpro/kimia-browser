@@ -131,6 +131,33 @@ jobs:
         shell: bash
         run: chmod +x gradlew
 
+      - name: Install Android NDK (for KIMIA core)
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          sdkmanager --sdk_root="$SDK_ROOT" "ndk;27.0.12077973"
+
+      - name: Build KIMIA core native libraries
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          NDK_HOME="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/27.0.12077973"
+          LLVM_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LLVM_BIN/aarch64-linux-android26-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$LLVM_BIN/x86_64-linux-android26-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$LLVM_BIN/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_AR="$LLVM_BIN/llvm-ar"
+          cd kimia-core
+          cargo build --release -p kimia-ffi --target aarch64-linux-android
+          cargo build --release -p kimia-ffi --target x86_64-linux-android
+          mkdir -p ../app/src/main/jniLibs/arm64-v8a ../app/src/main/jniLibs/x86_64
+          cp target/aarch64-linux-android/release/libkimia_ffi.so ../app/src/main/jniLibs/arm64-v8a/
+          cp target/x86_64-linux-android/release/libkimia_ffi.so ../app/src/main/jniLibs/x86_64/
+          ls -la ../app/src/main/jniLibs/arm64-v8a ../app/src/main/jniLibs/x86_64
+
       - name: Run JVM unit tests
         shell: bash
         run: |

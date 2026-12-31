@@ -189,4 +189,7 @@
     <string name="root_not_granted">Root اعطا نشده است</string>
     <string name="root_not_detected">Root شناسایی نشد؛ مرورگر بدون Root به‌طور عادی کار می‌کند.</string>
     <string name="root_confirm_destructive">برخی عملیات وضعیت سیستم را تغییر می‌دهند. آن‌ها ثبت می‌شوند و در صورت امکان قابل بازگشت‌اند و هرگز از محتوای وب فعال نمی‌شوند.</string>
+    <string name="kimia_core">هسته KIMIA‏ (Rust)</string>
+    <string name="kimia_core_loaded">کتابخانه بومی هسته بارگذاری شد — پل JNI فاز ۱ فعال است.</string>
+    <string name="kimia_core_missing">کتابخانه بومی هسته در این بیلد وجود ندارد.</string>
 </resources>

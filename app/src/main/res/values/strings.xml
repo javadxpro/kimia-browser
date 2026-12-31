@@ -200,4 +200,7 @@
     <string name="root_not_granted">Root not granted</string>
     <string name="root_not_detected">No root detected — the browser works normally without root.</string>
     <string name="root_confirm_destructive">Some operations change system state. They are logged, reversible where possible, and never triggered from web content.</string>
+    <string name="kimia_core">KIMIA Core (Rust)</string>
+    <string name="kimia_core_loaded">Native core library loaded — JNI bridge phase 1 active.</string>
+    <string name="kimia_core_missing">Native core library not included in this build.</string>
 </resources>
