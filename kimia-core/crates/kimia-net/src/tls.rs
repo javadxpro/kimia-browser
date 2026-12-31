@@ -755,9 +755,9 @@ fn verify_certificate_verify(key: &PublicKey, signed: &[u8], body: &[u8]) -> Res
     }
     let signature = &body[4..4 + sig_len];
     let ok = match alg {
-        0x0403 => ecdsa_verify(key, HashAlg::Sha256, signed, signature, false),
-        0x0503 => ecdsa_verify(key, HashAlg::Sha384, signed, signature, false),
-        0x0504 => ecdsa_verify(key, HashAlg::Sha384, signed, signature, false),
+        0x0403 => ecdsa_verify(key, HashAlg::Sha256, signed, signature, true),
+        0x0503 => ecdsa_verify(key, HashAlg::Sha384, signed, signature, true),
+        0x0504 => ecdsa_verify(key, HashAlg::Sha384, signed, signature, true),
         0x0401 => rsa_pkcs1_verify(key, HashAlg::Sha256, signed, signature),
         0x0501 => rsa_pkcs1_verify(key, HashAlg::Sha384, signed, signature),
         0x0804 => rsa_pss_verify(key, HashAlg::Sha256, signed, signature),
@@ -863,22 +863,22 @@ mod tests {
         // ECDSA P-256 raw
         let p256_key = PublicKey::Ec {
             curve: CurveId::P256,
-            x: BigUint::from_be_bytes(&unhex("78347a00ac48d1a6224d03bf40180b01a8c73c94de031acc74c138fd49b37f7e")),
-            y: BigUint::from_be_bytes(&unhex("b1a34cdc8be4c7209b090b16d66a619a8f0df1028c3d060f5f5071fd0b1143a2")),
+            x: BigUint::from_be_bytes(&unhex("ac565cbce7b2571f4c6c242cfc6f459b4e45ac7ead5ccc67f6bbe39c51ec9049")),
+            y: BigUint::from_be_bytes(&unhex("cf5c288bd80e6abe0da2ecffd7d73e4ad1ac0e8a304c61deeee3e84b6e68b0a6")),
         };
         let mut body = vec![0x04u8, 0x03];
-        body.extend_from_slice(&64u16.to_be_bytes());
-        body.extend_from_slice(&unhex("a0086eb4d084342568c3af328d420c28048aa537043e335d74e4f8387e9191a52b2623e9bc91cd38bb76ce3e68e07ced3f0263994b2d2b7a24b58962b385ceda"));
+        body.extend_from_slice(&71u16.to_be_bytes());
+        body.extend_from_slice(&unhex("3045022100c11f7b40effa33777452bfb498c858fad273e0c1d8e81c516bdca95666ee648602203d812d6da65d73471b874b98732e9d30bb1dbeec61c3789a6121e1da8dad4d06"));
         verify_certificate_verify(&p256_key, &signed, &body).expect("p256 cv");
         // ECDSA P-384 raw (SHA384)
         let p384_key = PublicKey::Ec {
             curve: CurveId::P384,
-            x: BigUint::from_be_bytes(&unhex("30476d4ee192fc1c7dac6df308e17e9a8138745dd13f9f9172210bc00b8b5eea1972052084b307821c14a35d5f4d2dab")),
-            y: BigUint::from_be_bytes(&unhex("57814007838ce807833dcf9cee0aa2f485743ecffecd75241cb13ae3db8c09e3d4947fbcc944c35fc15ac66a76e07b87")),
+            x: BigUint::from_be_bytes(&unhex("3c73047d3ecbc49705cad4c791cd67ca6a991ad3d42031e1215c174b6d37a71c5f88a85c8ceccd3e8f55da8b99c332c2")),
+            y: BigUint::from_be_bytes(&unhex("73c06919994657819ccbf843b53b1b6c9aec5e96ec6847d860025e92b7c8676c47ee41150a61fc164c5b4b74ac2a0e5c")),
         };
         let mut body = vec![0x05u8, 0x03];
-        body.extend_from_slice(&96u16.to_be_bytes());
-        body.extend_from_slice(&unhex("2df62889d5bf92d9826dd0f6bf412fddd6cf3bab950aeccde7470c2bc4fedec319fa05c5916b5b1140843af927755630331bf76cbf9c4046f35dd3a6bec6cd8762a500965c16c7ced5dc882cb9170587857a55ce0020027d2678170a239466b7"));
+        body.extend_from_slice(&104u16.to_be_bytes());
+        body.extend_from_slice(&unhex("3066023100b46b31ffa6521466073af0362c439a4713f3b14a0fac47f77318cc4da7599103cf35f6507011d61fe353c68b56eb38e40231008794b95802119cda2c0f0ba70d43e238a15afce476c0d04420757795ca4ce2ae15e83518cb2435cdcfac327d3c9cb9b8"));
         verify_certificate_verify(&p384_key, &signed, &body).expect("p384 cv");
     }
 
