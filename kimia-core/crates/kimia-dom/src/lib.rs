@@ -226,6 +226,50 @@ const HEAD_ELEMENTS: &[&str] = &[
     "base", "link", "meta", "title", "style", "script", "noscript", "template",
 ];
 
+/// Formatting elements tracked by the active-formatting list.
+const FORMATTING_ELEMENTS: &[&str] = &[
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt",
+    "u",
+];
+
+/// Elements that push a scope marker onto the active-formatting list.
+const MARKER_ELEMENTS: &[&str] = &[
+    "applet", "caption", "marquee", "object", "table", "td", "th", "template",
+];
+
+/// Start tags that do not trigger formatting reconstruction before
+/// insertion (block-level closers and table/select/head machinery).
+const NO_RECONSTRUCT_ELEMENTS: &[&str] = &[
+    "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset",
+    "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+    "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul", "li",
+    "dd", "dt", "select", "option", "optgroup", "template", "script", "style", "title",
+    "textarea", "plaintext", "xmp", "iframe", "noembed", "noframes", "html", "body", "head",
+    "base", "link", "meta", "noscript", "frameset", "frame", "caption", "col", "colgroup",
+    "tbody", "thead", "tfoot", "tr", "td", "th", "applet", "marquee", "object",
+];
+
+/// The WHATWG "special" element category (used by the adoption
+/// agency algorithm's furthest-block search).
+const SPECIAL_ELEMENTS: &[&str] = &[
+    "address", "applet", "area", "article", "aside", "base", "basefont", "bgsound",
+    "blockquote", "body", "br", "button", "caption", "center", "col", "colgroup", "dd",
+    "details", "dir", "div", "dl", "dt", "embed", "fieldset", "figcaption", "figure",
+    "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head",
+    "header", "hgroup", "hr", "html", "iframe", "img", "input", "li", "link", "listing",
+    "main", "marquee", "menu", "meta", "nav", "noembed", "noframes", "noscript", "object",
+    "ol", "p", "param", "plaintext", "pre", "script", "section", "select", "source", "style",
+    "summary", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "title",
+    "tr", "track", "ul", "wbr", "xmp", "mi", "mo", "mn", "ms", "mtext", "annotation-xml",
+    "foreignObject", "desc",
+];
+
+#[derive(Debug, Clone, Copy)]
+enum AfeEntry {
+    Marker,
+    El(NodeId),
+}
+
 fn is_whitespace_only(text: &str) -> bool {
     text.chars()
         .all(|c| matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' '))
@@ -404,6 +448,8 @@ struct Builder {
     /// Self-closing flag of the token currently being processed
     /// (honored in foreign content only).
     token_self_closing: bool,
+    /// Active formatting elements (with scope markers).
+    afe: Vec<AfeEntry>,
 }
 
 impl Builder {
@@ -424,6 +470,7 @@ impl Builder {
             template_modes: Vec::new(),
             frameset_seen: false,
             token_self_closing: false,
+            afe: Vec::new(),
         }
     }
 
@@ -537,24 +584,36 @@ impl Builder {
         attributes: Vec<(String, String)>,
         push: bool,
     ) -> NodeId {
+        if self.foreign_context().is_none()
+            && !NO_RECONSTRUCT_ELEMENTS.contains(&name)
+        {
+            self.reconstruct_afe();
+        }
+        let mut inserted: Option<NodeId> = None;
         if self.foster_parenting {
             let current = self.current();
             if Self::is_table_context_name(self.element_name(current).unwrap_or("")) {
                 // Clone for the speculative fostered insert: on the
                 // (rare) failure path we fall through and need the
                 // original attributes again.
-                if let Some(id) = self.insert_fostered(name, attributes.clone(), push) {
-                    if name == "template" {
-                        self.open_template(id);
-                    }
-                    return id;
-                }
+                inserted = self.insert_fostered(name, attributes.clone(), push);
             }
         }
-        let parent = self.insertion_parent();
-        let id = self.insert_into(parent, name, attributes, push);
+        let id = match inserted {
+            Some(id) => id,
+            None => {
+                let parent = self.insertion_parent();
+                self.insert_into(parent, name, attributes, push)
+            }
+        };
         if name == "template" {
             self.open_template(id);
+        }
+        if FORMATTING_ELEMENTS.contains(&name) {
+            self.afe_push(id);
+        }
+        if MARKER_ELEMENTS.contains(&name) {
+            self.afe.push(AfeEntry::Marker);
         }
         id
     }
@@ -896,6 +955,7 @@ impl Builder {
         if self.stack_has_in_table_scope(&["td", "th"]) {
             self.generate_implied_end_tags(None);
             self.pop_through_any(&["td", "th"]);
+            self.clear_afe_to_marker();
             self.mode = Mode::InRow;
         }
     }
@@ -920,6 +980,183 @@ impl Builder {
         }
         if let Some(pos) = found {
             self.stack.truncate(pos);
+        }
+    }
+
+    fn afe_push(&mut self, id: NodeId) {
+        // Noah's Ark: at most three identical entries after the last
+        // marker; drop the earliest beyond that.
+        let (name, attrs) = match &self.nodes[id].kind {
+            NodeKind::Element { name, attributes } => (name.clone(), attributes.clone()),
+            _ => return,
+        };
+        let mut count = 0usize;
+        let mut earliest: Option<usize> = None;
+        for (i, entry) in self.afe.iter().enumerate().rev() {
+            match entry {
+                AfeEntry::Marker => break,
+                AfeEntry::El(eid) => {
+                    if let NodeKind::Element {
+                        name: en,
+                        attributes: ea,
+                    } = &self.nodes[*eid].kind
+                    {
+                        if *en == name && *ea == attrs {
+                            count += 1;
+                            earliest = Some(i);
+                        }
+                    }
+                }
+            }
+        }
+        if count >= 3 {
+            if let Some(pos) = earliest {
+                self.afe.remove(pos);
+            }
+        }
+        self.afe.push(AfeEntry::El(id));
+    }
+
+    fn afe_remove_id(&mut self, id: NodeId) {
+        if let Some(pos) = self
+            .afe
+            .iter()
+            .position(|e| matches!(e, AfeEntry::El(eid) if *eid == id))
+        {
+            self.afe.remove(pos);
+        }
+    }
+
+    fn afe_find_after_marker(&self, name: &str) -> Option<NodeId> {
+        let start = self
+            .afe
+            .iter()
+            .rposition(|e| matches!(e, AfeEntry::Marker))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        (start..self.afe.len()).rev().find_map(|i| match self.afe[i] {
+            AfeEntry::El(id) if self.element_name(id) == Some(name) => Some(id),
+            _ => None,
+        })
+    }
+
+    fn clear_afe_to_marker(&mut self) {
+        while let Some(entry) = self.afe.pop() {
+            if matches!(entry, AfeEntry::Marker) {
+                break;
+            }
+        }
+    }
+
+    fn stack_index_of(&self, id: NodeId) -> Option<usize> {
+        self.stack.iter().position(|&x| x == id)
+    }
+
+    fn stack_has_in_scope(&self, name: &str) -> bool {
+        for &id in self.stack.iter().rev() {
+            let n = self.element_name(id).unwrap_or("");
+            if n == name {
+                return true;
+            }
+            if matches!(
+                n,
+                "applet" | "caption" | "html" | "table" | "td" | "th" | "marquee" | "object"
+                    | "template"
+            ) {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn is_special_element(&self, id: NodeId) -> bool {
+        SPECIAL_ELEMENTS.contains(&self.element_name(id).unwrap_or(""))
+    }
+
+    fn clone_shallow(&mut self, id: NodeId) -> NodeId {
+        let new_id = self.nodes.len();
+        self.nodes.push(Node {
+            kind: self.nodes[id].kind.clone(),
+            parent: None,
+            children: Vec::new(),
+        });
+        new_id
+    }
+
+    fn detach_node(&mut self, id: NodeId) {
+        if let Some(parent) = self.nodes[id].parent.take() {
+            self.nodes[parent].children.retain(|&c| c != id);
+        }
+    }
+
+    fn append_child(&mut self, parent: NodeId, child: NodeId) {
+        self.detach_node(child);
+        self.nodes[child].parent = Some(parent);
+        self.nodes[parent].children.push(child);
+    }
+
+    fn move_all_children(&mut self, from: NodeId, to: NodeId) {
+        let children: Vec<NodeId> = std::mem::take(&mut self.nodes[from].children);
+        for child in children {
+            self.nodes[child].parent = Some(to);
+        }
+        self.nodes[to].children = children;
+    }
+
+    /// Foster-parents an existing node (adoption agency step).
+    fn foster_reparent(&mut self, node: NodeId) {
+        if let Some(idx) = self
+            .stack
+            .iter()
+            .rposition(|&id| self.element_name(id) == Some("table"))
+        {
+            let table = self.stack[idx];
+            if let Some(parent) = self.nodes[table].parent {
+                if let Some(pos) = self.nodes[parent]
+                    .children
+                    .iter()
+                    .position(|&c| c == table)
+                {
+                    self.detach_node(node);
+                    self.nodes[parent].children.insert(pos, node);
+                    self.nodes[node].parent = Some(parent);
+                    return;
+                }
+            }
+            if idx > 0 {
+                let below = self.stack[idx - 1];
+                self.append_child(below, node);
+            }
+        }
+    }
+
+    /// Reconstructs the active formatting elements (clones stale
+    /// entries back onto the stack) before inserting content.
+    fn reconstruct_afe(&mut self) {
+        let Some(AfeEntry::El(last_id)) = self.afe.last().copied() else {
+            return;
+        };
+        if self.stack.contains(&last_id) {
+            return;
+        }
+        let mut idx = self.afe.len() - 1;
+        while idx > 0 {
+            match self.afe[idx - 1] {
+                AfeEntry::Marker => break,
+                AfeEntry::El(id) if self.stack.contains(&id) => break,
+                _ => idx -= 1,
+            }
+        }
+        for i in idx..self.afe.len() {
+            let orig = match self.afe[i] {
+                AfeEntry::El(id) => id,
+                AfeEntry::Marker => continue,
+            };
+            let clone = self.clone_shallow(orig);
+            let parent = self.insertion_parent();
+            self.append_child(parent, clone);
+            self.stack.push(clone);
+            self.afe[i] = AfeEntry::El(clone);
         }
     }
 
@@ -1169,6 +1406,7 @@ impl Builder {
     fn step_in_body(&mut self, token: &Token) -> bool {
         match token {
             Token::Character(text) => {
+                self.reconstruct_afe();
                 let parent = self.insertion_parent();
                 self.append_text_to(parent, text);
                 false
@@ -1233,10 +1471,14 @@ impl Builder {
             self.insert_element(name, attributes, true);
             return;
         }
-        if name == "a" && self.stack_contains_element("a") {
-            // Simplified adoption agency: close the previous <a>
-            // instead of reconstructing formatting elements.
-            self.pop_through_element("a");
+        if name == "a" {
+            if let Some(previous_a) = self.afe_find_after_marker("a") {
+                self.adoption_agency("a");
+                self.afe_remove_id(previous_a);
+                if let Some(pos) = self.stack_index_of(previous_a) {
+                    self.stack.remove(pos);
+                }
+            }
         }
         if name == "button" && self.stack_contains_element("button") {
             self.pop_through_element("button");
@@ -1282,6 +1524,156 @@ impl Builder {
         }
     }
 
+    /// The WHATWG adoption agency algorithm (subset): closes a
+    /// misnested formatting element by moving its furthest block's
+    /// contents into a clone, per the spec's outer/inner loops.
+    fn adoption_agency(&mut self, subject: &str) {
+        for _outer in 0..8 {
+            // The formatting element: last AFE entry for `subject`
+            // after the nearest marker.
+            let search_from = self
+                .afe
+                .iter()
+                .rposition(|e| matches!(e, AfeEntry::Marker))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let fmt_afe_pos = (search_from..self.afe.len()).rev().find(|&i| {
+                matches!(self.afe[i], AfeEntry::El(id) if self.element_name(id) == Some(subject))
+            });
+            let Some(fmt_afe_pos) = fmt_afe_pos else {
+                self.any_other_end_tag(subject);
+                return;
+            };
+            let fmt_id = match self.afe[fmt_afe_pos] {
+                AfeEntry::El(id) => id,
+                AfeEntry::Marker => return,
+            };
+            let Some(fmt_idx) = self.stack_index_of(fmt_id) else {
+                self.afe.remove(fmt_afe_pos);
+                return;
+            };
+            if !self.stack_has_in_scope(subject) {
+                return;
+            }
+            if self.stack.last() == Some(&fmt_id) {
+                self.stack.pop();
+                self.afe_remove_id(fmt_id);
+                return;
+            }
+            // Furthest block: first special element below the
+            // formatting element in the stack.
+            let Some(mut fb_idx) = (fmt_idx + 1..self.stack.len())
+                .find(|&i| self.is_special_element(self.stack[i]))
+            else {
+                self.stack.truncate(fmt_idx);
+                self.afe_remove_id(fmt_id);
+                return;
+            };
+            if fmt_idx == 0 {
+                return;
+            }
+            let furthest_id = self.stack[fb_idx];
+            let common_ancestor = self.stack[fmt_idx - 1];
+            let mut bookmark = fmt_afe_pos;
+            let mut last_node = furthest_id;
+            let mut inner_count = 0usize;
+            let mut node_idx = fb_idx;
+            loop {
+                inner_count += 1;
+                if node_idx <= fmt_idx {
+                    break;
+                }
+                node_idx -= 1;
+                if node_idx == fmt_idx {
+                    break;
+                }
+                let node_id = self.stack[node_idx];
+                let apos = self
+                    .afe
+                    .iter()
+                    .position(|e| matches!(e, AfeEntry::El(id) if *id == node_id));
+                let Some(apos) = apos else {
+                    // Not a formatting element: drop it from the
+                    // stack and keep walking up.
+                    self.stack.remove(node_idx);
+                    fb_idx -= 1;
+                    continue;
+                };
+                let drop_from_afe = inner_count > 3;
+                if drop_from_afe {
+                    self.afe.remove(apos);
+                    if bookmark > apos {
+                        bookmark -= 1;
+                    }
+                }
+                let clone = self.clone_shallow(node_id);
+                if !drop_from_afe {
+                    self.afe[apos] = AfeEntry::El(clone);
+                    if last_node == furthest_id {
+                        bookmark = apos + 1;
+                    }
+                }
+                self.append_child(clone, last_node);
+                self.append_child(common_ancestor, clone);
+                self.stack.remove(node_idx);
+                fb_idx -= 1;
+                self.stack.insert(fb_idx + 1, clone);
+                last_node = clone;
+            }
+            // Move lastNode under the common ancestor (fostered if
+            // the ancestor is a table context).
+            let ancestor_name = self
+                .element_name(common_ancestor)
+                .unwrap_or("")
+                .to_string();
+            if matches!(
+                ancestor_name.as_str(),
+                "table" | "tbody" | "thead" | "tfoot" | "tr"
+            ) {
+                self.foster_reparent(last_node);
+            } else {
+                self.append_child(common_ancestor, last_node);
+            }
+            // Wrap the furthest block's children in a clone of the
+            // formatting element.
+            let new_element = self.clone_shallow(fmt_id);
+            self.move_all_children(furthest_id, new_element);
+            self.append_child(furthest_id, new_element);
+            self.afe_remove_id(fmt_id);
+            if bookmark > fmt_afe_pos {
+                bookmark -= 1;
+            }
+            let at = bookmark.min(self.afe.len());
+            self.afe.insert(at, AfeEntry::El(new_element));
+            if let Some(pos) = self.stack_index_of(fmt_id) {
+                self.stack.remove(pos);
+                if pos < fb_idx {
+                    fb_idx -= 1;
+                }
+            }
+            let insert_at = (fb_idx + 1).min(self.stack.len());
+            self.stack.insert(insert_at, new_element);
+        }
+    }
+
+    /// "Any other end tag" fallback used by the adoption agency
+    /// when no formatting element is active.
+    fn any_other_end_tag(&mut self, name: &str) {
+        let mut idx = self.stack.len();
+        while idx > 0 {
+            idx -= 1;
+            let id = self.stack[idx];
+            if self.element_name(id) == Some(name) {
+                self.generate_implied_end_tags(Some(name));
+                self.pop_through_element(name);
+                return;
+            }
+            if self.is_special_element(id) {
+                return;
+            }
+        }
+    }
+
     fn in_body_end_tag(&mut self, name: &str) {
         if name != "br" && self.foreign_context().is_some() {
             self.foreign_end_tag(name);
@@ -1293,6 +1685,20 @@ impl Builder {
             }
             "template" => {
                 self.close_template_element();
+            }
+            "applet" | "marquee" | "object" => {
+                if self.stack_has_in_scope(name) {
+                    self.generate_implied_end_tags(None);
+                    self.pop_through_element(name);
+                    self.clear_afe_to_marker();
+                }
+            }
+            "a" | "b" | "big" | "code" | "em" | "font" | "i" | "nobr" | "s" | "small"
+            | "strike" | "strong" | "tt" | "u" => {
+                if name == "nobr" {
+                    self.reconstruct_afe();
+                }
+                self.adoption_agency(name);
             }
             "br" => {
                 // `</br>` is treated as a `<br>` start tag.
@@ -1595,6 +2001,7 @@ impl Builder {
     fn step_in_caption(&mut self, token: &Token) -> bool {
         match token {
             Token::Character(text) => {
+                self.reconstruct_afe();
                 let parent = self.current();
                 let text = text.clone();
                 self.append_text_to(parent, &text);
@@ -1615,6 +2022,7 @@ impl Builder {
                 ) {
                     if self.stack_has_in_table_scope(&["caption"]) {
                         self.pop_through_element("caption");
+                        self.clear_afe_to_marker();
                         self.mode = Mode::InTable;
                         return true;
                     }
@@ -1629,6 +2037,7 @@ impl Builder {
                     if self.stack_has_in_table_scope(&["caption"]) {
                         self.generate_implied_end_tags(None);
                         self.pop_through_element("caption");
+                        self.clear_afe_to_marker();
                         self.mode = Mode::InTable;
                     }
                     false
@@ -1842,6 +2251,7 @@ impl Builder {
     fn step_in_cell(&mut self, token: &Token) -> bool {
         match token {
             Token::Character(text) => {
+                self.reconstruct_afe();
                 let parent = self.current();
                 let text = text.clone();
                 self.append_text_to(parent, &text);
@@ -2549,6 +2959,75 @@ mod tests {
     fn html_self_closing_flag_still_ignored() {
         let doc = Document::parse("<div/>text");
         assert_eq!(doc.text_content(doc.elements_named("div")[0]), "text");
+    }
+
+
+    #[test]
+    fn adoption_agency_misnested_formatting() {
+        // <b><i>x</b>y</i>: </b> closes b and i; the following text
+        // reconstructs a fresh <i> as a sibling.
+        let doc = Document::parse("<b><i>x</b>y</i>");
+        let body = body(&doc);
+        assert_eq!(child_elements(&doc, body), vec!["b", "i"]);
+        let b = doc.elements_named("b")[0];
+        assert_eq!(child_elements(&doc, b), vec!["i"]);
+        assert_eq!(doc.text_content(doc.elements_named("i")[0]), "x");
+        assert_eq!(doc.text_content(doc.elements_named("i")[1]), "y");
+    }
+
+    #[test]
+    fn adoption_agency_furthest_block() {
+        // <b>1<p>2</b>3: adoption moves the <p> out of <b> and wraps
+        // its contents in a clone of <b>.
+        let doc = Document::parse("<b>1<p>2</b>3");
+        let body = body(&doc);
+        assert_eq!(child_elements(&doc, body), vec!["b", "p"]);
+        assert_eq!(doc.text_content(doc.elements_named("b")[0]), "1");
+        let p = doc.elements_named("p")[0];
+        assert_eq!(child_elements(&doc, p), vec!["b"]);
+        assert_eq!(doc.text_content(p), "23");
+    }
+
+    #[test]
+    fn formatting_reconstruction_after_paragraph() {
+        // </p> pops <b> implicitly; following text reconstructs it.
+        let doc = Document::parse("<p><b>bold</p>text");
+        let body = body(&doc);
+        assert_eq!(child_elements(&doc, body), vec!["p", "b"]);
+        assert_eq!(doc.text_content(doc.elements_named("b")[0]), "bold");
+        assert_eq!(doc.text_content(doc.elements_named("b")[1]), "text");
+    }
+
+    #[test]
+    fn nested_anchor_closes_previous() {
+        let doc = Document::parse("<a href=\"1\">one<a href=\"2\">two</a>");
+        let anchors = doc.elements_named("a");
+        assert_eq!(anchors.len(), 2);
+        assert_eq!(doc.text_content(anchors[0]), "one");
+        assert_eq!(doc.text_content(anchors[1]), "two");
+        assert_eq!(doc.get_attribute(anchors[1], "href"), Some("2"));
+    }
+
+    #[test]
+    fn anchor_with_block_uses_adoption() {
+        // Classic AAA shape: the second <a> start tag adopts.
+        let doc = Document::parse("<a>1<p>2<a>3");
+        let anchors = doc.elements_named("a");
+        assert_eq!(anchors.len(), 3);
+        // First <a> keeps "1"; the cloned <a> inside <p> wraps "2";
+        // the new <a> wraps "3".
+        assert_eq!(doc.text_content(anchors[0]), "1");
+        assert_eq!(doc.text_content(doc.elements_named("p")[0]), "23");
+    }
+
+    #[test]
+    fn formatting_survives_inline_flow() {
+        let doc = Document::parse("<p>Hello <b>world</b> again</p>");
+        assert_eq!(doc.text_content(doc.elements_named("p")[0]), "Hello world again");
+        assert_eq!(doc.text_content(doc.elements_named("b")[0]), "world");
+        // A stray formatting end tag is ignored.
+        let doc = Document::parse("x</b>y");
+        assert_eq!(doc.text_content(body(&doc)), "xy");
     }
 
     }
