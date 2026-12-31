@@ -2433,16 +2433,22 @@ mod tests {
             800.0,
         );
         let spans = named(&doc, &root, "span");
-        // Outer wrappers' inline boxes group fragments; the
-        // inline-block boxes themselves carry node ids too.
-        let blocks: Vec<_> = spans.iter().filter(|b| b.kind == BoxKind::Block).collect();
-        assert_eq!(blocks.len(), 3, "inline-block boxes: {blocks:?}");
+        // The two 60px inline-blocks (inner block spans also have
+        // kind Block, hence the width filter).
+        let wide: Vec<_> = spans
+            .iter()
+            .filter(|b| b.kind == BoxKind::Block && close(b.rect.width, 60.0))
+            .collect();
+        assert_eq!(wide.len(), 2);
         // Second 60px box wraps below the first in the 100px div.
-        assert!(close(blocks[1].rect.y, blocks[0].rect.y + 19.2),
-            "wrap {} -> {}", blocks[0].rect.y, blocks[1].rect.y);
+        assert!(close(wide[1].rect.y, wide[0].rect.y + 19.2),
+            "wrap {} -> {}", wide[0].rect.y, wide[1].rect.y);
         // Third: block children stack; width = widest child.
-        assert!(close(blocks[2].rect.height, 38.4) && close(blocks[2].rect.width, 19.2),
-            "stacked {}x{}", blocks[2].rect.width, blocks[2].rect.height);
+        let stacked = spans
+            .iter()
+            .find(|b| b.kind == BoxKind::Block && close(b.rect.height, 38.4))
+            .expect("stacked inline-block");
+        assert!(close(stacked.rect.width, 19.2), "stacked w {}", stacked.rect.width);
     }
 
     #[test]
