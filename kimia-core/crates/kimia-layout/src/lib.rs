@@ -1030,6 +1030,55 @@ impl<'a> Ctx<'a> {
                 bx.children.extend(extra);
             }
         }
+        // Sticky children: clamp each in-flow sticky child's
+        // visual position within this box's content box (its
+        // containing block). Insets act as constraints against
+        // the scrollport edges at scroll offset 0 (document
+        // origin); bottom/right use the containing block edge
+        // (no viewport height is modeled). Sibling layout used
+        // natural geometry, so this shift is visual-only.
+        for i in 0..bx.children.len() {
+            let cnode = bx.children[i].node;
+            if cnode == node {
+                continue;
+            }
+            let cs = self.style_of(cnode, style);
+            if cs.position != Position::Sticky {
+                continue;
+            }
+            if !matches!(
+                cs.display,
+                Display::Block | Display::Table | Display::Flex | Display::Grid
+            ) {
+                continue;
+            }
+            let cfont = cs.font_size;
+            let r = bx.children[i].rect;
+            let mut nx = r.x;
+            let mut ny = r.y;
+            if let Some(t) = cs.top.resolve(cfont, Some(content_h)) {
+                ny = ny.max(t);
+            }
+            if let Some(b) = cs.bottom.resolve(cfont, Some(content_h)) {
+                ny = ny.min(content_y + content_h - b - r.height);
+            }
+            if let Some(l) = cs.left.resolve(cfont, Some(content_w)) {
+                nx = nx.max(l);
+            }
+            if let Some(ri) = cs.right.resolve(cfont, Some(content_w)) {
+                nx = nx.min(content_x + content_w - ri - r.width);
+            }
+            if content_h >= r.height {
+                ny = ny.clamp(content_y, content_y + content_h - r.height);
+            }
+            if content_w >= r.width {
+                nx = nx.clamp(content_x, content_x + content_w - r.width);
+            }
+            let (dx, dy) = (nx - r.x, ny - r.y);
+            if dx != 0.0 || dy != 0.0 {
+                shift_subtree(&mut bx.children[i], dx, dy);
+            }
+        }
         if style.position == Position::Relative {
             // Visual offset only: siblings and the parent's cursor
             // already used the unshifted geometry.
@@ -4268,6 +4317,50 @@ mod tests {
             .count();
         assert_eq!(strips, 3, "shared vertical drawn once, strips {strips}");
         let _ = (&doc, named(&doc, &root, "td"));
+    }
+
+    #[test]
+    fn sticky_top_clamped_within_container() {
+        let (doc, root) = lay(
+            "<div style=\"height: 200px\">
+               <div style=\"position: sticky; top: 20px; height: 30px\"></div>
+               <div style=\"height: 10px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // Natural y=8; the top:20px constraint pushes it to 20.
+        // The sibling keeps its natural place (visual-only shift).
+        assert!(close(divs[1].rect.y, 20.0), "sticky y {}", divs[1].rect.y);
+        assert!(close(divs[2].rect.y, 38.0), "sibling y {}", divs[2].rect.y);
+    }
+
+    #[test]
+    fn sticky_clamped_to_container_bottom_and_left() {
+        let (doc, root) = lay(
+            "<div style=\"height: 200px\">
+               <div style=\"position: sticky; top: 500px; left: 30px; height: 30px; width: 50px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // top:500 would leave the 200px container: clamped to
+        // its bottom edge (8 + 200 - 30). left:30 applies.
+        assert!(close(divs[1].rect.y, 178.0), "y {}", divs[1].rect.y);
+        assert!(close(divs[1].rect.x, 30.0), "x {}", divs[1].rect.x);
+    }
+
+    #[test]
+    fn sticky_without_insets_stays_put() {
+        let (doc, root) = lay(
+            "<div style=\"height: 200px\">
+               <div style=\"position: sticky; height: 30px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.y, 8.0) && close(divs[1].rect.x, 8.0),
+            "pos {},{}", divs[1].rect.x, divs[1].rect.y);
     }
 
     #[test]

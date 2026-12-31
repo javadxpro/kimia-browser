@@ -147,6 +147,7 @@ pub enum ClearSide {
 pub enum Position {
     Static,
     Relative,
+    Sticky,
     Absolute,
     Fixed,
 }
@@ -1435,6 +1436,7 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
         "position" => match value.trim().to_ascii_lowercase().as_str() {
             "static" => style.position = Position::Static,
             "relative" => style.position = Position::Relative,
+            "sticky" => style.position = Position::Sticky,
             "absolute" => style.position = Position::Absolute,
             "fixed" => style.position = Position::Fixed,
             _ => {}
