@@ -217,8 +217,8 @@ impl SiteTrustPolicy {
     /// Evaluates a single URL on its own merits.
     pub fn evaluate(&self, url: &Url) -> Decision {
         match url.scheme.as_str() {
-            "about" => Decision::Allow,
-            "file" => Decision::Ask(Reason::LocalFileAccess),
+            "about" => return Decision::Allow,
+            "file" => return Decision::Ask(Reason::LocalFileAccess),
             "http" | "https" => {}
             _ => return Decision::Deny(Reason::UnsupportedScheme),
         }
