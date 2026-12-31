@@ -26,13 +26,16 @@
 //!    parsed with simplified template insertion modes; `<select>`
 //!    uses the in-select modes (with the in-table variant); a
 //!    `<frameset>` replaces an empty body and switches to
-//!    in-frameset; an `<image>` start tag becomes `<img>`.
+//!    in-frameset; an `<image>` start tag becomes `<img>`;
+//!  - foreign content (SVG/MathML): adjusted tag/attribute names,
+//!    self-closing honored, HTML integration points, and the
+//!    breakout start-tag list that closes foreign elements.
 //!
 //! Deliberate subset gaps: the adoption-agency algorithm and
 //! active-formatting reconstruction (misnested formatting elements are
 //! closed early instead of being cloned/reparented), exact
-//! template-insertion-mode stack fidelity, and foreign content
-//! (SVG/MathML integration points). See kimia-core/README.md.
+//! template-insertion-mode stack fidelity, and some foreign-content
+//! integration-point subtleties. See kimia-core/README.md.
 
 use kimia_html::{Token, Tokenizer};
 
@@ -228,6 +231,161 @@ fn is_whitespace_only(text: &str) -> bool {
         .all(|c| matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' '))
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ForeignKind {
+    Svg,
+    Math,
+}
+
+/// Start tags that break out of foreign content (WHATWG "in foreign
+/// content" breakout list).
+const FOREIGN_BREAKOUT: &[&str] = &[
+    "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em",
+    "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing",
+    "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike",
+    "sub", "sup", "table", "tt", "u", "ul", "var",
+];
+
+/// SVG element tag-name adjustments (lowercase token -> proper name).
+const SVG_TAG_ADJUSTMENTS: &[(&str, &str)] = &[
+    ("altglyph", "altGlyph"),
+    ("altglyphdef", "altGlyphDef"),
+    ("altglyphitem", "altGlyphItem"),
+    ("animatecolor", "animateColor"),
+    ("animatemotion", "animateMotion"),
+    ("animatetransform", "animateTransform"),
+    ("clippath", "clipPath"),
+    ("feblend", "feBlend"),
+    ("fecolormatrix", "feColorMatrix"),
+    ("fecomponenttransfer", "feComponentTransfer"),
+    ("fecomposite", "feComposite"),
+    ("feconvolvematrix", "feConvolveMatrix"),
+    ("fediffuselighting", "feDiffuseLighting"),
+    ("fedisplacementmap", "feDisplacementMap"),
+    ("fedistantlight", "feDistantLight"),
+    ("fedropshadow", "feDropShadow"),
+    ("feflood", "feFlood"),
+    ("fefunca", "feFuncA"),
+    ("fefuncb", "feFuncB"),
+    ("fefuncg", "feFuncG"),
+    ("fefuncr", "feFuncR"),
+    ("fegaussianblur", "feGaussianBlur"),
+    ("feimage", "feImage"),
+    ("femerge", "feMerge"),
+    ("femergenode", "feMergeNode"),
+    ("femorphology", "feMorphology"),
+    ("feoffset", "feOffset"),
+    ("fepointlight", "fePointLight"),
+    ("fespecularlighting", "feSpecularLighting"),
+    ("fespotlight", "feSpotLight"),
+    ("fetile", "feTile"),
+    ("feturbulence", "feTurbulence"),
+    ("foreignobject", "foreignObject"),
+    ("glyphref", "glyphRef"),
+    ("lineargradient", "linearGradient"),
+    ("radialgradient", "radialGradient"),
+    ("textpath", "textPath"),
+];
+
+/// SVG attribute-name adjustments.
+const SVG_ATTR_ADJUSTMENTS: &[(&str, &str)] = &[
+    ("attributename", "attributeName"),
+    ("attributetype", "attributeType"),
+    ("basefrequency", "baseFrequency"),
+    ("baseprofile", "baseProfile"),
+    ("calcmode", "calcMode"),
+    ("clippathunits", "clipPathUnits"),
+    ("contentscripttype", "contentScriptType"),
+    ("contentstyletype", "contentStyleType"),
+    ("diffuseconstant", "diffuseConstant"),
+    ("edgemode", "edgeMode"),
+    ("externalresourcesrequired", "externalResourcesRequired"),
+    ("filterunits", "filterUnits"),
+    ("glyphref", "glyphRef"),
+    ("gradienttransform", "gradientTransform"),
+    ("gradientunits", "gradientUnits"),
+    ("kernelmatrix", "kernelMatrix"),
+    ("kernelunitlength", "kernelUnitLength"),
+    ("keysplines", "keySplines"),
+    ("keytimes", "keyTimes"),
+    ("lengthadjust", "lengthAdjust"),
+    ("limitingconeangle", "limitingConeAngle"),
+    ("markerheight", "markerHeight"),
+    ("markerunits", "markerUnits"),
+    ("markerwidth", "markerWidth"),
+    ("maskcontentunits", "maskContentUnits"),
+    ("maskunits", "maskUnits"),
+    ("numoctaves", "numOctaves"),
+    ("pathlength", "pathLength"),
+    ("patterncontentunits", "patternContentUnits"),
+    ("patterntransform", "patternTransform"),
+    ("patternunits", "patternUnits"),
+    ("pointsatx", "pointsAtX"),
+    ("pointsaty", "pointsAtY"),
+    ("pointsatz", "pointsAtZ"),
+    ("preservealpha", "preserveAlpha"),
+    ("preserveaspectratio", "preserveAspectRatio"),
+    ("primitiveunits", "primitiveUnits"),
+    ("refx", "refX"),
+    ("refy", "refY"),
+    ("repeatcount", "repeatCount"),
+    ("repeatdur", "repeatDur"),
+    ("requiredextensions", "requiredExtensions"),
+    ("requiredfeatures", "requiredFeatures"),
+    ("specularconstant", "specularConstant"),
+    ("specularexponent", "specularExponent"),
+    ("spreadmethod", "spreadMethod"),
+    ("startoffset", "startOffset"),
+    ("stddeviation", "stdDeviation"),
+    ("stitchtiles", "stitchTiles"),
+    ("surfacescale", "surfaceScale"),
+    ("systemlanguage", "systemLanguage"),
+    ("tablevalues", "tableValues"),
+    ("targetx", "targetX"),
+    ("targety", "targetY"),
+    ("textlength", "textLength"),
+    ("viewbox", "viewBox"),
+    ("viewtarget", "viewTarget"),
+    ("xchannelselector", "xChannelSelector"),
+    ("ychannelselector", "yChannelSelector"),
+    ("zoomandpan", "zoomAndPan"),
+];
+
+fn adjust_foreign_tag(kind: ForeignKind, name: &str) -> String {
+    if kind == ForeignKind::Svg {
+        if let Some((_, proper)) = SVG_TAG_ADJUSTMENTS.iter().find(|(lower, _)| *lower == name) {
+            return proper.to_string();
+        }
+    }
+    name.to_string()
+}
+
+fn adjust_foreign_attributes(
+    kind: ForeignKind,
+    attributes: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    attributes
+        .into_iter()
+        .map(|(name, value)| {
+            let adjusted = match kind {
+                ForeignKind::Svg => SVG_ATTR_ADJUSTMENTS
+                    .iter()
+                    .find(|(lower, _)| *lower == name)
+                    .map(|(_, proper)| (*proper).to_string()),
+                ForeignKind::Math => {
+                    if name == "definitionurl" {
+                        Some("definitionURL".to_string())
+                    } else {
+                        None
+                    }
+                }
+            };
+            (adjusted.unwrap_or(name), value)
+        })
+        .collect()
+}
+
 struct Builder {
     nodes: Vec<Node>,
     root: NodeId,
@@ -243,6 +401,9 @@ struct Builder {
     template_modes: Vec<Mode>,
     /// A frameset replaced the body; `finish()` must not add one back.
     frameset_seen: bool,
+    /// Self-closing flag of the token currently being processed
+    /// (honored in foreign content only).
+    token_self_closing: bool,
 }
 
 impl Builder {
@@ -262,6 +423,7 @@ impl Builder {
             foster_parenting: false,
             template_modes: Vec::new(),
             frameset_seen: false,
+            token_self_closing: false,
         }
     }
 
@@ -774,6 +936,8 @@ impl Builder {
     }
 
     fn process(&mut self, token: Token) {
+        self.token_self_closing =
+            matches!(token, Token::StartTag { self_closing: true, .. });
         // A token may be reconsumed across several modes
         // (before-html -> before-head -> in-head -> after-head ->
         // in-body); bound the chain generously.
@@ -1028,6 +1192,10 @@ impl Builder {
     }
 
     fn in_body_start_tag(&mut self, name: &str, attributes: Vec<(String, String)>) {
+        if self.foreign_context().is_some() {
+            self.foreign_start_tag(name, attributes);
+            return;
+        }
         if name == "html" || name == "body" {
             return;
         }
@@ -1100,6 +1268,13 @@ impl Builder {
         if P_CLOSERS.contains(&name) {
             self.close_p();
         }
+        let attributes = if name == "svg" {
+            adjust_foreign_attributes(ForeignKind::Svg, attributes)
+        } else if name == "math" {
+            adjust_foreign_attributes(ForeignKind::Math, attributes)
+        } else {
+            attributes
+        };
         let push = !VOID_ELEMENTS.contains(&name);
         self.insert_element(name, attributes, push);
         if name == "table" {
@@ -1108,6 +1283,10 @@ impl Builder {
     }
 
     fn in_body_end_tag(&mut self, name: &str) {
+        if name != "br" && self.foreign_context().is_some() {
+            self.foreign_end_tag(name);
+            return;
+        }
         match name {
             "body" | "html" => {
                 self.mode = Mode::AfterBody;
@@ -1128,7 +1307,14 @@ impl Builder {
                 }
             }
             _ => {
-                self.pop_through_element(name);
+                if !self.pop_through_element(name) {
+                    // End tags for adjusted foreign element names
+                    // (e.g. `</foreignObject>`) arrive lowercased.
+                    let svg_name = adjust_foreign_tag(ForeignKind::Svg, name);
+                    if svg_name != name {
+                        self.pop_through_element(&svg_name);
+                    }
+                }
             }
         }
     }
@@ -1276,6 +1462,134 @@ impl Builder {
                 false
             }
         }
+    }
+
+
+    /// Whether the stack position `idx` is an HTML integration point
+    /// (SVG foreignObject/desc/title).
+    fn is_html_integration_point(&self, idx: usize) -> bool {
+        let name = match self.element_name(self.stack[idx]) {
+            Some(n) => n,
+            None => return false,
+        };
+        if !matches!(name, "foreignObject" | "desc" | "title") {
+            return false;
+        }
+        self.stack[..idx]
+            .iter()
+            .any(|&id| self.element_name(id) == Some("svg"))
+    }
+
+    /// The foreign-content context at the current insertion point,
+    /// if any. MathML text integration points and HTML integration
+    /// points count as HTML context (subset simplification).
+    fn foreign_context(&self) -> Option<ForeignKind> {
+        for idx in (0..self.stack.len()).rev() {
+            let id = self.stack[idx];
+            let name = self.element_name(id).unwrap_or("");
+            match name {
+                "svg" => return Some(ForeignKind::Svg),
+                "math" => return Some(ForeignKind::Math),
+                "foreignObject" | "desc" | "title" => {
+                    if self.is_html_integration_point(idx) {
+                        return None;
+                    }
+                }
+                "mi" | "mo" | "mn" | "ms" | "mtext" => {
+                    if self.stack[..idx]
+                        .iter()
+                        .any(|&aid| self.element_name(aid) == Some("math"))
+                    {
+                        return None; // MathML text integration point
+                    }
+                }
+                "annotation-xml" => {
+                    let encoding = self
+                        .get_attr_of(id, "encoding")
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if encoding == "text/html" || encoding == "application/xhtml+xml" {
+                        return None;
+                    }
+                }
+                "html" => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn get_attr_of(&self, node: NodeId, name: &str) -> Option<&str> {
+        if let NodeKind::Element { attributes, .. } = &self.nodes[node].kind {
+            attributes
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// Processes a start tag in foreign content: breakout tags pop
+    /// foreign elements and are reprocessed as HTML; other tags are
+    /// inserted with adjusted names, honoring the self-closing flag.
+    fn foreign_start_tag(&mut self, name: &str, attributes: Vec<(String, String)>) {
+        let kind = self.foreign_context().unwrap_or(ForeignKind::Svg);
+        let breakout = FOREIGN_BREAKOUT.contains(&name)
+            || (name == "font"
+                && attributes.iter().any(|(n, _)| {
+                    matches!(n.as_str(), "color" | "face" | "size")
+                }));
+        if breakout {
+            while self.foreign_context().is_some() && !self.stack.is_empty() {
+                self.stack.pop();
+            }
+            self.in_body_start_tag(name, attributes);
+            return;
+        }
+        let adjusted_name = adjust_foreign_tag(kind, name);
+        let adjusted_attrs = adjust_foreign_attributes(kind, attributes);
+        let push = !self.token_self_closing && !VOID_ELEMENTS.contains(&name);
+        self.insert_element(&adjusted_name, adjusted_attrs, push);
+    }
+
+    /// Index of the outermost foreign root element (`<svg>`/`<math>`)
+    /// on the stack, if any.
+    fn foreign_root_index(&self) -> Option<usize> {
+        let mut seen_foreign = false;
+        for (idx, &id) in self.stack.iter().enumerate() {
+            match self.element_name(id) {
+                Some("svg") | Some("math") => {
+                    if !seen_foreign {
+                        return Some(idx);
+                    }
+                    seen_foreign = true;
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Processes an end tag in foreign content (subset of the spec
+    /// algorithm): if the matching adjusted element is open within
+    /// the foreign region, pop through it; otherwise pop the whole
+    /// foreign region and reprocess with the HTML rules.
+    fn foreign_end_tag(&mut self, name: &str) {
+        let kind = self.foreign_context().unwrap_or(ForeignKind::Svg);
+        let adjusted = adjust_foreign_tag(kind, name);
+        let Some(root_idx) = self.foreign_root_index() else {
+            return;
+        };
+        if let Some(pos) = self.stack[root_idx..]
+            .iter()
+            .rposition(|&id| self.element_name(id) == Some(adjusted.as_str()))
+        {
+            self.stack.truncate(root_idx + pos);
+            return;
+        }
+        self.stack.truncate(root_idx);
+        self.in_body_end_tag(name);
     }
 
     fn step_in_caption(&mut self, token: &Token) -> bool {
@@ -2159,6 +2473,82 @@ mod tests {
             doc.get_attribute(doc.elements_named("img")[0], "src"),
             Some("a.png")
         );
+    }
+
+
+    #[test]
+    fn svg_foreign_content() {
+        let doc = Document::parse(
+            "<svg viewBox=\"0 0 100 100\"><circle cx=\"5\"/><rect x=\"1\"/><foreignObject><div>html</div></foreignObject><clipPath id=\"c\"><path d=\"M0 0\"/></clipPath></svg><p>after</p>",
+        );
+        let svg = doc.elements_named("svg")[0];
+        assert_eq!(doc.get_attribute(svg, "viewBox"), Some("0 0 100 100"));
+        assert_eq!(
+            child_elements(&doc, svg),
+            vec!["circle", "rect", "foreignObject", "clipPath"]
+        );
+        // Self-closing circle did not swallow its sibling.
+        assert_eq!(doc.node(doc.elements_named("rect")[0]).parent, Some(svg));
+        assert_eq!(doc.node(doc.elements_named("circle")[0]).parent, Some(svg));
+        // Adjusted (camelCase) names are stored.
+        assert_eq!(doc.elements_named("clipPath").len(), 1);
+        assert!(doc.elements_named("clippath").is_empty());
+        // HTML island inside foreignObject.
+        let div = doc.elements_named("div")[0];
+        assert_eq!(
+            doc.node(div).parent,
+            doc.elements_named("foreignObject").first().copied()
+        );
+        assert_eq!(doc.text_content(div), "html");
+        // After </svg> we are back in the body.
+        assert_eq!(doc.text_content(doc.elements_named("p")[0]), "after");
+    }
+
+    #[test]
+    fn svg_breakout_closes_foreign_elements() {
+        let doc = Document::parse("<svg><p>text</p></svg><p>after</p>");
+        let ps = doc.elements_named("p");
+        assert_eq!(ps.len(), 2);
+        let body = body(&doc);
+        assert_eq!(doc.node(ps[0]).parent, Some(body));
+        assert_eq!(doc.node(ps[1]).parent, Some(body));
+        assert_eq!(doc.text_content(ps[0]), "text");
+        assert_eq!(doc.text_content(ps[1]), "after");
+    }
+
+    #[test]
+    fn mathml_content_and_attributes() {
+        let doc = Document::parse(
+            "<math><mi>x</mi><annotation-xml encoding=\"text/html\" definitionurl=\"http://ex.com/d\"><span>html</span></annotation-xml></math>",
+        );
+        assert_eq!(doc.text_content(doc.elements_named("mi")[0]), "x");
+        let annot = doc.elements_named("annotation-xml")[0];
+        assert_eq!(
+            doc.get_attribute(annot, "definitionURL"),
+            Some("http://ex.com/d")
+        );
+        let span = doc.elements_named("span")[0];
+        assert_eq!(doc.node(span).parent, Some(annot));
+        assert_eq!(doc.text_content(span), "html");
+    }
+
+    #[test]
+    fn nested_svg_inside_foreign_object() {
+        let doc = Document::parse(
+            "<svg><foreignObject><div><svg><circle/></svg></div></foreignObject></svg>",
+        );
+        assert_eq!(doc.elements_named("svg").len(), 2);
+        let inner = doc.elements_named("svg")[1];
+        assert_eq!(
+            doc.node(doc.elements_named("circle")[0]).parent,
+            Some(inner)
+        );
+    }
+
+    #[test]
+    fn html_self_closing_flag_still_ignored() {
+        let doc = Document::parse("<div/>text");
+        assert_eq!(doc.text_content(doc.elements_named("div")[0]), "text");
     }
 
     }
