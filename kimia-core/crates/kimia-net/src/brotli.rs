@@ -6,7 +6,7 @@
 //! and distance context maps, block switching for all three block
 //! categories, and static-dictionary references with word
 //! transforms. Static tables live in `brotli_tables.rs` and
-//! `dictionary.bin` (RFC 7932 section 7.1, section 8 and
+//! `brotli_tables.rs` (RFC 7932 section 7.1, section 8 and
 //! Appendices A/B; verified against the check values printed in
 //! the RFC).
 //!
@@ -18,9 +18,9 @@
 mod tables;
 
 use crate::NetError;
-use tables::{DOFFSET, LUT0, LUT1, LUT2, NDBITS, TRANSFORMS};
+use tables::{DICTIONARY, DOFFSET, LUT0, LUT1, LUT2, NDBITS, TRANSFORMS};
 
-static DICTIONARY: &[u8] = include_bytes!("dictionary.bin");
+static DICT: &[u8] = &DICTIONARY;
 
 type R<T> = Result<T, NetError>;
 
@@ -738,7 +738,7 @@ fn dictionary_word(len: usize, dist: usize, max_allowed: usize) -> R<Vec<u8>> {
         return bad("static dictionary transform id out of range");
     }
     let off = DOFFSET[len] as usize + index * len;
-    let base = &DICTIONARY[off..off + len];
+    let base = &DICT[off..off + len];
     let (prefix, elem, suffix) = TRANSFORMS[transform_id];
     let mut word = Vec::with_capacity(prefix.len() + len + suffix.len());
     word.extend_from_slice(prefix);
