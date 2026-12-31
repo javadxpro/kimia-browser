@@ -130,6 +130,10 @@ pub struct TlsStream<S: Read + Write> {
     hs_read_seq: u64,
     hs_fallback: bool,
     hs_consumed: u64,
+    alt_read_key: Key32,
+    alt_read_iv: Iv12,
+    dbg_final_hash: [u8; 32],
+    dbg_transcript_len: usize,
     write_key: Key32,
     write_iv: Iv12,
     write_seq: u64,
@@ -154,6 +158,10 @@ impl<S: Read + Write> TlsStream<S> {
             hs_read_seq: 0,
             hs_fallback: false,
             hs_consumed: 0,
+            alt_read_key: [0; 32],
+            alt_read_iv: [0; 12],
+            dbg_final_hash: [0; 32],
+            dbg_transcript_len: 0,
             write_key: [0; 32],
             write_iv: [0; 12],
             write_seq: 0,
@@ -272,6 +280,7 @@ impl<S: Read + Write> TlsStream<S> {
         let mut finished_body = vec![20u8];
         finished_body.extend_from_slice(&32u32.to_be_bytes()[1..]);
         finished_body.extend_from_slice(&verify_data);
+        let pre_cfin_hash = sha256(&transcript);
         self.send_record(CT_HANDSHAKE, &finished_body, Some((self.write_key, self.write_iv)))?;
         transcript.extend_from_slice(&finished_body);
 
@@ -281,6 +290,15 @@ impl<S: Read + Write> TlsStream<S> {
         derived2_arr.copy_from_slice(&derived2);
         let master_secret = hkdf_extract(&derived2_arr, &[0u8; 32]);
         let final_hash = sha256(&transcript);
+        self.dbg_final_hash = final_hash;
+        self.dbg_transcript_len = transcript.len();
+        // TEMP diagnostic keys: app secrets over pre-Finished transcript.
+        let alt_server_app = hkdf_expand_label(&master_secret, "s ap traffic", &pre_cfin_hash, 32);
+        let mut alt_arr = [0u8; 32];
+        alt_arr.copy_from_slice(&alt_server_app);
+        let (ak, aiv) = traffic_keys(&alt_arr);
+        self.alt_read_key = ak;
+        self.alt_read_iv = aiv;
         let server_app = hkdf_expand_label(&master_secret, "s ap traffic", &final_hash, 32);
         let client_app = hkdf_expand_label(&master_secret, "c ap traffic", &final_hash, 32);
         let mut server_app_arr = [0u8; 32];
@@ -529,6 +547,7 @@ impl<S: Read + Write> TlsStream<S> {
                             ("appR", &self.read_key, &self.read_iv),
                             ("appW", &self.write_key, &self.write_iv),
                             ("hsR", &self.hs_read_key, &self.hs_read_iv),
+                            ("altApp", &self.alt_read_key, &self.alt_read_iv),
                         ] {
                             for seq in 0..16u64 {
                                 if let Some((plain, inner)) = Self::try_decrypt(k, iv, seq, &header, &body) {
@@ -540,12 +559,14 @@ impl<S: Read + Write> TlsStream<S> {
                             }
                         }
                         return Err(TlsError::ProtocolDetail(format!(
-                            "app mac fail len={} seq={} hs_seq={} fb={} hs_used={}",
+                            "app mac fail len={} seq={} hs_seq={} fb={} hs_used={} thash={} tlen={}",
                             body.len(),
                             self.read_seq,
                             self.hs_read_seq,
                             self.hs_fallback,
-                            self.hs_consumed
+                            self.hs_consumed,
+                            self.dbg_final_hash.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>(),
+                            self.dbg_transcript_len
                         )));
                     }
                 }
@@ -912,6 +933,10 @@ mod tests {
             hs_read_seq: 0,
             hs_fallback: false,
             hs_consumed: 0,
+            alt_read_key: [0; 32],
+            alt_read_iv: [0; 12],
+            dbg_final_hash: [0; 32],
+            dbg_transcript_len: 0,
             write_key: [0; 32],
             write_iv: [0; 12],
             write_seq: 0,
@@ -976,6 +1001,25 @@ mod tests {
         body.extend_from_slice(&104u16.to_be_bytes());
         body.extend_from_slice(&unhex("3066023100b46b31ffa6521466073af0362c439a4713f3b14a0fac47f77318cc4da7599103cf35f6507011d61fe353c68b56eb38e40231008794b95802119cda2c0f0ba70d43e238a15afce476c0d04420757795ca4ce2ae15e83518cb2435cdcfac327d3c9cb9b8"));
         verify_certificate_verify(&p384_key, &signed, &body).expect("p384 cv");
+    }
+
+
+    #[test]
+    fn app_secret_composition() {
+        let mut hs_secret = [0u8; 32];
+        for i in 0..32 { hs_secret[i] = 32 + i as u8; }
+        let transcript = b"transcript-test-data".repeat(10);
+        let empty_hash = sha256(b"");
+        let derived = hkdf_expand_label(&hs_secret, "derived", &empty_hash, 32);
+        let mut derived_arr = [0u8; 32];
+        derived_arr.copy_from_slice(&derived);
+        let master = hkdf_extract(&derived_arr, &[0u8; 32]);
+        assert_eq!(hex(&master), "989a6f0a3c6e6db3b29e67881575f5df56b98926406b33ee24f729c6024768df", "master");
+        let final_hash = sha256(&transcript);
+        let server_app = hkdf_expand_label(&master, "s ap traffic", &final_hash, 32);
+        assert_eq!(hex(&server_app), "c1f169060db653524e4d8f968eeaf266160576c506c55660cd6b14ced46fbdfa", "server_app");
+        let client_app = hkdf_expand_label(&master, "c ap traffic", &final_hash, 32);
+        assert_eq!(hex(&client_app), "37cf9d71b9feddc10b45e2a7fd17512ac9e0017819b2c095ab96aece4a84e328", "client_app");
     }
 
     /// Live end-to-end check against github.com. Skipped silently
