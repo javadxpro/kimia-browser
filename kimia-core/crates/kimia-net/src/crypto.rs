@@ -296,7 +296,7 @@ impl Fe {
             0xffff_ffff_ffff_fda,
             0xffff_ffff_ffff_ffff,
             0xffff_ffff_ffff_ffff,
-            0x7fff_ffff_ffff_ffff,
+            0xffff_ffff_ffff_ffff,
         ]);
         let mut out = [0u64; 4];
         let mut carry: u128 = 0;
@@ -496,7 +496,7 @@ fn poly1305_mac(key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
     let r1 = ((t0 >> 26) | (t1 << 6)) & 0x3ff_ff03;
     let r2 = ((t1 >> 20) | (t2 << 12)) & 0x3ff_c0ff;
     let r3 = ((t2 >> 14) | (t3 << 18)) & 0x3f0_3fff;
-    let r4 = (t3 >> 8) & 0x00ff_ffff;
+    let r4 = (t3 >> 8) & 0x000f_ffff;
     let s1 = r1 * 5;
     let s2 = r2 * 5;
     let s3 = r3 * 5;
