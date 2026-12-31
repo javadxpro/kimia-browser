@@ -1204,6 +1204,30 @@ mod cert_tests {
     }
 
     #[test]
+    fn chain_stage_debug() {
+        let root = parse_certificate(&unhex(ROOT_DER_HEX)).expect("root");
+        let inter = parse_certificate(&unhex(INT_DER_HEX)).expect("inter");
+        let leaf = parse_certificate(&unhex(LEAF_DER_HEX)).expect("leaf");
+        assert!(leaf.issuer_der == inter.subject_der, "stage: leaf issuer matches inter subject");
+        assert!(inter.issuer_der == root.subject_der, "stage: inter issuer matches root subject");
+        assert_eq!(leaf.signature_oid, "1.2.840.113549.1.1.11", "stage: leaf sig oid");
+        assert_eq!(inter.signature_oid, "1.2.840.10045.4.3.2", "stage: inter sig oid");
+        assert!(
+            rsa_pkcs1_verify(&inter.public_key, HashAlg::Sha256, &leaf.tbs, &leaf.signature),
+            "stage: leaf RSA signature verifies"
+        );
+        assert!(
+            ecdsa_verify(&root.public_key, HashAlg::Sha256, &inter.tbs, &inter.signature, true),
+            "stage: inter ECDSA signature verifies"
+        );
+        assert!(leaf.not_before <= 1798761600, "stage: leaf not_before");
+        assert!(leaf.not_after >= 1798761600, "stage: leaf not_after");
+        assert!(inter.not_before <= 1798761600, "stage: inter not_before");
+        assert!(root.not_before <= 1798761600, "stage: root not_before");
+        assert_eq!(inter.is_ca, Some(true), "stage: inter is CA");
+    }
+
+    #[test]
     fn verifies_generated_chain() {
         let presented = vec![unhex(LEAF_DER_HEX), unhex(INT_DER_HEX)];
         let anchors = vec![unhex(ROOT_DER_HEX)];
