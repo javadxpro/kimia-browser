@@ -92,6 +92,12 @@ jobs:
               echo "sdk.dir=$ANDROID_SDK_ROOT"
               echo "flutter.sdk=$FLUTTER_DIR"
             } > local.properties
+            # The generated Flutter library (:flutter at .android/Flutter)
+            # reads flutter.sdk from .android/local.properties.
+            {
+              echo "sdk.dir=$ANDROID_SDK_ROOT"
+              echo "flutter.sdk=$FLUTTER_DIR"
+            } > flutter_ui/.android/local.properties
             flutter precache --android
             cd flutter_ui
             flutter pub get

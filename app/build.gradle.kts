@@ -34,6 +34,11 @@ android {
         debug {
             isDebuggable = true
         }
+        // Matches the Flutter host-app template: profile variants of the
+        // embedded module need a matching host variant.
+        create("profile") {
+            initWith(getByName("debug"))
+        }
     }
 
     compileOptions {
@@ -97,14 +102,10 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     // Embedded Flutter module (add-to-app). The :flutter project is the
-    // generated flutter_ui/.android library; engine artifacts
-    // (:flutter_debug etc.) come from the Flutter SDK's local repository.
-    // See flutter_ui/README.md.
+    // generated flutter_ui/.android/Flutter library; its Gradle plugin
+    // attaches the matching engine artifacts (io.flutter:*_<buildType>)
+    // per variant, so a single project dependency is enough — the old
+    // :flutter_debug/:flutter_profile/:flutter_release project deps were
+    // pre-v2-embedding. See flutter_ui/README.md.
     implementation(project(":flutter"))
-    debugImplementation(project(":flutter_debug"))
-    // String form: Kotlin DSL accessors are generated before this script
-    // runs, so the custom profile build type has no profileImplementation
-    // accessor yet even though the configuration exists at runtime.
-    add("profileImplementation", project(":flutter_profile"))
-    releaseImplementation(project(":flutter_release"))
 }

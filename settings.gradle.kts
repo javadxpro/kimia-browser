@@ -42,4 +42,8 @@ dependencyResolutionManagement {
 rootProject.name = "KIMIA-Browser"
 include(":app")
 include(":flutter")
-project(":flutter").projectDir = file("flutter_ui/.android")
+// The generated library project lives in .android/Flutter (see
+// flutter_ui/.android/include_flutter.groovy in the scaffold); its
+// build.gradle reads flutter.sdk from .android/local.properties and
+// applies the Flutter Gradle plugin from the SDK.
+project(":flutter").projectDir = file("flutter_ui/.android/Flutter")

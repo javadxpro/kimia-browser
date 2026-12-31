@@ -33,12 +33,23 @@ copies only `.android/` into this folder, then writes `local.properties`
 To build locally the same way:
 
 ```bash
-flutter create -t module --platforms=android --project-name kimia_ui flutter_gen_tmp
+flutter create -t module --project-name kimia_ui flutter_gen_tmp
 cp -r flutter_gen_tmp/.android flutter_ui/.android
 rm -rf flutter_gen_tmp
-# ensure local.properties contains flutter.sdk=<path to Flutter SDK>
+# root local.properties: sdk.dir + flutter.sdk (host settings + plugin loader)
+# flutter_ui/.android/local.properties: sdk.dir + flutter.sdk (the generated
+# :flutter library at .android/Flutter reads it from there)
 cd flutter_ui && flutter pub get
 ```
+
+Host wiring (already in the repo): root `settings.gradle.kts` composite-builds
+the Flutter Gradle plugin, includes `:flutter` with
+`projectDir = flutter_ui/.android/Flutter`, and applies
+`dev.flutter.flutter-plugin-loader`; the app depends only on
+`implementation(project(":flutter"))` — the Flutter Gradle plugin attaches
+the per-variant engine artifacts (`io.flutter:*_debug` etc.) itself. The
+generated standalone scaffold files inside `.android/` (`settings.gradle`,
+`include_flutter.groovy`, example host app) are ignored in embedding mode.
 
 `flutter_ui/.android/`, `flutter_ui/build/` and `.dart_tool/` are gitignored.
 
