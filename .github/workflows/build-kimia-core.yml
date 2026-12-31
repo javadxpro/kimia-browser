@@ -73,6 +73,12 @@ jobs:
               esc=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')
               echo "::error title=Rust build/test::$esc"
             done
+            # Location-bearing annotations: file:line for each error,
+            # so failures are diagnosable without raw log access.
+            printf '%s\n' "$CLEAN" | grep -E "^error" -A 2 | grep -E "\-\-> " | head -n 15 | while IFS= read -r loc; do
+              esc=$(printf '%s' "$loc" | sed 's/%/%25/g; s/\r/%0D/g; s/,/%2C/g; s/:/%3A/g')
+              echo "::error title=Rust location::$esc"
+            done
             {
               echo "## Rust failure excerpt"
               echo ""
