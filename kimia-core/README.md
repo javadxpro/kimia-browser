@@ -44,10 +44,12 @@ time comes, and no runtime on the parsing hot paths.
 1. Deeper layout fidelity in `kimia-layout`: flex/grid containers,
    inline-block and shrink-to-fit edge cases, `rowspan` and border
    spacing in tables, percentage heights against definite parents.
-2. JNI bridge into the Kotlin shell behind the existing `BrowserEngine`
-   seam, as an optional engine next to WebView. (Phases 1-2 done:
-   `kimia-ffi` C ABI + Android `.so` builds in CI + host-verified JNI
-   marshaling; next is adopting core calls in app paths.)
+2. Grow the native surface adopted by the Kotlin app beyond URL
+   normalization, site-trust decisions and reader titles (done):
+   e.g. native-first host extraction (needs a Unicode host form for
+   display), history/bookmark URL canonicalization consistency, and
+   eventually rendering pages with the Rust layout engine behind
+   the JNI bridge.
 
 ## Build & test
 
