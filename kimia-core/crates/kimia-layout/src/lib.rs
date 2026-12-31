@@ -650,7 +650,6 @@ impl<'a> Ctx<'a> {
                             content_x,
                             content_w,
                             cursor + prev_bottom,
-                            &floats,
                             &mut boxes,
                             &mut floats,
                         );
@@ -733,10 +732,13 @@ impl<'a> Ctx<'a> {
         content_x: f64,
         content_w: f64,
         base_y: f64,
-        existing: &[FloatRect],
         boxes: &mut Vec<LayoutBox>,
         floats: &mut Vec<FloatRect>,
     ) {
+        // Floats placed before this one (ancestors' ambient floats
+        // included) constrain placement; this float is appended
+        // to the list at the end.
+        let existing_len = floats.len();
         let font = style.font_size;
         let mut fs = style.clone();
         // Auto side margins compute to 0 on floats.
@@ -764,7 +766,7 @@ impl<'a> Ctx<'a> {
         // A probe pass measures the margin-box height (width is
         // independent of position in this engine).
         let probe =
-            self.layout_block(node, &fs, content_x, content_w, base_y + mt, false, existing);
+            self.layout_block(node, &fs, content_x, content_w, base_y + mt, false, floats[..existing_len]);
         let mb_h = mt + probe.rect.height + mb;
         let mb_w = ml + probe.rect.width + mr;
 
@@ -776,7 +778,7 @@ impl<'a> Ctx<'a> {
                 ClearSide::Both => true,
                 ClearSide::None => false,
             };
-            for f in existing.iter().filter(|f| applies(f)) {
+            for f in floats[..existing_len].iter().filter(|f| applies(f)) {
                 y_edge = y_edge.max(f.y1);
             }
         }
@@ -784,7 +786,7 @@ impl<'a> Ctx<'a> {
             let y0 = y_edge;
             let y1 = y_edge + mb_h;
             let (mut l_inset, mut r_inset) = (0.0f64, 0.0f64);
-            for f in existing {
+            for f in floats[..existing_len] {
                 if f.y0 < y1 && y0 < f.y1 {
                     if f.left {
                         l_inset = l_inset.max(f.x1 - content_x);
@@ -803,7 +805,7 @@ impl<'a> Ctx<'a> {
                 break (xe, y_edge + mt);
             }
             // Drop below the nearest conflicting float bottom.
-            let next = existing
+            let next = floats[..existing_len]
                 .iter()
                 .filter(|f| f.y0 < y1 && y0 < f.y1 && f.y1 > y_edge + 1e-9)
                 .map(|f| f.y1)
@@ -829,7 +831,7 @@ impl<'a> Ctx<'a> {
         {
             probe
         } else {
-            self.layout_block(node, &fs, x_edge, content_w, border_top, false, existing)
+            self.layout_block(node, &fs, x_edge, content_w, border_top, false, floats[..existing_len])
         };
         floats.push(FloatRect {
             left: left_side,
