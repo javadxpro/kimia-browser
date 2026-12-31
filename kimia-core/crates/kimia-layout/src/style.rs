@@ -70,9 +70,48 @@ pub enum Display {
     InlineBlock,
     None,
     Table,
+    Flex,
     TableRow,
     TableRowGroup,
     TableCell,
+}
+
+/// CSS `flex-direction` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+/// CSS `flex-wrap` values (subset; `wrap-reverse` behaves as
+/// `wrap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlexWrap {
+    NoWrap,
+    Wrap,
+}
+
+/// CSS `justify-content` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JustifyContent {
+    FlexStart,
+    FlexEnd,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// CSS `align-items`/`align-self` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignItems {
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+    Auto,
 }
 
 /// CSS `float` values (subset).
@@ -126,6 +165,20 @@ pub struct ComputedStyle {
     pub color: Color,
     pub background: Option<Color>,
     pub white_space_pre: bool,
+    pub flex_direction: FlexDirection,
+    pub flex_wrap: FlexWrap,
+    pub justify_content: JustifyContent,
+    pub align_items: AlignItems,
+    pub align_self: AlignItems,
+    pub flex_grow: f64,
+    pub flex_shrink: f64,
+    pub flex_basis: Length,
+    /// [row-gap, column-gap]
+    pub gap: [Length; 2],
+    pub min_width: Length,
+    pub max_width: Length,
+    pub min_height: Length,
+    pub max_height: Length,
 }
 
 impl ComputedStyle {
@@ -152,6 +205,19 @@ impl ComputedStyle {
             color: Color::BLACK,
             background: None,
             white_space_pre: false,
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            align_self: AlignItems::Auto,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Length::Auto,
+            gap: [Length::Px(0.0); 2],
+            min_width: Length::Auto,
+            max_width: Length::Auto,
+            min_height: Length::Auto,
+            max_height: Length::Auto,
         }
     }
 
@@ -189,6 +255,19 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         color: parent.color,
         background: None,
         white_space_pre: parent.white_space_pre,
+        flex_direction: FlexDirection::Row,
+        flex_wrap: FlexWrap::NoWrap,
+        justify_content: JustifyContent::FlexStart,
+        align_items: AlignItems::Stretch,
+        align_self: AlignItems::Auto,
+        flex_grow: 0.0,
+        flex_shrink: 1.0,
+        flex_basis: Length::Auto,
+        gap: [Length::Px(0.0); 2],
+        min_width: Length::Auto,
+        max_width: Length::Auto,
+        min_height: Length::Auto,
+        max_height: Length::Auto,
     };
     let em = |v: f64| Length::Em(v);
     match tag {
@@ -1037,6 +1116,7 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             "inline-block" => style.display = Display::InlineBlock,
             "none" => style.display = Display::None,
             "table" => style.display = Display::Table,
+            "flex" => style.display = Display::Flex,
             "table-row" => style.display = Display::TableRow,
             "table-row-group" => style.display = Display::TableRowGroup,
             "table-cell" => style.display = Display::TableCell,
@@ -1178,6 +1258,124 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     "bottom" => style.bottom = l,
                     _ => style.left = l,
                 }
+            }
+        }
+        "flex-direction" => match value.trim().to_ascii_lowercase().as_str() {
+            "row" => style.flex_direction = FlexDirection::Row,
+            "row-reverse" => style.flex_direction = FlexDirection::RowReverse,
+            "column" => style.flex_direction = FlexDirection::Column,
+            "column-reverse" => style.flex_direction = FlexDirection::ColumnReverse,
+            _ => {}
+        },
+        "flex-wrap" => match value.trim().to_ascii_lowercase().as_str() {
+            "nowrap" => style.flex_wrap = FlexWrap::NoWrap,
+            "wrap" | "wrap-reverse" => style.flex_wrap = FlexWrap::Wrap,
+            _ => {}
+        },
+        "justify-content" => match value.trim().to_ascii_lowercase().as_str() {
+            "flex-start" => style.justify_content = JustifyContent::FlexStart,
+            "flex-end" => style.justify_content = JustifyContent::FlexEnd,
+            "center" => style.justify_content = JustifyContent::Center,
+            "space-between" => style.justify_content = JustifyContent::SpaceBetween,
+            "space-around" => style.justify_content = JustifyContent::SpaceAround,
+            "space-evenly" => style.justify_content = JustifyContent::SpaceEvenly,
+            _ => {}
+        },
+        "align-items" | "align-self" => {
+            let target = if name == "align-items" {
+                &mut style.align_items
+            } else {
+                &mut style.align_self
+            };
+            match value.trim().to_ascii_lowercase().as_str() {
+                "stretch" => *target = AlignItems::Stretch,
+                "flex-start" => *target = AlignItems::FlexStart,
+                "flex-end" => *target = AlignItems::FlexEnd,
+                "center" => *target = AlignItems::Center,
+                "auto" => *target = AlignItems::Auto,
+                _ => {}
+            }
+        }
+        "flex-grow" => {
+            if let Ok(v) = value.trim().parse::<f64>() {
+                if v >= 0.0 {
+                    style.flex_grow = v;
+                }
+            }
+        }
+        "flex-shrink" => {
+            if let Ok(v) = value.trim().parse::<f64>() {
+                if v >= 0.0 {
+                    style.flex_shrink = v;
+                }
+            }
+        }
+        "flex-basis" => {
+            if let Some(l) = parse_length(value) {
+                style.flex_basis = l;
+            }
+        }
+        "flex" => {
+            // Subset shorthand: `flex: <grow> [<shrink>] [<basis>]`.
+            let tokens: Vec<&str> = value.split_whitespace().collect();
+            for (i, tok) in tokens.iter().enumerate() {
+                if i == 0 {
+                    if let Ok(v) = tok.parse::<f64>() {
+                        style.flex_grow = v.max(0.0);
+                        continue;
+                    }
+                }
+                if i == 1 {
+                    if let Ok(v) = tok.parse::<f64>() {
+                        style.flex_shrink = v.max(0.0);
+                        continue;
+                    }
+                }
+                if let Some(l) = parse_length(tok) {
+                    style.flex_basis = l;
+                }
+            }
+        }
+        "gap" | "row-gap" | "column-gap" => {
+            let parse_gap = |v: &str| -> Vec<Length> {
+                v.split_whitespace().filter_map(parse_length).collect()
+            };
+            match name {
+                "row-gap" => {
+                    if let Some(l) = parse_length(value) {
+                        style.gap[0] = l;
+                    }
+                }
+                "column-gap" => {
+                    if let Some(l) = parse_length(value) {
+                        style.gap[1] = l;
+                    }
+                }
+                _ => match parse_gap(value).as_slice() {
+                    [a] => style.gap = [*a, *a],
+                    [a, b, ..] => style.gap = [*a, *b],
+                    _ => {}
+                },
+            }
+        }
+        "min-width" => {
+            if let Some(l) = parse_length(value) {
+                style.min_width = l;
+            }
+        }
+        "max-width" => {
+            if let Some(l) = parse_length(value) {
+                style.max_width = l;
+            }
+        }
+        "min-height" => {
+            if let Some(l) = parse_length(value) {
+                style.min_height = l;
+            }
+        }
+        "max-height" => {
+            if let Some(l) = parse_length(value) {
+                style.max_height = l;
             }
         }
         "white-space" => match value.trim().to_ascii_lowercase().as_str() {

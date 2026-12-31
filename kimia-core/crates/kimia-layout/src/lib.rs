@@ -23,14 +23,21 @@
 //! spacing/collapsing models are not simulated (spacing 0).
 //! Percentage heights resolve against definite containing-block
 //! heights (an explicit height chain); against an auto height
-//! they compute to auto, per CSS.
+//! they compute to auto, per CSS. Flex containers (row/column,
+//! wrap on the row axis, justify/align distribution, gap,
+//! grow/shrink/basis) and min/max width/height clamping are
+//! supported as a subset (auto margins on items compute to 0,
+//! column wrap behaves as nowrap, anonymous items do not flex).
 //! Replaced elements (`img`, `input`, `button`, `select`,
 //! `textarea`, `iframe`, `canvas`, `video`, `embed`, `object`) are
 //! sized from CSS, then HTML attributes, then UA defaults.
 
 pub mod style;
 
-pub use style::{ClearSide, Color, ComputedStyle, Display, FloatSide, Length, Position};
+pub use style::{
+    AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
+    FloatSide, JustifyContent, Length, Position,
+};
 
 use kimia_dom::{Document, NodeId, NodeKind};
 use style::{computed_style, parse_stylesheet, Rule};
@@ -297,6 +304,118 @@ fn distribute_cols(cols: &mut [f64], target: f64) {
     }
 }
 
+/// Distributes free space along a flex line (grow/shrink
+/// resolution on content main sizes, `extras` being each item's
+/// padding+border+margins). Returns the leftover free space
+/// after flexing (negative when items overflow).
+fn resolve_flex_main(
+    bases: &mut [f64],
+    extras: &[f64],
+    grows: &[f64],
+    shrinks: &[f64],
+    container_main: f64,
+    gap: f64,
+) -> f64 {
+    let n = bases.len();
+    if n == 0 {
+        return container_main;
+    }
+    let total: f64 = bases.iter().zip(extras).map(|(b, e)| b + e).sum::<f64>()
+        + gap * (n - 1) as f64;
+    let free = container_main - total;
+    if free > 0.0 {
+        let sg: f64 = grows.iter().sum();
+        if sg > 0.0 {
+            // A grow sum below 1 distributes only that fraction.
+            let distributable = if sg < 1.0 { free * sg } else { free };
+            for i in 0..n {
+                bases[i] += distributable * grows[i] / sg;
+            }
+        }
+    } else if free < 0.0 {
+        let mut deficit = -free;
+        for _ in 0..=n {
+            if deficit <= 1e-12 {
+                break;
+            }
+            let weights: Vec<f64> = (0..n)
+                .map(|i| if bases[i] > 0.0 { shrinks[i] * bases[i] } else { 0.0 })
+                .collect();
+            let sw: f64 = weights.iter().sum();
+            if sw <= 0.0 {
+                break;
+            }
+            let mut reduced = 0.0f64;
+            let mut clamped = false;
+            for i in 0..n {
+                if weights[i] <= 0.0 {
+                    continue;
+                }
+                let red = deficit * weights[i] / sw;
+                let before = bases[i];
+                bases[i] = (before - red).max(0.0);
+                reduced += before - bases[i];
+                if bases[i] == 0.0 && red > before {
+                    clamped = true;
+                }
+            }
+            deficit -= reduced;
+            if !clamped || reduced <= 1e-12 {
+                break;
+            }
+        }
+    }
+    let total: f64 = bases.iter().zip(extras).map(|(b, e)| b + e).sum::<f64>()
+        + gap * (n - 1) as f64;
+    container_main - total
+}
+
+/// (leading offset, extra space between items) for
+/// `justify-content` given leftover free space. Negative
+/// leftover with space-* distribution falls back to flex-start.
+fn justify_offsets(j: JustifyContent, leftover: f64, n: usize) -> (f64, f64) {
+    match j {
+        JustifyContent::FlexStart => (0.0, 0.0),
+        JustifyContent::FlexEnd => (leftover, 0.0),
+        JustifyContent::Center => (leftover / 2.0, 0.0),
+        JustifyContent::SpaceBetween => {
+            if n > 1 && leftover > 0.0 {
+                (0.0, leftover / (n - 1) as f64)
+            } else {
+                (0.0, 0.0)
+            }
+        }
+        JustifyContent::SpaceAround => {
+            if leftover > 0.0 && n > 0 {
+                let u = leftover / n as f64;
+                (u / 2.0, u)
+            } else {
+                (0.0, 0.0)
+            }
+        }
+        JustifyContent::SpaceEvenly => {
+            if leftover > 0.0 {
+                let u = leftover / (n + 1) as f64;
+                (u, u)
+            } else {
+                (0.0, 0.0)
+            }
+        }
+    }
+}
+
+/// Applies min/max clamps (max first, then min wins, per CSS).
+fn clamp_len(v: f64, min: Option<f64>, max: Option<f64>) -> f64 {
+    let mut v = v;
+    if let Some(mx) = max {
+        v = v.min(mx);
+    }
+    if let Some(mn) = min {
+        v = v.max(mn);
+    }
+    v
+}
+
 fn resolve_edges(edges: [Length; 4], font_size: f64, base: Option<f64>) -> [f64; 4] {
     edges.map(|l| l.resolve(font_size, base).unwrap_or(0.0))
 }
@@ -469,6 +588,7 @@ impl<'a> Ctx<'a> {
                     match cs.display {
                         Display::None => continue,
                         Display::Block
+                        | Display::Flex
                         | Display::Table
                         | Display::TableRow
                         | Display::TableRowGroup
@@ -505,6 +625,7 @@ impl<'a> Ctx<'a> {
                     match cs.display {
                         Display::None => continue,
                         Display::Block
+                        | Display::Flex
                         | Display::Table
                         | Display::TableRow
                         | Display::TableRowGroup
@@ -529,8 +650,9 @@ impl<'a> Ctx<'a> {
         cb_width: f64,
         cb_height: Option<f64>,
     ) -> f64 {
-        if style.display == Display::Table {
-            // Cell margins never collapse out of a table.
+        if style.display == Display::Table || style.display == Display::Flex {
+            // Cell/item margins never collapse out of a table or
+            // flex container.
             return style
                 .margin[0]
                 .resolve(style.font_size, Some(cb_width))
@@ -564,7 +686,7 @@ impl<'a> Ctx<'a> {
         cb_width: f64,
         cb_height: Option<f64>,
     ) -> f64 {
-        if style.display == Display::Table {
+        if style.display == Display::Table || style.display == Display::Flex {
             return style
                 .margin[2]
                 .resolve(style.font_size, Some(cb_width))
@@ -623,8 +745,10 @@ impl<'a> Ctx<'a> {
                         if cs.display == Display::None {
                             continue;
                         }
-                        if (cs.display == Display::Block || cs.display == Display::Table)
-                            && cs.float == FloatSide::None
+                        if matches!(
+                            cs.display,
+                            Display::Block | Display::Table | Display::Flex
+                        ) && cs.float == FloatSide::None
                         {
                             block_max =
                                 block_max.max(self.preferred_width(child, &cs, avail));
@@ -671,16 +795,25 @@ impl<'a> Ctx<'a> {
         } else {
             None
         };
+        let min_w = style.min_width.resolve(font, Some(cb_width));
+        let max_w = style.max_width.resolve(font, Some(cb_width));
         let width_def = match atomic {
-            Some((w, _)) => Some(w),
-            None => style.width.resolve(font, Some(cb_width)),
+            Some((w, _)) => Some(clamp_len(w, min_w, max_w)),
+            None => style
+                .width
+                .resolve(font, Some(cb_width))
+                .map(|w| clamp_len(w, min_w, max_w)),
         };
 
         let is_table = style.display == Display::Table && atomic.is_none();
         let mut table_grid: Option<TableGrid> = None;
         let (ml, mr, content_w) = if is_table {
             let mut grid = self.table_grid(node, style, cb_width);
-            let dims = match style.width.resolve(font, Some(cb_width)) {
+            let dims = match style
+                .width
+                .resolve(font, Some(cb_width))
+                .map(|w| clamp_len(w, min_w, max_w))
+            {
                 Some(w) => {
                     distribute_cols(&mut grid.cols, w.max(0.0));
                     let ml = style.margin[3].resolve(font, Some(cb_width));
@@ -738,7 +871,7 @@ impl<'a> Ctx<'a> {
                     let ml = style.margin[3].resolve(font, Some(cb_width)).unwrap_or(0.0);
                     let mr = style.margin[1].resolve(font, Some(cb_width)).unwrap_or(0.0);
                     let w = (cb_width - ml - mr - pad[1] - pad[3] - 2.0 * border).max(0.0);
-                    (ml, mr, w)
+                    (ml, mr, clamp_len(w, min_w, max_w))
                 }
             }
         };
@@ -755,7 +888,13 @@ impl<'a> Ctx<'a> {
             Some((_, h)) => Some(h),
             None => style.height.resolve(font, cb_height),
         }
-        .map(|h| h.max(0.0));
+        .map(|h| {
+            clamp_len(
+                h.max(0.0),
+                style.min_height.resolve(font, cb_height),
+                style.max_height.resolve(font, cb_height),
+            )
+        });
         let height_auto = definite_h.is_none();
         let collapse_top = !is_root
             && !separated_top
@@ -771,6 +910,16 @@ impl<'a> Ctx<'a> {
         }
         let (children, auto_h) = if let Some(grid) = &table_grid {
             self.layout_table_rows(content_x, content_y, content_w, grid)
+        } else if style.display == Display::Flex {
+            self.layout_flex(
+                node,
+                style,
+                content_x,
+                content_y,
+                content_w,
+                definite_h,
+                ambient_floats,
+            )
         } else {
             self.layout_children(
                 node,
@@ -785,7 +934,11 @@ impl<'a> Ctx<'a> {
                 definite_h,
             )
         };
-        let content_h = definite_h.unwrap_or(auto_h).max(0.0);
+        let content_h = clamp_len(
+            definite_h.unwrap_or(auto_h).max(0.0),
+            style.min_height.resolve(font, cb_height),
+            style.max_height.resolve(font, cb_height),
+        );
 
         let mut bx = LayoutBox {
             node,
@@ -1077,6 +1230,541 @@ impl<'a> Ctx<'a> {
         (boxes, y - content_y)
     }
 
+    /// Lays out a flex container's items (subset: row/column,
+    /// wrap on the row axis, justify-content distribution,
+    /// align-items/self cross alignment, gap, grow/shrink with
+    /// flex-basis). Absolutely-positioned children are collected
+    /// for the containing-block machinery; floats on items are
+    /// ignored (items are blockified). Consecutive inline content
+    /// forms an anonymous item that does not flex.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_flex(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        content_x: f64,
+        content_y: f64,
+        content_w: f64,
+        definite_h: Option<f64>,
+        ambient_floats: &[FloatRect],
+    ) -> (Vec<LayoutBox>, f64) {
+        #[derive(Clone)]
+        struct Item {
+            node: Option<NodeId>,
+            style: Option<ComputedStyle>,
+            run: Vec<NodeId>,
+            ml: f64,
+            mr: f64,
+            mt: f64,
+            mb: f64,
+            pad_h: f64,
+            pad_v: f64,
+            border: f64,
+            grow: f64,
+            shrink: f64,
+            align: AlignItems,
+            base: f64,
+        }
+        let zero_item = |run: Vec<NodeId>| Item {
+            node: None,
+            style: None,
+            run,
+            ml: 0.0,
+            mr: 0.0,
+            mt: 0.0,
+            mb: 0.0,
+            pad_h: 0.0,
+            pad_v: 0.0,
+            border: 0.0,
+            grow: 0.0,
+            shrink: 0.0,
+            align: AlignItems::Auto,
+            base: 0.0,
+        };
+
+        let mut items: Vec<Item> = Vec::new();
+        let mut run: Vec<NodeId> = Vec::new();
+        macro_rules! flush_run {
+            () => {
+                if !run.is_empty() && !self.run_is_whitespace_only(&run) {
+                    items.push(zero_item(std::mem::take(&mut run)));
+                } else {
+                    run.clear();
+                }
+            };
+        }
+        for child in self.doc.node(node).children.clone() {
+            match self.doc.node(child).kind.clone() {
+                NodeKind::Text(_) => run.push(child),
+                NodeKind::Element { .. } => {
+                    let cs = self.style_of(child, style);
+                    if cs.display == Display::None {
+                        continue;
+                    }
+                    if matches!(cs.position, Position::Absolute | Position::Fixed) {
+                        self.abs_register(child, &cs);
+                        continue;
+                    }
+                    if cs.display == Display::Inline {
+                        run.push(child);
+                        continue;
+                    }
+                    flush_run!();
+                    let mut fs = cs.clone();
+                    for m in 0..4 {
+                        if fs.margin[m] == Length::Auto {
+                            fs.margin[m] = Length::Px(0.0);
+                        }
+                    }
+                    let f = fs.font_size;
+                    let pad = resolve_edges(fs.padding, f, Some(content_w));
+                    items.push(Item {
+                        node: Some(child),
+                        ml: fs.margin[3].resolve(f, Some(content_w)).unwrap_or(0.0),
+                        mr: fs.margin[1].resolve(f, Some(content_w)).unwrap_or(0.0),
+                        mt: fs.margin[0].resolve(f, Some(content_w)).unwrap_or(0.0),
+                        mb: fs.margin[2].resolve(f, Some(content_w)).unwrap_or(0.0),
+                        pad_h: pad[1] + pad[3],
+                        pad_v: pad[0] + pad[2],
+                        border: fs.border_width,
+                        grow: fs.flex_grow,
+                        shrink: fs.flex_shrink,
+                        align: fs.align_self,
+                        style: Some(fs),
+                        run: Vec::new(),
+                        base: 0.0,
+                    });
+                }
+                _ => {}
+            }
+        }
+        flush_run!();
+
+        let gap_col = style
+            .gap[1]
+            .resolve(style.font_size, Some(content_w))
+            .unwrap_or(0.0);
+        let gap_row = style
+            .gap[0]
+            .resolve(style.font_size, definite_h)
+            .unwrap_or(0.0);
+        let reverse = matches!(
+            style.flex_direction,
+            FlexDirection::RowReverse | FlexDirection::ColumnReverse
+        );
+        let eff_align = |item_align: AlignItems| {
+            if item_align == AlignItems::Auto {
+                style.align_items
+            } else {
+                item_align
+            }
+        };
+
+        if matches!(
+            style.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        ) {
+            // Flex base sizes (content widths).
+            for item in &mut items {
+                item.base = match (&item.node, &item.style) {
+                    (Some(n), Some(fs)) => {
+                        if let Some(b) = fs.flex_basis.resolve(fs.font_size, Some(content_w)) {
+                            b.max(0.0)
+                        } else if let Some(w) =
+                            fs.width.resolve(fs.font_size, Some(content_w))
+                        {
+                            w.max(0.0)
+                        } else {
+                            (self.preferred_width(*n, fs, content_w)
+                                - item.ml
+                                - item.mr
+                                - item.pad_h
+                                - 2.0 * item.border)
+                                .max(0.0)
+                        }
+                    }
+                    _ => self.run_preferred_width(&item.run, style, content_w),
+                };
+            }
+            let outer = |it: &Item| it.base + it.pad_h + 2.0 * it.border + it.ml + it.mr;
+
+            // Break into lines.
+            let mut lines: Vec<Vec<usize>> = Vec::new();
+            let mut cur: Vec<usize> = Vec::new();
+            let mut cur_outer = 0.0f64;
+            for (i, item) in items.iter().enumerate() {
+                let o = outer(item);
+                let add = if cur.is_empty() { o } else { o + gap_col };
+                if style.flex_wrap == FlexWrap::Wrap
+                    && !cur.is_empty()
+                    && cur_outer + add > content_w + 1e-9
+                {
+                    lines.push(std::mem::take(&mut cur));
+                    cur.push(i);
+                    cur_outer = o;
+                } else {
+                    cur.push(i);
+                    cur_outer += add;
+                }
+            }
+            if !cur.is_empty() || lines.is_empty() {
+                lines.push(cur);
+            }
+
+            let mut boxes: Vec<LayoutBox> = Vec::new();
+            let mut total_h = 0.0f64;
+            let mut line_y = content_y;
+            let nlines = lines.len();
+            for (li, line) in lines.iter().enumerate() {
+                if line.is_empty() {
+                    continue;
+                }
+                let mut bases: Vec<f64> = line.iter().map(|&i| items[i].base).collect();
+                let extras: Vec<f64> = line
+                    .iter()
+                    .map(|&i| {
+                        let it = &items[i];
+                        it.pad_h + 2.0 * it.border + it.ml + it.mr
+                    })
+                    .collect();
+                let grows: Vec<f64> = line.iter().map(|&i| items[i].grow).collect();
+                let shrinks: Vec<f64> = line.iter().map(|&i| items[i].shrink).collect();
+                let leftover = resolve_flex_main(
+                    &mut bases,
+                    &extras,
+                    &grows,
+                    &shrinks,
+                    content_w,
+                    gap_col,
+                );
+                for (slot, &i) in line.iter().enumerate() {
+                    items[i].base = bases[slot];
+                }
+                let (start, between) =
+                    justify_offsets(style.justify_content, leftover, line.len());
+                let mut cursor_x = content_x + start;
+                struct Placed {
+                    bx: LayoutBox,
+                    outer_cross: f64,
+                    outer_w: f64,
+                    margin_x: f64,
+                    mt: f64,
+                    mb: f64,
+                    align: AlignItems,
+                    height_auto: bool,
+                }
+                let mut placed: Vec<Placed> = Vec::new();
+                let mut line_cross = 0.0f64;
+                for &i in line {
+                    let item = &items[i];
+                    let bx = match (&item.node, &item.style) {
+                        (Some(n), Some(fs)) => {
+                            let mut fs = fs.clone();
+                            fs.width = Length::Px(item.base.max(0.0));
+                            self.layout_block(
+                                *n,
+                                &fs,
+                                cursor_x,
+                                content_w,
+                                line_y + item.mt,
+                                false,
+                                ambient_floats,
+                                definite_h,
+                            )
+                        }
+                        _ => {
+                            let (children, h) = self.layout_inline_run(
+                                &item.run,
+                                node,
+                                style,
+                                cursor_x + item.ml,
+                                item.base,
+                                line_y + item.mt,
+                                ambient_floats,
+                                definite_h,
+                            );
+                            LayoutBox {
+                                node,
+                                kind: BoxKind::Block,
+                                rect: Rect {
+                                    x: cursor_x + item.ml,
+                                    y: line_y + item.mt,
+                                    width: item.base,
+                                    height: h,
+                                },
+                                margin: [item.mt, item.mr, item.mb, item.ml],
+                                padding: [0.0; 4],
+                                border_width: 0.0,
+                                border_color: Color::BLACK,
+                                background: None,
+                                color: style.color,
+                                font_size: style.font_size,
+                                text: None,
+                                children,
+                            }
+                        }
+                    };
+                    let outer_cross = item.mt + bx.rect.height + item.mb;
+                    line_cross = line_cross.max(outer_cross);
+                    let height_auto = match &item.style {
+                        Some(fs) => fs
+                            .height
+                            .resolve(fs.font_size, definite_h)
+                            .is_none(),
+                        None => true,
+                    };
+                    placed.push(Placed {
+                        bx,
+                        outer_cross,
+                        outer_w: outer(item),
+                        margin_x: cursor_x,
+                        mt: item.mt,
+                        mb: item.mb,
+                        align: eff_align(item.align),
+                        height_auto,
+                    });
+                    cursor_x += outer(item) + gap_col + between;
+                }
+                for mut p in placed {
+                    match p.align {
+                        AlignItems::FlexEnd => {
+                            shift_subtree(&mut p.bx, 0.0, line_cross - p.outer_cross)
+                        }
+                        AlignItems::Center => {
+                            shift_subtree(&mut p.bx, 0.0, (line_cross - p.outer_cross) / 2.0)
+                        }
+                        AlignItems::Stretch if p.height_auto => {
+                            p.bx.rect.height = (line_cross - p.mt - p.mb).max(0.0);
+                        }
+                        _ => {}
+                    }
+                    if reverse {
+                        let target =
+                            content_x + content_w - (p.margin_x - content_x) - p.outer_w;
+                        shift_subtree(&mut p.bx, target - p.margin_x, 0.0);
+                    }
+                    boxes.push(p.bx);
+                }
+                total_h += line_cross;
+                if li + 1 < nlines {
+                    total_h += gap_row;
+                    line_y += line_cross + gap_row;
+                }
+            }
+            return (boxes, total_h);
+        }
+
+        // Column direction (wrap treated as nowrap in this subset).
+        let mut widths: Vec<f64> = Vec::with_capacity(items.len());
+        for item in &items {
+            let w = match (&item.node, &item.style) {
+                (Some(n), Some(fs)) => {
+                    if let Some(w) = fs.width.resolve(fs.font_size, Some(content_w)) {
+                        w.max(0.0)
+                    } else if eff_align(item.align) == AlignItems::Stretch {
+                        (content_w - item.ml - item.mr - item.pad_h - 2.0 * item.border)
+                            .max(0.0)
+                    } else {
+                        (self.preferred_width(*n, fs, content_w)
+                            - item.ml
+                            - item.mr
+                            - item.pad_h
+                            - 2.0 * item.border)
+                            .clamp(0.0, content_w.max(0.0))
+                    }
+                }
+                _ => {
+                    if eff_align(item.align) == AlignItems::Stretch {
+                        content_w.max(0.0)
+                    } else {
+                        self.run_preferred_width(&item.run, style, content_w)
+                            .min(content_w.max(0.0))
+                    }
+                }
+            };
+            widths.push(w);
+        }
+        // Main (height) bases: definite, or measured at final width.
+        for (idx, item) in items.iter().enumerate() {
+            item.base = match (&item.node, &item.style) {
+                (Some(n), Some(fs)) => {
+                    if let Some(b) = fs.flex_basis.resolve(fs.font_size, definite_h) {
+                        b.max(0.0)
+                    } else if let Some(h) = fs.height.resolve(fs.font_size, definite_h) {
+                        h.max(0.0)
+                    } else {
+                        let snap = self.abs_snapshot();
+                        let mut fs2 = fs.clone();
+                        fs2.width = Length::Px(widths[idx]);
+                        let probe = self.layout_block(
+                            *n,
+                            &fs2,
+                            content_x,
+                            content_w,
+                            content_y,
+                            false,
+                            ambient_floats,
+                            definite_h,
+                        );
+                        self.abs_rollback(&snap);
+                        probe.rect.height
+                    }
+                }
+                _ => {
+                    let snap = self.abs_snapshot();
+                    let (_, h) = self.layout_inline_run(
+                        &item.run,
+                        node,
+                        style,
+                        content_x,
+                        widths[idx],
+                        content_y,
+                        ambient_floats,
+                        definite_h,
+                    );
+                    self.abs_rollback(&snap);
+                    h
+                }
+            };
+        }
+        let outer_h = |it: &Item| it.base + it.pad_v + 2.0 * it.border + it.mt + it.mb;
+        let n = items.len();
+        let (leftover, container_main) = match definite_h {
+            Some(dh) => {
+                let mut bases: Vec<f64> = items.iter().map(|it| it.base).collect();
+                let extras: Vec<f64> = items
+                    .iter()
+                    .map(|it| it.pad_v + 2.0 * it.border + it.mt + it.mb)
+                    .collect();
+                let grows: Vec<f64> = items.iter().map(|it| it.grow).collect();
+                let shrinks: Vec<f64> = items.iter().map(|it| it.shrink).collect();
+                let left = resolve_flex_main(
+                    &mut bases,
+                    &extras,
+                    &grows,
+                    &shrinks,
+                    dh,
+                    gap_row,
+                );
+                for (it, b) in items.iter_mut().zip(bases) {
+                    it.base = b;
+                }
+                (left, dh)
+            }
+            None => (
+                0.0,
+                items.iter().map(|it| outer_h(it)).sum::<f64>()
+                    + gap_row * n.saturating_sub(1) as f64,
+            ),
+        };
+        let (start, between) =
+            justify_offsets(style.justify_content, leftover, n.max(1));
+        let span = if definite_h.is_some() {
+            container_main
+        } else {
+            container_main
+        };
+        let mut boxes: Vec<LayoutBox> = Vec::new();
+        let mut y = content_y + start;
+        let mut total_h = 0.0f64;
+        for (idx, item) in items.iter().enumerate() {
+            let ow = widths[idx] + item.pad_h + 2.0 * item.border + item.ml + item.mr;
+            let align = eff_align(item.align);
+            let margin_x = match align {
+                AlignItems::Center => content_x + (content_w - ow) / 2.0,
+                AlignItems::FlexEnd => content_x + content_w - ow,
+                _ => content_x,
+            };
+            let bx = match (&item.node, &item.style) {
+                (Some(nd), Some(fs)) => {
+                    let mut fs = fs.clone();
+                    fs.width = Length::Px(widths[idx]);
+                    if fs.height.resolve(fs.font_size, definite_h).is_none()
+                        && fs.flex_basis.resolve(fs.font_size, definite_h).is_none()
+                    {
+                        fs.height = Length::Px(item.base.max(0.0));
+                    }
+                    self.layout_block(
+                        *nd,
+                        &fs,
+                        margin_x,
+                        content_w,
+                        y + item.mt,
+                        false,
+                        ambient_floats,
+                        definite_h,
+                    )
+                }
+                _ => {
+                    let (children, h) = self.layout_inline_run(
+                        &item.run,
+                        node,
+                        style,
+                        margin_x + item.ml,
+                        widths[idx],
+                        y + item.mt,
+                        ambient_floats,
+                        definite_h,
+                    );
+                    LayoutBox {
+                        node,
+                        kind: BoxKind::Block,
+                        rect: Rect {
+                            x: margin_x + item.ml,
+                            y: y + item.mt,
+                            width: widths[idx],
+                            height: h,
+                        },
+                        margin: [item.mt, item.mr, item.mb, item.ml],
+                        padding: [0.0; 4],
+                        border_width: 0.0,
+                        border_color: Color::BLACK,
+                        background: None,
+                        color: style.color,
+                        font_size: style.font_size,
+                        text: None,
+                        children,
+                    }
+                }
+            };
+            let mut bx = bx;
+            if reverse {
+                let oh = item.mt + bx.rect.height + item.mb;
+                let my = y;
+                let target = content_y + span - (my - content_y) - oh;
+                shift_subtree(&mut bx, 0.0, target - my);
+            }
+            total_h += item.mt + bx.rect.height + item.mb;
+            boxes.push(bx);
+            y += outer_h(item) + gap_row + between;
+        }
+        if n > 1 {
+            total_h += gap_row * (n - 1) as f64;
+        }
+        (boxes, total_h)
+    }
+
+    /// Preferred (unwrapped single-line) width of an anonymous
+    /// flex item's inline run.
+    fn run_preferred_width(&self, run: &[NodeId], style: &ComputedStyle, cb_width: f64) -> f64 {
+        let mut total = 0.0;
+        for &child in run {
+            match &self.doc.node(child).kind {
+                NodeKind::Text(text) => {
+                    total += text.chars().count() as f64 * style.char_width();
+                }
+                NodeKind::Element { .. } => {
+                    let cs = self.style_of(child, style);
+                    if cs.display != Display::None {
+                        total += self.preferred_width(child, &cs, cb_width);
+                    }
+                }
+                _ => {}
+            }
+        }
+        total
+    }
+
     fn run_is_whitespace_only(&self, run: &[NodeId]) -> bool {
         run.iter().all(|&id| match &self.doc.node(id).kind {
             NodeKind::Text(text) => text.chars().all(is_collapsible_space),
@@ -1171,6 +1859,7 @@ impl<'a> Ctx<'a> {
                     match cs.display {
                         Display::Inline | Display::InlineBlock => run.push(child),
                         Display::Block
+                        | Display::Flex
                         | Display::Table
                         | Display::TableRow
                         | Display::TableRowGroup
@@ -2449,6 +3138,104 @@ mod tests {
             .find(|b| b.kind == BoxKind::Block && close(b.rect.height, 38.4))
             .expect("stacked inline-block");
         assert!(close(stacked.rect.width, 19.2), "stacked w {}", stacked.rect.width);
+    }
+
+    #[test]
+    fn flex_row_grow_and_shrink() {
+        let (doc, root) = lay(
+            "<div style=\"display: flex; width: 300px\">
+               <div style=\"flex-grow: 1\">a</div><div style=\"flex-grow: 1\">b</div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.width, 150.0) && close(divs[2].rect.width, 150.0),
+            "grown {} {}", divs[1].rect.width, divs[2].rect.width);
+        assert!(close(divs[2].rect.x, 158.0), "second x {}", divs[2].rect.x);
+        assert!(close(divs[0].rect.height, 19.2), "container h {}", divs[0].rect.height);
+
+        let (doc, root) = lay(
+            "<div style=\"display: flex; width: 100px\">
+               <div style=\"width: 80px; flex-shrink: 1\">a</div>
+               <div style=\"width: 80px; flex-shrink: 1\">b</div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.width, 50.0) && close(divs[2].rect.width, 50.0),
+            "shrunk {} {}", divs[1].rect.width, divs[2].rect.width);
+    }
+
+    #[test]
+    fn flex_justify_and_align() {
+        let (doc, root) = lay(
+            "<div style=\"display: flex; width: 300px; justify-content: space-between\">
+               <div style=\"width: 50px; height: 10px\"></div>
+               <div style=\"width: 50px; height: 30px\"></div>
+               <div style=\"width: 50px; height: 10px\"></div>
+             </div>
+             <div style=\"display: flex; align-items: center\">
+               <div style=\"width: 50px; height: 10px\"></div>
+               <div style=\"width: 50px; height: 30px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // space-between: leftover 150 over 2 gaps = 75.
+        assert!(close(divs[1].rect.x, 8.0) && close(divs[2].rect.x, 133.0)
+            && close(divs[3].rect.x, 258.0),
+            "xs {} {} {}", divs[1].rect.x, divs[2].rect.x, divs[3].rect.x);
+        // Second container at y=38 (8+30). Centered short item:
+        // dy = (30-10)/2 = 10 -> y = 48.
+        assert!(close(divs[5].rect.y, 48.0), "centered y {}", divs[5].rect.y);
+        assert!(close(divs[6].rect.y, 38.0), "tall y {}", divs[6].rect.y);
+    }
+
+    #[test]
+    fn flex_wrap_and_gap() {
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-wrap: wrap; width: 100px\">
+               <div style=\"width: 60px; height: 10px\"></div>
+               <div style=\"width: 60px; height: 10px\"></div>
+               <div style=\"width: 60px; height: 10px\"></div>
+             </div>
+             <div style=\"display: flex; width: 300px; gap: 10px\">
+               <div style=\"width: 50px; height: 10px\"></div>
+               <div style=\"width: 50px; height: 10px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.height, 30.0), "wrap h {}", divs[0].rect.height);
+        assert!(close(divs[2].rect.y, 18.0) && close(divs[3].rect.y, 28.0),
+            "wrapped ys {} {}", divs[2].rect.y, divs[3].rect.y);
+        // Second container y = 8 + 30 = 38; gap puts item2 at 8+50+10.
+        assert!(close(divs[5].rect.x, 68.0) && close(divs[5].rect.y, 38.0),
+            "gap item {},{}", divs[5].rect.x, divs[5].rect.y);
+    }
+
+    #[test]
+    fn flex_column_stretch_and_grow() {
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-direction: column; width: 200px\">
+               <div style=\"height: 10px\"></div>
+               <div style=\"height: 20px; width: 50px; align-self: flex-start\"></div>
+             </div>
+             <div style=\"display: flex; flex-direction: column; height: 100px; width: 200px\">
+               <div style=\"height: 10px; flex-grow: 1\"></div>
+               <div style=\"height: 10px; flex-grow: 1\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // Stretch fills the container width; definite width does not.
+        assert!(close(divs[1].rect.width, 200.0), "stretch w {}", divs[1].rect.width);
+        assert!(close(divs[2].rect.width, 50.0) && close(divs[2].rect.y, 18.0),
+            "second {}x@{}", divs[2].rect.width, divs[2].rect.y);
+        assert!(close(divs[0].rect.height, 30.0), "col h {}", divs[0].rect.height);
+        // definite-height column: free 80 split evenly -> 50px each.
+        assert!(close(divs[4].rect.height, 50.0) && close(divs[5].rect.height, 50.0),
+            "grown heights {} {}", divs[4].rect.height, divs[5].rect.height);
     }
 
     #[test]
