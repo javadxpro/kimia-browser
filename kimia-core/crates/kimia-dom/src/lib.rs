@@ -16,13 +16,18 @@
 //!    the tokenizer; `</br>` becomes `<br>` and a stray `</p>` inserts
 //!    an empty `<p>` and closes it, as the spec requires;
 //!  - misnested end tags close everything up to the matching open
-//!    element (implied end tags); unmatched end tags are ignored.
+//!    element (implied end tags); unmatched end tags are ignored;
+//!  - tables follow the WHATWG table insertion modes (in table,
+//!    in caption, in column group, in table body, in row, in cell):
+//!    implied `<tbody>`/`<tr>` wrappers are generated, cells and rows
+//!    auto-close, and stray content inside a table is foster-parented
+//!    out before the table element.
 //!
 //! Deliberate subset gaps: the adoption-agency algorithm and
 //! active-formatting reconstruction (misnested formatting elements are
-//! closed early instead of being cloned/reparented), table
-//! foster-parenting, `<template>` contents model, and foreign content
-//! (SVG/MathML integration points). See kimia-core/README.md.
+//! closed early instead of being cloned/reparented), the `<template>`
+//! contents model, the frameset/select insertion modes, and foreign
+//! content (SVG/MathML integration points). See kimia-core/README.md.
 
 use kimia_html::{Token, Tokenizer};
 
@@ -179,6 +184,12 @@ enum Mode {
     InHead,
     AfterHead,
     InBody,
+    InTable,
+    InCaption,
+    InColumnGroup,
+    InTableBody,
+    InRow,
+    InCell,
     AfterBody,
 }
 
@@ -215,6 +226,9 @@ struct Builder {
     head: Option<NodeId>,
     body: Option<NodeId>,
     mode: Mode,
+    /// True while processing an "anything else" token in a table
+    /// context, so insertions are foster-parented.
+    foster_parenting: bool,
 }
 
 impl Builder {
@@ -231,6 +245,7 @@ impl Builder {
             head: None,
             body: None,
             mode: Mode::BeforeHtml,
+            foster_parenting: false,
         }
     }
 
@@ -334,14 +349,116 @@ impl Builder {
         self.mode = Mode::AfterHead;
     }
 
+    fn is_table_context_name(name: &str) -> bool {
+        matches!(name, "table" | "tbody" | "thead" | "tfoot" | "tr")
+    }
+
     fn insert_element(
         &mut self,
         name: &str,
         attributes: Vec<(String, String)>,
         push: bool,
     ) -> NodeId {
+        if self.foster_parenting {
+            let current = self.current();
+            if Self::is_table_context_name(self.element_name(current).unwrap_or("")) {
+                if let Some(id) = self.insert_fostered(name, attributes, push) {
+                    return id;
+                }
+            }
+        }
         let parent = self.current();
         self.insert_into(parent, name, attributes, push)
+    }
+
+    /// Foster parenting: inserts the new element immediately before
+    /// the last open table in the table's parent (or into the element
+    /// below the table on the stack when the table has no parent).
+    fn insert_fostered(
+        &mut self,
+        name: &str,
+        attributes: Vec<(String, String)>,
+        push: bool,
+    ) -> Option<NodeId> {
+        let idx = self
+            .stack
+            .iter()
+            .rposition(|&id| self.element_name(id) == Some("table"))?;
+        let table = self.stack[idx];
+        match self.nodes[table].parent {
+            Some(parent) => {
+                let pos = self.nodes[parent]
+                    .children
+                    .iter()
+                    .position(|&c| c == table)?;
+                let id = self.nodes.len();
+                self.nodes.push(Node {
+                    kind: NodeKind::Element {
+                        name: name.to_string(),
+                        attributes,
+                    },
+                    parent: Some(parent),
+                    children: Vec::new(),
+                });
+                self.nodes[parent].children.insert(pos, id);
+                if push {
+                    self.stack.push(id);
+                }
+                Some(id)
+            }
+            None => {
+                if idx == 0 {
+                    return None;
+                }
+                let below = self.stack[idx - 1];
+                Some(self.insert_into(below, name, attributes, push))
+            }
+        }
+    }
+
+    /// Foster-parented text: same location rule as `insert_fostered`,
+    /// merging into a preceding text node when there is one.
+    fn foster_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(idx) = self
+            .stack
+            .iter()
+            .rposition(|&id| self.element_name(id) == Some("table"))
+        {
+            let table = self.stack[idx];
+            if let Some(parent) = self.nodes[table].parent {
+                if let Some(pos) = self.nodes[parent]
+                    .children
+                    .iter()
+                    .position(|&c| c == table)
+                {
+                    if pos > 0 {
+                        let prev = self.nodes[parent].children[pos - 1];
+                        if let NodeKind::Text(existing) = &mut self.nodes[prev].kind {
+                            existing.push_str(text);
+                            return;
+                        }
+                    }
+                    let id = self.nodes.len();
+                    self.nodes.push(Node {
+                        kind: NodeKind::Text(text.to_string()),
+                        parent: Some(parent),
+                        children: Vec::new(),
+                    });
+                    self.nodes[parent].children.insert(pos, id);
+                    return;
+                }
+            }
+            if idx > 0 {
+                let below = self.stack[idx - 1];
+                self.append_text_to(below, text);
+                return;
+            }
+        }
+        let current = self.current();
+        self.append_text_to(current, text);
     }
 
     fn insert_into(
@@ -376,6 +493,133 @@ impl Builder {
             true
         } else {
             false
+        }
+    }
+
+    fn stack_has_in_table_scope(&self, names: &[&str]) -> bool {
+        for &id in self.stack.iter().rev() {
+            let name = self.element_name(id).unwrap_or("");
+            if names.contains(&name) {
+                return true;
+            }
+            if matches!(name, "html" | "table" | "template") {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn pop_through_any(&mut self, names: &[&str]) -> bool {
+        if let Some(pos) = self.stack.iter().rposition(|&id| {
+            names.contains(&self.element_name(id).unwrap_or(""))
+        }) {
+            self.stack.truncate(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Pops elements while the current node is an implied-end-tag
+    /// element (WHATWG "generate implied end tags", subset).
+    fn generate_implied_end_tags(&mut self, except: Option<&str>) {
+        const IMPLIED: &[&str] = &[
+            "dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc",
+        ];
+        while let Some(&top) = self.stack.last() {
+            let name = self.element_name(top).unwrap_or("");
+            if IMPLIED.contains(&name) && Some(name) != except {
+                self.stack.pop();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn clear_back_to_table_context(&mut self) {
+        while let Some(&top) = self.stack.last() {
+            if matches!(
+                self.element_name(top).unwrap_or(""),
+                "table" | "template" | "html"
+            ) {
+                break;
+            }
+            self.stack.pop();
+        }
+    }
+
+    fn clear_back_to_table_body_context(&mut self) {
+        while let Some(&top) = self.stack.last() {
+            if matches!(
+                self.element_name(top).unwrap_or(""),
+                "tbody" | "thead" | "tfoot" | "template" | "html"
+            ) {
+                break;
+            }
+            self.stack.pop();
+        }
+    }
+
+    fn clear_back_to_table_row_context(&mut self) {
+        while let Some(&top) = self.stack.last() {
+            if matches!(
+                self.element_name(top).unwrap_or(""),
+                "tr" | "template" | "html"
+            ) {
+                break;
+            }
+            self.stack.pop();
+        }
+    }
+
+    /// Simplified "reset the insertion mode appropriately": picks the
+    /// mode from the nearest open table-structure element on the stack.
+    fn reset_insertion_mode(&mut self) {
+        for &id in self.stack.iter().rev() {
+            match self.element_name(id) {
+                Some("td") | Some("th") => {
+                    self.mode = Mode::InCell;
+                    return;
+                }
+                Some("tr") => {
+                    self.mode = Mode::InRow;
+                    return;
+                }
+                Some("tbody") | Some("thead") | Some("tfoot") => {
+                    self.mode = Mode::InTableBody;
+                    return;
+                }
+                Some("caption") => {
+                    self.mode = Mode::InCaption;
+                    return;
+                }
+                Some("colgroup") => {
+                    self.mode = Mode::InColumnGroup;
+                    return;
+                }
+                Some("table") => {
+                    self.mode = Mode::InTable;
+                    return;
+                }
+                Some("body") => {
+                    self.mode = Mode::InBody;
+                    return;
+                }
+                Some("head") => {
+                    self.mode = Mode::InHead;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.mode = Mode::InBody;
+    }
+
+    fn close_cell(&mut self) {
+        if self.stack_has_in_table_scope(&["td", "th"]) {
+            self.generate_implied_end_tags(None);
+            self.pop_through_any(&["td", "th"]);
+            self.mode = Mode::InRow;
         }
     }
 
@@ -433,6 +677,12 @@ impl Builder {
             Mode::InHead => self.step_in_head(token),
             Mode::AfterHead => self.step_after_head(token),
             Mode::InBody => self.step_in_body(token),
+            Mode::InTable => self.step_in_table(token),
+            Mode::InCaption => self.step_in_caption(token),
+            Mode::InColumnGroup => self.step_in_column_group(token),
+            Mode::InTableBody => self.step_in_table_body(token),
+            Mode::InRow => self.step_in_row(token),
+            Mode::InCell => self.step_in_cell(token),
             Mode::AfterBody => self.step_after_body(token),
         }
     }
@@ -708,6 +958,9 @@ impl Builder {
         }
         let push = !VOID_ELEMENTS.contains(&name);
         self.insert_element(name, attributes, push);
+        if name == "table" {
+            self.mode = Mode::InTable;
+        }
     }
 
     fn in_body_end_tag(&mut self, name: &str) {
@@ -730,6 +983,433 @@ impl Builder {
             _ => {
                 self.pop_through_element(name);
             }
+        }
+    }
+
+    // ---- Table insertion modes -------------------------------------
+
+    /// Character data seen while in a table context: whitespace stays
+    /// in the table, other text is foster-parented (unless a fostered
+    /// element or a raw-text element is currently open).
+    fn table_character(&mut self, text: &str) {
+        let current = self.current();
+        let current_name = self.element_name(current).unwrap_or("").to_string();
+        if matches!(current_name.as_str(), "script" | "style" | "title" | "textarea") {
+            self.append_text_to(current, text);
+        } else if Self::is_table_context_name(&current_name) {
+            if is_whitespace_only(text) {
+                self.append_text_to(current, text);
+            } else {
+                self.foster_text(text);
+            }
+        } else {
+            self.append_text_to(current, text);
+        }
+    }
+
+    /// "Anything else" start tag in a table context: processed with
+    /// the in-body rules, foster-parenting insertions. Hidden inputs
+    /// are the exception and stay inside the table, per spec.
+    fn table_anything_else_start(&mut self, name: &str, attributes: Vec<(String, String)>) {
+        let hidden_input = name == "input"
+            && attributes
+                .iter()
+                .any(|(n, v)| n == "type" && v.eq_ignore_ascii_case("hidden"));
+        if hidden_input {
+            self.insert_element(name, attributes, false);
+            return;
+        }
+        let saved = self.foster_parenting;
+        self.foster_parenting = true;
+        self.in_body_start_tag(name, attributes);
+        self.foster_parenting = saved;
+    }
+
+    fn table_anything_else_end(&mut self, name: &str) {
+        if self.stack_has_in_table_scope(&[name]) {
+            self.pop_through_element(name);
+        }
+    }
+
+    fn step_in_table(&mut self, token: &Token) -> bool {
+        match token {
+            Token::Character(text) => {
+                let text = text.clone();
+                self.table_character(&text);
+                false
+            }
+            Token::Comment(data) => {
+                let parent = self.current();
+                let data = data.clone();
+                self.append_node(parent, NodeKind::Comment(data));
+                false
+            }
+            Token::Doctype { .. } | Token::Eof => false,
+            Token::StartTag { name, attributes, .. } => {
+                self.in_table_start_tag(name, attributes.clone())
+            }
+            Token::EndTag { name } => self.in_table_end_tag(name),
+        }
+    }
+
+    fn in_table_start_tag(
+        &mut self,
+        name: &str,
+        attributes: Vec<(String, String)>,
+    ) -> bool {
+        match name {
+            "caption" | "colgroup" | "tbody" | "thead" | "tfoot" => {
+                self.clear_back_to_table_context();
+                self.insert_element(name, attributes, true);
+                self.mode = match name {
+                    "caption" => Mode::InCaption,
+                    "colgroup" => Mode::InColumnGroup,
+                    _ => Mode::InTableBody,
+                };
+                false
+            }
+            "col" => {
+                self.clear_back_to_table_context();
+                self.insert_element("colgroup", Vec::new(), true);
+                self.mode = Mode::InColumnGroup;
+                true
+            }
+            "tr" | "td" | "th" => {
+                self.clear_back_to_table_context();
+                self.insert_element("tbody", Vec::new(), true);
+                self.mode = Mode::InTableBody;
+                true
+            }
+            "table" => {
+                if self.stack_has_in_table_scope(&["table"]) {
+                    self.pop_through_element("table");
+                    self.reset_insertion_mode();
+                    true
+                } else {
+                    false
+                }
+            }
+            "style" | "script" | "template" | "title" | "textarea" => {
+                // Spec processes these with the in-head rules, i.e.
+                // inserted at the current (table-context) position.
+                self.insert_element(name, attributes, true);
+                false
+            }
+            _ => {
+                self.table_anything_else_start(name, attributes);
+                false
+            }
+        }
+    }
+
+    fn in_table_end_tag(&mut self, name: &str) -> bool {
+        match name {
+            "table" => {
+                if self.stack_has_in_table_scope(&["table"]) {
+                    self.pop_through_element("table");
+                    self.reset_insertion_mode();
+                }
+                false
+            }
+            "body" | "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td"
+            | "tfoot" | "th" | "thead" | "tr" => false,
+            _ => {
+                self.table_anything_else_end(name);
+                false
+            }
+        }
+    }
+
+    fn step_in_caption(&mut self, token: &Token) -> bool {
+        match token {
+            Token::Character(text) => {
+                let parent = self.current();
+                let text = text.clone();
+                self.append_text_to(parent, &text);
+                false
+            }
+            Token::Comment(data) => {
+                let parent = self.current();
+                let data = data.clone();
+                self.append_node(parent, NodeKind::Comment(data));
+                false
+            }
+            Token::Doctype { .. } | Token::Eof => false,
+            Token::StartTag { name, attributes, .. } => {
+                if matches!(
+                    name.as_str(),
+                    "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th"
+                        | "thead" | "tr"
+                ) {
+                    if self.stack_has_in_table_scope(&["caption"]) {
+                        self.pop_through_element("caption");
+                        self.mode = Mode::InTable;
+                        return true;
+                    }
+                    false
+                } else {
+                    self.in_body_start_tag(name, attributes.clone());
+                    false
+                }
+            }
+            Token::EndTag { name } => match name.as_str() {
+                "caption" => {
+                    if self.stack_has_in_table_scope(&["caption"]) {
+                        self.generate_implied_end_tags(None);
+                        self.pop_through_element("caption");
+                        self.mode = Mode::InTable;
+                    }
+                    false
+                }
+                "table" | "tbody" | "tfoot" | "thead" | "tr" | "td" | "th" => {
+                    if self.stack_has_in_table_scope(&["caption"]) {
+                        self.pop_through_element("caption");
+                        self.mode = Mode::InTable;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => {
+                    self.in_body_end_tag(name);
+                    false
+                }
+            },
+        }
+    }
+
+    fn step_in_column_group(&mut self, token: &Token) -> bool {
+        match token {
+            Token::Character(text) => {
+                if is_whitespace_only(text) {
+                    let parent = self.current();
+                    self.append_text_to(parent, text);
+                    false
+                } else if self.element_name(self.current()) == Some("colgroup") {
+                    self.stack.pop();
+                    self.mode = Mode::InTable;
+                    true
+                } else {
+                    false
+                }
+            }
+            Token::Comment(data) => {
+                let parent = self.current();
+                let data = data.clone();
+                self.append_node(parent, NodeKind::Comment(data));
+                false
+            }
+            Token::Doctype { .. } | Token::Eof => false,
+            Token::StartTag { name, attributes, .. } => {
+                if name == "col" {
+                    self.insert_element(name, attributes.clone(), false);
+                    false
+                } else if self.element_name(self.current()) == Some("colgroup") {
+                    self.stack.pop();
+                    self.mode = Mode::InTable;
+                    true
+                } else {
+                    false
+                }
+            }
+            Token::EndTag { name } => {
+                if name == "colgroup"
+                    && self.element_name(self.current()) == Some("colgroup")
+                {
+                    self.stack.pop();
+                    self.mode = Mode::InTable;
+                }
+                false
+            }
+        }
+    }
+
+    fn step_in_table_body(&mut self, token: &Token) -> bool {
+        match token {
+            Token::Character(text) => {
+                let text = text.clone();
+                self.table_character(&text);
+                false
+            }
+            Token::Comment(data) => {
+                let parent = self.current();
+                let data = data.clone();
+                self.append_node(parent, NodeKind::Comment(data));
+                false
+            }
+            Token::Doctype { .. } | Token::Eof => false,
+            Token::StartTag { name, attributes, .. } => match name.as_str() {
+                "tr" => {
+                    self.clear_back_to_table_body_context();
+                    self.insert_element(name, attributes.clone(), true);
+                    self.mode = Mode::InRow;
+                    false
+                }
+                "td" | "th" => {
+                    self.clear_back_to_table_body_context();
+                    self.insert_element("tr", Vec::new(), true);
+                    self.mode = Mode::InRow;
+                    true
+                }
+                "caption" | "col" | "colgroup" | "tbody" | "tfoot" | "thead" => {
+                    if self.stack_has_in_table_scope(&["tbody", "thead", "tfoot"]) {
+                        self.clear_back_to_table_context();
+                        self.mode = Mode::InTable;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => {
+                    self.table_anything_else_start(name, attributes.clone());
+                    false
+                }
+            },
+            Token::EndTag { name } => match name.as_str() {
+                "tbody" | "thead" | "tfoot" => {
+                    if self.stack_has_in_table_scope(&[name]) {
+                        self.clear_back_to_table_body_context();
+                        self.stack.pop();
+                        self.mode = Mode::InTable;
+                    }
+                    false
+                }
+                "table" => {
+                    if self.stack_has_in_table_scope(&["tbody", "thead", "tfoot"]) {
+                        self.clear_back_to_table_context();
+                        self.mode = Mode::InTable;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th" | "tr" => {
+                    false
+                }
+                _ => {
+                    self.table_anything_else_end(name);
+                    false
+                }
+            },
+        }
+    }
+
+    fn step_in_row(&mut self, token: &Token) -> bool {
+        match token {
+            Token::Character(text) => {
+                let text = text.clone();
+                self.table_character(&text);
+                false
+            }
+            Token::Comment(data) => {
+                let parent = self.current();
+                let data = data.clone();
+                self.append_node(parent, NodeKind::Comment(data));
+                false
+            }
+            Token::Doctype { .. } | Token::Eof => false,
+            Token::StartTag { name, attributes, .. } => match name.as_str() {
+                "td" | "th" => {
+                    self.clear_back_to_table_row_context();
+                    self.insert_element(name, attributes.clone(), true);
+                    self.mode = Mode::InCell;
+                    false
+                }
+                "caption" | "col" | "colgroup" | "tbody" | "tfoot" | "thead" | "tr" => {
+                    if self.stack_has_in_table_scope(&["tr"]) {
+                        self.clear_back_to_table_row_context();
+                        self.stack.pop();
+                        self.mode = Mode::InTableBody;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => {
+                    self.table_anything_else_start(name, attributes.clone());
+                    false
+                }
+            },
+            Token::EndTag { name } => match name.as_str() {
+                "tr" => {
+                    if self.stack_has_in_table_scope(&["tr"]) {
+                        self.clear_back_to_table_row_context();
+                        self.stack.pop();
+                        self.mode = Mode::InTableBody;
+                    }
+                    false
+                }
+                "table" => {
+                    if self.stack_has_in_table_scope(&["tr"]) {
+                        self.clear_back_to_table_row_context();
+                        self.stack.pop();
+                        self.mode = Mode::InTableBody;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                "tbody" | "tfoot" | "thead" => false,
+                "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th" => false,
+                _ => {
+                    self.table_anything_else_end(name);
+                    false
+                }
+            },
+        }
+    }
+
+    fn step_in_cell(&mut self, token: &Token) -> bool {
+        match token {
+            Token::Character(text) => {
+                let parent = self.current();
+                let text = text.clone();
+                self.append_text_to(parent, &text);
+                false
+            }
+            Token::Comment(data) => {
+                let parent = self.current();
+                let data = data.clone();
+                self.append_node(parent, NodeKind::Comment(data));
+                false
+            }
+            Token::Doctype { .. } | Token::Eof => false,
+            Token::StartTag { name, attributes, .. } => {
+                if matches!(
+                    name.as_str(),
+                    "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th"
+                        | "thead" | "tr"
+                ) {
+                    self.close_cell();
+                    true
+                } else {
+                    self.in_body_start_tag(name, attributes.clone());
+                    false
+                }
+            }
+            Token::EndTag { name } => match name.as_str() {
+                "td" | "th" => {
+                    if self.stack_has_in_table_scope(&[name]) {
+                        self.generate_implied_end_tags(Some(name));
+                        self.pop_through_element(name);
+                        self.mode = Mode::InRow;
+                    }
+                    false
+                }
+                "body" | "caption" | "col" | "colgroup" | "html" => false,
+                "table" | "tbody" | "tfoot" | "thead" | "tr" => {
+                    if self.stack_has_in_table_scope(&[name]) {
+                        self.close_cell();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => {
+                    self.in_body_end_tag(name);
+                    false
+                }
+            },
         }
     }
 
@@ -934,5 +1614,94 @@ mod tests {
     fn content_after_body_end_goes_to_body() {
         let doc = Document::parse("<body>x</body>y<comment>c</comment>");
         assert!(doc.text_content(body(&doc)).contains('y'));
+
+    #[test]
+    fn table_implied_wrappers() {
+        // Bare <tr> gets an implied <tbody>.
+        let doc = Document::parse("<table><tr><td>a</td></tr></table>");
+        let table = doc.elements_named("table")[0];
+        assert_eq!(child_elements(&doc, table), vec!["tbody"]);
+        let tbody = doc.elements_named("tbody")[0];
+        assert_eq!(child_elements(&doc, tbody), vec!["tr"]);
+        assert_eq!(doc.text_content(doc.elements_named("td")[0]), "a");
+
+        // Bare <td> gets implied <tbody> and <tr>.
+        let doc = Document::parse("<table><td>b</td></table>");
+        assert_eq!(doc.elements_named("tbody").len(), 1);
+        assert_eq!(doc.elements_named("tr").len(), 1);
+        assert_eq!(doc.text_content(doc.elements_named("td")[0]), "b");
+    }
+
+    #[test]
+    fn table_caption_and_columns() {
+        let doc = Document::parse(
+            "<table><caption>cap</caption><colgroup><col><col></colgroup><tr><td>x</td></tr></table>",
+        );
+        let table = doc.elements_named("table")[0];
+        assert_eq!(child_elements(&doc, table), vec!["caption", "colgroup", "tbody"]);
+        assert_eq!(doc.text_content(doc.elements_named("caption")[0]), "cap");
+        let colgroup = doc.elements_named("colgroup")[0];
+        assert_eq!(child_elements(&doc, colgroup), vec!["col", "col"]);
+        assert_eq!(doc.text_content(doc.elements_named("td")[0]), "x");
+    }
+
+    #[test]
+    fn table_cells_and_rows_autoclose() {
+        let doc = Document::parse("<table><tr><td>a<td>b<tr><td>c</table>");
+        let tds = doc.elements_named("td");
+        assert_eq!(tds.len(), 3);
+        assert_eq!(doc.text_content(tds[0]), "a");
+        assert_eq!(doc.text_content(tds[1]), "b");
+        assert_eq!(doc.text_content(tds[2]), "c");
+        assert_eq!(doc.elements_named("tr").len(), 2);
+    }
+
+    #[test]
+    fn table_foster_parenting_text() {
+        let doc = Document::parse("<table>hello<tr><td>x</td></tr></table>");
+        let b = body(&doc);
+        // The stray text is moved before the table, inside body.
+        let first = doc.node(b).children[0];
+        assert!(matches!(&doc.node(first).kind, NodeKind::Text(s) if s == "hello"));
+        assert_eq!(doc.text_content(b), "hellox");
+        assert_eq!(doc.text_content(doc.elements_named("td")[0]), "x");
+
+        // Two stray text runs merge into one text node before the table.
+        let doc = Document::parse("<table>a<tr><td>x</td></tr>tail</table>");
+        let b = body(&doc);
+        let first = doc.node(b).children[0];
+        assert!(matches!(&doc.node(first).kind, NodeKind::Text(s) if s == "atail"));
+    }
+
+    #[test]
+    fn table_foster_parenting_element() {
+        let doc = Document::parse("<table><div>hi</div><tr><td>x</td></tr></table>");
+        let b = body(&doc);
+        assert_eq!(child_elements(&doc, b), vec!["div", "table"]);
+        assert_eq!(doc.text_content(doc.elements_named("div")[0]), "hi");
+        assert_eq!(doc.text_content(doc.elements_named("td")[0]), "x");
+    }
+
+    #[test]
+    fn table_whitespace_stays_inside() {
+        let doc = Document::parse("<table> <tr><td>x</td></tr></table>");
+        let table = doc.elements_named("table")[0];
+        let first = doc.node(table).children[0];
+        assert!(matches!(&doc.node(first).kind, NodeKind::Text(s) if s == " "));
+    }
+
+    #[test]
+    fn nested_table_in_cell() {
+        let doc = Document::parse(
+            "<table><tr><td><table><tr><td>inner</td></tr></table></td></tr></table>",
+        );
+        assert_eq!(doc.elements_named("table").len(), 2);
+        let tds = doc.elements_named("td");
+        assert_eq!(tds.len(), 2);
+        assert_eq!(doc.text_content(tds[1]), "inner");
+        // Outer cell contains the inner table.
+        assert_eq!(doc.node(doc.elements_named("table")[1]).parent, Some(tds[0]));
+    }
+
     }
 }

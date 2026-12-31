@@ -7,9 +7,13 @@
 //! URL — the foundation every later layer (resource loading, navigation)
 //! needs.
 //!
-//! Deliberate subset gaps (tracked in kimia-core/README.md): full IDNA,
-//! percent-encoding normalization of paths/queries, drive letters for
-//! `file:` URLs, and Chrome-style quirks beyond the standard.
+//! Deliberate subset gaps (tracked in kimia-core/README.md): the
+//! UTS-46 mapping tables (domain-to-ASCII here is a subset: Unicode
+//! lowercasing, punycode conversion per RFC 3492, and A-label
+//! validation), drive letters for `file:` URLs, and implementation
+//! quirks beyond the standard.
+
+mod punycode;
 
 /// Host component of a parsed URL.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,7 +31,8 @@ pub enum Host {
 impl Host {
     pub fn serialize(&self) -> String {
         match self {
-            Host::Domain(d) | Host::Opaque(d) => d.clone(),
+            Host::Domain(d) => d.clone(),
+            Host::Opaque(d) => percent_encode(d, EncodeSet::OpaqueHost),
             Host::Empty => String::new(),
             Host::Ipv4(a) => format!("{}.{}.{}.{}", a[0], a[1], a[2], a[3]),
             Host::Ipv6(a) => format!("[{}]", serialize_ipv6(a)),
@@ -68,15 +73,15 @@ impl Url {
         out.push(':');
         if self.cannot_be_a_base {
             if let Some(first) = self.path.first() {
-                out.push_str(first);
+                out.push_str(&percent_encode(first, EncodeSet::C0));
             }
         } else {
             out.push_str("//");
             if !self.username.is_empty() || self.password.is_some() {
-                out.push_str(&self.username);
+                out.push_str(&percent_encode(&self.username, EncodeSet::Userinfo));
                 if let Some(p) = &self.password {
                     out.push(':');
-                    out.push_str(p);
+                    out.push_str(&percent_encode(p, EncodeSet::Userinfo));
                 }
                 out.push('@');
             }
@@ -86,15 +91,25 @@ impl Url {
                 out.push_str(&port.to_string());
             }
             out.push('/');
-            out.push_str(&self.path.join("/"));
+            let encoded_path: Vec<String> = self
+                .path
+                .iter()
+                .map(|segment| percent_encode(segment, EncodeSet::Path))
+                .collect();
+            out.push_str(&encoded_path.join("/"));
         }
         if let Some(q) = &self.query {
             out.push('?');
-            out.push_str(q);
+            let set = if is_special_scheme(&self.scheme) {
+                EncodeSet::SpecialQuery
+            } else {
+                EncodeSet::Query
+            };
+            out.push_str(&percent_encode(q, set));
         }
         if let Some(f) = &self.fragment {
             out.push('#');
-            out.push_str(f);
+            out.push_str(&percent_encode(f, EncodeSet::Fragment));
         }
         out
     }
@@ -364,6 +379,120 @@ fn parse_authority(
     Ok((username, password, host, port))
 }
 
+/// Converts a (percent-decoded, lowercased) domain to its ASCII form:
+/// non-ASCII labels are punycode-encoded behind an `xn--` prefix, and
+/// existing `xn--` labels are validated by decoding and re-encoding
+/// them. This is the UTS-46 subset documented at the crate root.
+fn domain_to_ascii(domain: &str) -> Result<String, ParseError> {
+    let mut out = String::with_capacity(domain.len());
+    for (idx, label) in domain.split('.').enumerate() {
+        if idx > 0 {
+            out.push('.');
+        }
+        if label.is_empty() {
+            continue; // trailing root dot (or a lenient empty label)
+        }
+        if label.len() > 63 {
+            return Err(ParseError::InvalidHost);
+        }
+        if label.is_ascii() {
+            if let Some(rest) = label.strip_prefix("xn--") {
+                let decoded =
+                    punycode::decode(rest).map_err(|_| ParseError::InvalidHost)?;
+                if decoded.is_empty() || decoded.is_ascii() {
+                    return Err(ParseError::InvalidHost);
+                }
+                let reencoded =
+                    punycode::encode(&decoded).map_err(|_| ParseError::InvalidHost)?;
+                if !reencoded.eq_ignore_ascii_case(rest) {
+                    return Err(ParseError::InvalidHost);
+                }
+            }
+            out.push_str(label);
+        } else {
+            let encoded = punycode::encode(label).map_err(|_| ParseError::InvalidHost)?;
+            if encoded.len() + 4 > 63 {
+                return Err(ParseError::InvalidHost);
+            }
+            out.push_str("xn--");
+            out.push_str(&encoded);
+        }
+    }
+    if out.len() > 253 {
+        return Err(ParseError::InvalidHost);
+    }
+    Ok(out)
+}
+
+/// WHATWG percent-encode sets used during serialization.
+#[derive(Clone, Copy)]
+enum EncodeSet {
+    /// C0 controls and everything above U+007E.
+    C0,
+    Fragment,
+    Query,
+    SpecialQuery,
+    Path,
+    Userinfo,
+    OpaqueHost,
+}
+
+fn should_percent_encode(byte: u8, set: EncodeSet) -> bool {
+    if byte <= 0x1F || byte > 0x7E {
+        return true;
+    }
+    match set {
+        EncodeSet::C0 => false,
+        EncodeSet::Fragment => matches!(byte, b' ' | b'"' | b'<' | b'>' | b'`'),
+        EncodeSet::Query => matches!(byte, b' ' | b'"' | b'#' | b'<' | b'>'),
+        EncodeSet::SpecialQuery => matches!(byte, b' ' | b'"' | b'#' | b'<' | b'>' | b'\\'),
+        EncodeSet::Path => matches!(
+            byte,
+            b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'`' | b'{' | b'}'
+        ),
+        EncodeSet::Userinfo => matches!(
+            byte,
+            b' '
+                | b'"'
+                | b'#'
+                | b'<'
+                | b'>'
+                | b'?'
+                | b'`'
+                | b'{'
+                | b'}'
+                | b'/'
+                | b':'
+                | b';'
+                | b'='
+                | b'@'
+                | b'['
+                | b'\\'
+                | b']'
+                | b'^'
+                | b'|'
+        ),
+        EncodeSet::OpaqueHost => matches!(
+            byte,
+            b' ' | b'#' | b'/' | b':' | b'<' | b'>' | b'?' | b'@' | b'[' | b'\\' | b']' | b'^'
+                | b'|'
+        ),
+    }
+}
+
+fn percent_encode(input: &str, set: EncodeSet) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &byte in input.as_bytes() {
+        if should_percent_encode(byte, set) {
+            out.push('%');
+            out.push_str(&format!("{:02X}", byte));
+        } else {
+            out.push(byte as char);
+        }
+    }
+    out
+}
+
 fn parse_host(input: &str, special: bool) -> Result<Host, ParseError> {
     if input.starts_with('[') {
         let inner = input
@@ -386,7 +515,7 @@ fn parse_host(input: &str, special: bool) -> Result<Host, ParseError> {
         if ends_in_a_number(&lowered) {
             return parse_ipv4(&lowered).map(Host::Ipv4);
         }
-        return Ok(Host::Domain(lowered));
+        return domain_to_ascii(&lowered).map(Host::Domain);
     }
     if input.is_empty() {
         return Ok(Host::Empty);
@@ -842,5 +971,41 @@ mod tests {
         );
         assert_eq!(Url::parse("http://[::1"), Err(ParseError::InvalidIpv6));
         assert_eq!(Url::parse("http://256.256.256.256/"), Err(ParseError::InvalidIpv4));
+
+    #[test]
+    fn idna_domain_to_ascii() {
+        assert_eq!(ser("https://bücher.example/"), "https://xn--bcher-kva.example/");
+        assert_eq!(ser("https://münchen.example/"), "https://xn--mnchen-3ya.example/");
+        assert_eq!(ser("https://日本語.example/"), "https://xn--wgv71a119e.example/");
+        assert_eq!(ser("https://BÜCHER.example/"), "https://xn--bcher-kva.example/");
+        // Already-encoded valid A-labels pass through unchanged.
+        assert_eq!(
+            ser("https://xn--bcher-kva.example/"),
+            "https://xn--bcher-kva.example/"
+        );
+        // Bogus A-labels are rejected.
+        assert_eq!(Url::parse("https://xn--.example/"), Err(ParseError::InvalidHost));
+        assert_eq!(
+            Url::parse("https://xn--bcher-kva_.example/"),
+            Err(ParseError::InvalidHost)
+        );
+    }
+
+    #[test]
+    fn percent_encoding_on_serialize() {
+        assert_eq!(ser("https://ex.com/a b"), "https://ex.com/a%20b");
+        assert_eq!(ser("https://ex.com/ü"), "https://ex.com/%C3%BC");
+        assert_eq!(ser("https://ex.com/?a=b c"), "https://ex.com/?a=b%20c");
+        assert_eq!(ser("https://ex.com/#a b"), "https://ex.com/#a%20b");
+        assert_eq!(
+            ser("https://user name@example.com/"),
+            "https://user%20name@example.com/"
+        );
+        // Existing escapes are preserved, not double-encoded.
+        assert_eq!(ser("https://ex.com/a%20b"), "https://ex.com/a%20b");
+        // Opaque hosts percent-encode non-ASCII.
+        assert_eq!(ser("custom://exämple.com/"), "custom://ex%C3%A4mple.com/");
+    }
+
     }
 }

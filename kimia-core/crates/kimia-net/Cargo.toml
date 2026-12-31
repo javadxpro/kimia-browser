@@ -1,0 +1,10 @@
+[package]
+name = "kimia-net"
+version = "0.1.0"
+edition = "2021"
+description = "KIMIA HTTP client with the site-trust policy built in (no silent downgrades, ask-by-default)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+kimia-url = { path = "../kimia-url" }
+kimia-security = { path = "../kimia-security" }

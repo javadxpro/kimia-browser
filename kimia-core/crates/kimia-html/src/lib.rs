@@ -8,9 +8,11 @@
 //! Windows-1252 mapping for 0x80..0x9F).
 //!
 //! Deliberate gaps (see kimia-core/README.md): the script-data escaped
-//! states (script content is matched with plain RAWTEXT rules), CDATA
-//! sections (treated as bogus comments), full named character reference
-//! table, and tree construction (the next layer, `kimia-dom`).
+//! states (script content is matched with plain RAWTEXT rules) and
+//! CDATA sections in foreign content (treated as bogus comments, which
+//! is correct for HTML content). Tree construction lives in `kimia-dom`.
+
+mod entities;
 
 /// Tokens produced by the tokenizer.
 #[derive(Debug, Clone, PartialEq)]
@@ -282,7 +284,13 @@ impl Tokenizer {
                 .unwrap_or_else(|| "\u{FFFD}".to_string());
         }
 
-        // Named reference: look ahead over the alphanumeric run.
+        // Named reference: consume the longest prefix of the remaining
+        // input that is a known entity name (WHATWG named character
+        // reference matching). Table keys include the trailing ';' for
+        // most references and omit it for the legacy set. A
+        // semicolon-terminated match can only occur at the end of the
+        // alphanumeric run (a ';' inside the run would end the run),
+        // and it always beats a shorter semicolon-less match.
         let start = self.pos;
         let mut end = start;
         while end < self.input.len() && self.input[end].is_ascii_alphanumeric() {
@@ -292,38 +300,39 @@ impl Tokenizer {
             return "&".to_string();
         }
         let run: String = self.input[start..end].iter().collect();
+        let mut best: Option<(usize, &'static str, bool)> = None;
         if end < self.input.len() && self.input[end] == ';' {
-            if let Some(repl) = named_ref(&run) {
-                self.pos = end + 1;
-                return repl.to_string();
+            if let Some(value) = lookup_named(&format!("{};", run)) {
+                best = Some((run.len() + 1, value, true));
             }
         }
-        // Legacy references allowed without a trailing semicolon.
-        let legacy: &[&str] = &[
-            "amp", "lt", "gt", "quot", "nbsp", "copy", "reg", "AMP", "LT", "GT", "QUOT",
-            "COPY", "REG",
-        ];
-        let mut best: Option<&str> = None;
-        for cand in legacy {
-            if run.starts_with(cand) && best.map(|b| cand.len() > b.len()).unwrap_or(true) {
-                best = Some(cand);
-            }
-        }
-        if let Some(name) = best {
-            if in_attr {
-                // In attributes, a legacy reference followed by '=' or an
-                // alphanumeric is treated as literal text (WHATWG rule).
-                if let Some(&nc) = self.input.get(start + name.len()) {
-                    if nc == '=' || nc.is_ascii_alphanumeric() {
-                        return "&".to_string();
-                    }
+        if best.is_none() {
+            for len in (1..=run.len()).rev() {
+                if let Some(value) = lookup_named(&run[..len]) {
+                    best = Some((len, value, false));
+                    break;
                 }
             }
-            self.pos = start + name.len();
-            return named_ref(name).unwrap_or("&").to_string();
         }
-        self.pos = end;
-        format!("&{}", run)
+        match best {
+            Some((consumed, value, had_semi)) => {
+                if !had_semi && in_attr {
+                    // In attributes, a semicolon-less match followed by
+                    // '=' or an alphanumeric is literal text (WHATWG).
+                    if let Some(&nc) = self.input.get(start + consumed) {
+                        if nc == '=' || nc.is_ascii_alphanumeric() {
+                            return "&".to_string();
+                        }
+                    }
+                }
+                self.pos = start + consumed;
+                value.to_string()
+            }
+            None => {
+                self.pos = end;
+                format!("&{}", run)
+            }
+        }
     }
 
     pub fn run(&mut self) {
@@ -829,52 +838,13 @@ impl Tokenizer {
     }
 }
 
-/// Named character references (subset of the WHATWG table; the full table
-/// has ~2200 entries and can be generated later).
-fn named_ref(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "amp" | "AMP" => "&",
-        "lt" | "LT" => "<",
-        "gt" | "GT" => ">",
-        "quot" | "QUOT" => "\"",
-        "apos" => "'",
-        "nbsp" => "\u{A0}",
-        "copy" | "COPY" => "\u{A9}",
-        "reg" | "REG" => "\u{AE}",
-        "trade" => "\u{2122}",
-        "hellip" => "\u{2026}",
-        "mdash" => "\u{2014}",
-        "ndash" => "\u{2013}",
-        "laquo" => "\u{AB}",
-        "raquo" => "\u{BB}",
-        "times" => "\u{D7}",
-        "divide" => "\u{F7}",
-        "plusmn" => "\u{B1}",
-        "deg" => "\u{B0}",
-        "middot" => "\u{B7}",
-        "sect" => "\u{A7}",
-        "para" => "\u{B6}",
-        "micro" => "\u{B5}",
-        "cent" => "\u{A2}",
-        "pound" => "\u{A3}",
-        "yen" => "\u{A5}",
-        "euro" => "\u{20AC}",
-        "sup1" => "\u{B9}",
-        "sup2" => "\u{B2}",
-        "sup3" => "\u{B3}",
-        "frac12" => "\u{BD}",
-        "frac14" => "\u{BC}",
-        "frac34" => "\u{BE}",
-        "iexcl" => "\u{A1}",
-        "iquest" => "\u{BF}",
-        "szlig" => "\u{DF}",
-        "agrave" => "\u{E0}",
-        "eacute" => "\u{E9}",
-        "auml" => "\u{E4}",
-        "ouml" => "\u{F6}",
-        "uuml" => "\u{FC}",
-        _ => return None,
-    })
+/// Looks up a full entity name (including any trailing ';') in the
+/// WHATWG named character references table.
+fn lookup_named(name: &str) -> Option<&'static str> {
+    entities::NAMED_ENTITIES
+        .binary_search_by(|(key, _)| (*key).cmp(name))
+        .ok()
+        .map(|idx| entities::NAMED_ENTITIES[idx].1)
 }
 
 /// WHATWG numeric-reference mapping for 0x80..=0x9F (Windows-1252).
@@ -1193,6 +1163,69 @@ mod tests {
                     self_closing: false
                 },
                 Token::Character("abc".to_string()),
+                Token::Eof,
+            ]
+        );
+    }
+
+
+    #[test]
+    fn named_reference_longest_match() {
+        // Full-table match with semicolon wins over the legacy prefix.
+        assert_eq!(
+            Tokenizer::tokenize("&notin;"),
+            vec![Token::Character("\u{2209}".to_string()), Token::Eof]
+        );
+        // No full match: the legacy "not" prefix matches, rest is text.
+        assert_eq!(
+            Tokenizer::tokenize("&notit;"),
+            vec![Token::Character("\u{AC}it;".to_string()), Token::Eof]
+        );
+        assert_eq!(
+            Tokenizer::tokenize("&frac12; &CounterClockwiseContourIntegral;"),
+            vec![
+                Token::Character("\u{BD} \u{2233}".to_string()),
+                Token::Eof,
+            ]
+        );
+        // Multi-codepoint replacement and multi-character ligature.
+        assert_eq!(
+            Tokenizer::tokenize("&NotEqualTilde;"),
+            vec![
+                Token::Character("\u{2242}\u{338}".to_string()),
+                Token::Eof,
+            ]
+        );
+        assert_eq!(
+            Tokenizer::tokenize("&fjlig;"),
+            vec![Token::Character("fj".to_string()), Token::Eof]
+        );
+    }
+
+    #[test]
+    fn named_reference_in_attribute_rule() {
+        // Semicolon-less match followed by an alphanumeric stays literal
+        // inside attribute values (WHATWG attribute rule).
+        assert_eq!(
+            Tokenizer::tokenize("<a title=\"&notit;\">"),
+            vec![
+                Token::StartTag {
+                    name: "a".to_string(),
+                    attributes: vec![("title".to_string(), "&notit;".to_string())],
+                    self_closing: false
+                },
+                Token::Eof,
+            ]
+        );
+        // The semicolon form still applies in attributes.
+        assert_eq!(
+            Tokenizer::tokenize("<a title=\"&not;\">"),
+            vec![
+                Token::StartTag {
+                    name: "a".to_string(),
+                    attributes: vec![("title".to_string(), "\u{AC}".to_string())],
+                    self_closing: false
+                },
                 Token::Eof,
             ]
         );
