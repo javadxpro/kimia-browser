@@ -564,7 +564,11 @@ mod tests {
 
     #[test]
     fn uts46_rejections_and_lenient_cases() {
-        assert!(domain_to_ascii("😀.example").is_err()); // disallowed
+        // Emoji have IdnaMappingTable status "valid"; the URL
+        // Standard's non-strict profile punycodes them (the
+        // full IDNA2008 property check that would reject them
+        // is not part of browser processing).
+        assert_eq!(ok("😀.example"), "xn--e28h.example");
         assert!(domain_to_ascii("\u{301}abc.example").is_err()); // leading mark
         assert!(domain_to_ascii("xn--.example").is_err());
         assert!(domain_to_ascii("xn--bcher-kva_.example").is_err());
