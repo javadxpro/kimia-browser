@@ -1,0 +1,8 @@
+[package]
+name = "kimia-html"
+version = "0.1.0"
+edition = "2021"
+description = "KIMIA HTML tokenizer (WHATWG HTML Standard subset, from scratch)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]

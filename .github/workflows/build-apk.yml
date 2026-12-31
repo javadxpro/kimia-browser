@@ -6,6 +6,9 @@ on:
     branches:
       - main
       - arena/030a4ca6-kimia-browser
+    paths-ignore:
+      - 'kimia-core/**'
+      - 'docs/**'
   pull_request:
     branches:
       - main
@@ -70,26 +73,53 @@ jobs:
       - name: Prepare embedded Flutter module
         shell: bash
         run: |
-          set -e
-          FLUTTER_DIR="$(cd "$(dirname "$(which flutter)")/.." && pwd)"
-          echo "Flutter SDK: $FLUTTER_DIR"
-          flutter --version
-          if [ ! -d flutter_ui/.android ]; then
-            echo "Generating Flutter module scaffolding (.android) with pinned SDK..."
-            flutter create -t module --platforms=android --project-name kimia_ui flutter_gen_tmp
-            cp -r flutter_gen_tmp/.android flutter_ui/.android
-            rm -rf flutter_gen_tmp
-          fi
+          set -o pipefail
           {
-            echo "sdk.dir=$ANDROID_SDK_ROOT"
-            echo "flutter.sdk=$FLUTTER_DIR"
-          } > local.properties
-          flutter precache --android
-          cd flutter_ui
-          flutter pub get
-          cd ..
-          echo "Flutter module scaffold:"
-          ls flutter_ui/.android
+            set -e
+            flutter config --no-analytics || true
+            FLUTTER_DIR="$(cd "$(dirname "$(which flutter)")/.." && pwd)"
+            echo "Flutter SDK: $FLUTTER_DIR"
+            flutter --version
+            if [ ! -d flutter_ui/.android ]; then
+              echo "Generating Flutter module scaffolding (.android) with pinned SDK..."
+              flutter create -t module --project-name kimia_ui flutter_gen_tmp
+              echo "--- flutter_gen_tmp tree ---"
+              find flutter_gen_tmp -maxdepth 2 | sort | head -n 60
+              cp -r flutter_gen_tmp/.android flutter_ui/.android
+              rm -rf flutter_gen_tmp
+            fi
+            {
+              echo "sdk.dir=$ANDROID_SDK_ROOT"
+              echo "flutter.sdk=$FLUTTER_DIR"
+            } > local.properties
+            flutter precache --android
+            cd flutter_ui
+            flutter pub get
+            cd ..
+            echo "Flutter module scaffold:"
+            ls flutter_ui/.android
+          } 2>&1 | tee "$RUNNER_TEMP/flutter-prepare.log"
+
+      - name: Report Flutter prepare errors
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          LOG="$RUNNER_TEMP/flutter-prepare.log"
+          if [ -f "$LOG" ]; then
+            {
+              echo "## Flutter prepare failure excerpt"
+              echo ""
+              grep -E "Error|error:|Exception|failed|Failed|Usage|Could not" "$LOG" | head -n 60 || true
+              echo ""
+              echo "### Tail"
+              tail -n 60 "$LOG" || true
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E "Error:|Exception|flutter create|pub get" "$LOG" | head -n 10 | while IFS= read -r line; do
+              esc=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')
+              echo "::error title=Flutter prepare failed::$esc"
+            done
+          fi
 
       - name: Make Gradle wrapper executable
         shell: bash

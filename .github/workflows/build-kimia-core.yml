@@ -1,0 +1,43 @@
+name: Build KIMIA Core
+
+# paths listed here (in addition to kimia-core/**) trigger this workflow;
+# APK builds ignore kimia-core so the two stay independent.
+on:
+  push:
+    branches:
+      - main
+      - arena/030a4ca6-kimia-browser
+    paths:
+      - 'kimia-core/**'
+      - '.github/workflows/build-kimia-core.yml'
+  pull_request:
+    paths:
+      - 'kimia-core/**'
+      - '.github/workflows/build-kimia-core.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: cargo test (KIMIA core)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: kimia-core
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Build
+        run: cargo build --workspace
+
+      - name: Run tests
+        run: cargo test --workspace
+
+      - name: Clippy (warnings-as-errors on core crates)
+        run: cargo clippy --workspace --all-targets -- -D warnings
