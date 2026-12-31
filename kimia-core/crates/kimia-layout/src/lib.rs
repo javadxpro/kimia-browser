@@ -4,9 +4,11 @@
 //!
 //! Text is measured with a fixed metric (0.6em advance per
 //! character, greedy word wrapping, whitespace collapsing outside
-//! `pre`). Vertical margins collapse between siblings; parent/child
-//! margin collapsing, floats, positioning, and proper table/line-box
-//! alignment are deliberate subset gaps (see kimia-core/README.md).
+//! `pre`). Vertical margins collapse between siblings and through
+//! parent/child boundaries (CSS 2.1 §8.3.1, including negative
+//! margins; the root element's margins never collapse outward).
+//! Floats, positioning, and proper table/line-box alignment are
+//! deliberate subset gaps (see kimia-core/README.md).
 //! Replaced elements (`img`, `input`, `button`, `select`,
 //! `textarea`, `iframe`, `canvas`, `video`, `embed`, `object`) are
 //! sized from CSS, then HTML attributes, then UA defaults.
@@ -93,7 +95,7 @@ pub fn layout_document(doc: &Document, viewport_width: f64) -> LayoutBox {
     let initial = ComputedStyle::initial();
     let root = doc.document_element().unwrap_or(doc.root);
     let root_style = ctx.style_of(root, &initial);
-    ctx.layout_block(root, &root_style, 0.0, viewport_width, 0.0)
+    ctx.layout_block(root, &root_style, 0.0, viewport_width, 0.0, true)
 }
 
 /// Flattens a box tree into paint operations (backgrounds, borders,
@@ -156,6 +158,31 @@ fn is_atomic_tag(tag: &str) -> bool {
 
 fn is_collapsible_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r')
+}
+
+/// CSS adjoining-margin collapse: both non-negative takes the
+/// larger, both negative the smaller (more negative), mixed signs
+/// sum.
+fn collapse_margins(a: f64, b: f64) -> f64 {
+    if a >= 0.0 && b >= 0.0 {
+        a.max(b)
+    } else if a < 0.0 && b < 0.0 {
+        a.min(b)
+    } else {
+        a + b
+    }
+}
+
+/// Whether the box establishes a block formatting context in our
+/// subset (floats and out-of-flow positioned boxes); such boxes'
+/// margins do not collapse with their children's, nor do floated
+/// or absolutely-positioned boxes' margins collapse at all.
+fn establishes_bfc(style: &ComputedStyle) -> bool {
+    style.float != style::FloatSide::None
+        || matches!(
+            style.position,
+            style::Position::Absolute | style::Position::Fixed
+        )
 }
 
 fn resolve_edges(edges: [Length; 4], font_size: f64, base: Option<f64>) -> [f64; 4] {
@@ -239,6 +266,134 @@ impl<'a> Ctx<'a> {
         (w.max(0.0), h.max(0.0))
     }
 
+    /// Content width of a block box with the given style inside a
+    /// containing block of width `cb_width` (mirrors the width
+    /// resolution in `layout_block`, minus auto-margin sharing,
+    /// which does not affect the content width).
+    fn content_width_of(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> f64 {
+        let font = style.font_size;
+        let pad = resolve_edges(style.padding, font, Some(cb_width));
+        let border = style.border_width;
+        let tag = self.tag_of(node).to_string();
+        if is_atomic_tag(&tag) {
+            return self.atomic_size(node, style, cb_width).0;
+        }
+        if let Some(w) = style.width.resolve(font, Some(cb_width)) {
+            return w.max(0.0);
+        }
+        let ml = style.margin[3].resolve(font, Some(cb_width)).unwrap_or(0.0);
+        let mr = style.margin[1].resolve(font, Some(cb_width)).unwrap_or(0.0);
+        (cb_width - ml - mr - pad[1] - pad[3] - 2.0 * border).max(0.0)
+    }
+
+    /// First in-flow block child (skipping `display: none` elements
+    /// and whitespace-only text). `None` if inline content comes
+    /// first or there are no in-flow children.
+    fn first_inflow_block(
+        &self,
+        node: NodeId,
+        parent_style: &ComputedStyle,
+    ) -> Option<(NodeId, ComputedStyle)> {
+        for child in self.doc.node(node).children.clone() {
+            match &self.doc.node(child).kind {
+                NodeKind::Text(text) => {
+                    if text.chars().all(is_collapsible_space) {
+                        continue;
+                    }
+                    return None;
+                }
+                NodeKind::Element { .. } => {
+                    let cs = self.style_of(child, parent_style);
+                    match cs.display {
+                        Display::None => continue,
+                        Display::Block => return Some((child, cs)),
+                        Display::Inline => return None,
+                    }
+                }
+                _ => continue,
+            }
+        }
+        None
+    }
+
+    fn last_inflow_block(
+        &self,
+        node: NodeId,
+        parent_style: &ComputedStyle,
+    ) -> Option<(NodeId, ComputedStyle)> {
+        for child in self.doc.node(node).children.iter().rev().cloned() {
+            match &self.doc.node(child).kind {
+                NodeKind::Text(text) => {
+                    if text.chars().all(is_collapsible_space) {
+                        continue;
+                    }
+                    return None;
+                }
+                NodeKind::Element { .. } => {
+                    let cs = self.style_of(child, parent_style);
+                    match cs.display {
+                        Display::None => continue,
+                        Display::Block => return Some((child, cs)),
+                        Display::Inline => return None,
+                    }
+                }
+                _ => continue,
+            }
+        }
+        None
+    }
+
+    /// The top margin that effectively faces this box's parent:
+    /// its own margin collapsed with the first in-flow child's
+    /// (recursively) when nothing (border/padding/BFC) separates
+    /// them. NOTE: floated/absolutely-positioned children are
+    /// still treated as plain blocks here until the float and
+    /// positioning layout passes land; revisit distinction then.
+    fn eff_top_margin(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> f64 {
+        let mt = style
+            .margin[0]
+            .resolve(style.font_size, Some(cb_width))
+            .unwrap_or(0.0);
+        if establishes_bfc(style) {
+            return mt;
+        }
+        let pad = resolve_edges(style.padding, style.font_size, Some(cb_width));
+        if pad[0] > 0.0 || style.border_width > 0.0 {
+            return mt;
+        }
+        match self.first_inflow_block(node, style) {
+            Some((child, cs)) => {
+                let cw = self.content_width_of(node, style, cb_width);
+                collapse_margins(mt, self.eff_top_margin(child, &cs, cw))
+            }
+            None => mt,
+        }
+    }
+
+    fn eff_bottom_margin(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> f64 {
+        let mb = style
+            .margin[2]
+            .resolve(style.font_size, Some(cb_width))
+            .unwrap_or(0.0);
+        if establishes_bfc(style) {
+            return mb;
+        }
+        let pad = resolve_edges(style.padding, style.font_size, Some(cb_width));
+        if pad[2] > 0.0 || style.border_width > 0.0 {
+            return mb;
+        }
+        if style.height.resolve(style.font_size, None).is_some() {
+            return mb;
+        }
+        match self.last_inflow_block(node, style) {
+            Some((child, cs)) => {
+                let cw = self.content_width_of(node, style, cb_width);
+                collapse_margins(mb, self.eff_bottom_margin(child, &cs, cw))
+            }
+            None => mb,
+        }
+    }
+
     fn layout_block(
         &self,
         node: NodeId,
@@ -246,6 +401,7 @@ impl<'a> Ctx<'a> {
         cb_x: f64,
         cb_width: f64,
         border_top: f64,
+        is_root: bool,
     ) -> LayoutBox {
         let font = style.font_size;
         let pad = resolve_edges(style.padding, font, Some(cb_width));
@@ -292,7 +448,28 @@ impl<'a> Ctx<'a> {
         let y = border_top;
         let content_x = x + border + pad[3];
         let content_y = y + border + pad[0];
-        let (children, auto_h) = self.layout_children(node, style, content_x, content_y, content_w);
+        // Parent/child margin collapsing (the root element's
+        // margins never collapse with its children).
+        let separated_top = pad[0] > 0.0 || border > 0.0;
+        let separated_bottom = pad[2] > 0.0 || border > 0.0;
+        let height_auto = atomic.is_none() && style.height.resolve(font, None).is_none();
+        let collapse_top = !is_root
+            && !separated_top
+            && !establishes_bfc(style)
+            && atomic.is_none();
+        let collapse_bottom = !is_root
+            && !separated_bottom
+            && !establishes_bfc(style)
+            && height_auto;
+        let (children, auto_h) = self.layout_children(
+            node,
+            style,
+            content_x,
+            content_y,
+            content_w,
+            collapse_top,
+            collapse_bottom,
+        );
         let content_h = match atomic {
             Some((_, h)) => h,
             None => style.height.resolve(font, None).unwrap_or(auto_h).max(0.0),
@@ -337,10 +514,15 @@ impl<'a> Ctx<'a> {
         content_x: f64,
         content_top: f64,
         content_w: f64,
+        collapse_top: bool,
+        collapse_bottom: bool,
     ) -> (Vec<LayoutBox>, f64) {
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut cursor = content_top;
+        // Effective bottom margin of the previous in-flow block
+        // sibling (already collapsed through its own descendants).
         let mut prev_bottom = 0.0f64;
+        let mut first = true;
         let mut run: Vec<NodeId> = Vec::new();
 
         let child_ids: Vec<NodeId> = self.doc.node(node).children.clone();
@@ -367,21 +549,32 @@ impl<'a> Ctx<'a> {
                                 );
                                 cursor += h;
                                 boxes.append(&mut inline_boxes);
+                                first = false;
                             }
                             run.clear();
-                            let mt = cs
-                                .margin[0]
-                                .resolve(cs.font_size, Some(content_w))
-                                .unwrap_or(0.0);
-                            let gap = prev_bottom.max(mt);
+                            let gap = if first && collapse_top {
+                                // Margins collapse with the parent's:
+                                // the child's border top coincides
+                                // with the parent's content top.
+                                0.0
+                            } else {
+                                collapse_margins(
+                                    prev_bottom,
+                                    self.eff_top_margin(child, &cs, content_w),
+                                )
+                            };
                             let child_top = cursor + gap;
-                            let b =
-                                self.layout_block(child, &cs, content_x, content_w, child_top);
+                            let b = self.layout_block(
+                                child,
+                                &cs,
+                                content_x,
+                                content_w,
+                                child_top,
+                                false,
+                            );
                             cursor = child_top + b.rect.height;
-                            prev_bottom = cs
-                                .margin[2]
-                                .resolve(cs.font_size, Some(content_w))
-                                .unwrap_or(0.0);
+                            prev_bottom = self.eff_bottom_margin(child, &cs, content_w);
+                            first = false;
                             boxes.push(b);
                         }
                     }
@@ -397,7 +590,9 @@ impl<'a> Ctx<'a> {
             cursor += h;
             boxes.append(&mut inline_boxes);
         }
-        (boxes, cursor - content_top + prev_bottom)
+        let content_h = cursor - content_top
+            + if collapse_bottom { 0.0 } else { prev_bottom };
+        (boxes, content_h)
     }
 
     fn layout_inline_run(
@@ -791,11 +986,12 @@ mod tests {
         assert!(close(body.rect.width, 784.0), "body w {}", body.rect.width);
         let ps = named(&doc, &root, "p");
         assert_eq!(ps.len(), 2);
-        // body margin 8 + p margin-top 16 (no parent/child collapse).
-        assert!(close(ps[0].rect.y, 24.0), "p1 y {}", ps[0].rect.y);
+        // Parent/child collapse: max(body 8, p 16) = 16 positions
+        // both body and the first p (their border tops coincide).
+        assert!(close(ps[0].rect.y, 16.0), "p1 y {}", ps[0].rect.y);
         assert!(close(ps[0].rect.height, 19.2), "p1 h {}", ps[0].rect.height);
         // Sibling margins collapse to max(16, 16), not 32.
-        assert!(close(ps[1].rect.y, 59.2), "p2 y {}", ps[1].rect.y);
+        assert!(close(ps[1].rect.y, 51.2), "p2 y {}", ps[1].rect.y);
     }
 
     #[test]
@@ -842,11 +1038,12 @@ mod tests {
             800.0,
         );
         let ps = named(&doc, &root, "p");
-        assert!(close(ps[0].rect.y, 48.0), "p1 y {}", ps[0].rect.y);
-        // div height includes p1 bottom margin (subset: no
-        // parent/child collapse): 8 + 40 + 19.2 + 16 = 83.2, then
-        // p2's collapsed top margin 16 => 99.2.
-        assert!(close(ps[1].rect.y, 99.2), "p2 y {}", ps[1].rect.y);
+        // p1's 40px top margin collapses through div (0) and body
+        // (8): collapsed margin 40 places all three border tops at 40.
+        assert!(close(ps[0].rect.y, 40.0), "p1 y {}", ps[0].rect.y);
+        // p1 bottom margin (16) collapses out of div (height stays
+        // 19.2) and with p2's top margin (16): p2.y = 40+19.2+16.
+        assert!(close(ps[1].rect.y, 75.2), "p2 y {}", ps[1].rect.y);
     }
 
     #[test]
@@ -869,8 +1066,9 @@ mod tests {
         let (doc, root) = lay("<h1>Title</h1>", 800.0);
         let h1 = named(&doc, &root, "h1")[0];
         // font 32px, margin-top .67em = 21.44, line height 38.4.
+        // Top margin collapses with body's 8px: max = 21.44.
         assert!(close(h1.font_size, 32.0), "h1 font {}", h1.font_size);
-        assert!(close(h1.rect.y, 29.44), "{}", h1.rect.y);
+        assert!(close(h1.rect.y, 21.44), "{}", h1.rect.y);
         assert!(close(h1.rect.height, 38.4), "{}", h1.rect.height);
     }
 
@@ -1001,6 +1199,51 @@ mod tests {
         let p = named(&doc, &root, "p")[0];
         assert!(close(p.margin[0], 5.0), "narrow mt {}", p.margin[0]);
         assert!(close(p.margin[2], 56.0), "narrow mb {}", p.margin[2]);
+    }
+
+    #[test]
+    fn parent_child_margin_collapsing() {
+        // Border on the parent separates margins: no collapse.
+        let (doc, root) = lay(
+            "<div style=\"border: 1px solid black; margin-top: 10px\"><p>x</p></div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let p = named(&doc, &root, "p")[0];
+        // Body mt 8 collapses with div mt 10 -> 10; p sits 16 below
+        // the div's content top (10 + 1 border + 16).
+        assert!(close(div.rect.y, 10.0), "div y {}", div.rect.y);
+        assert!(close(p.rect.y, 27.0), "p y {}", p.rect.y);
+
+        // Padding separates too.
+        let (doc, root) = lay(
+            "<div style=\"padding-top: 5px; margin-top: 10px\"><p>x</p></div>",
+            800.0,
+        );
+        let p = named(&doc, &root, "p")[0];
+        assert!(close(p.rect.y, 31.0), "padded p y {}", p.rect.y);
+
+        // Bottom: last child's margin collapses out of an
+        // auto-height parent (parent height excludes it, and it
+        // collapses with the following sibling's top margin).
+        let (doc, root) = lay(
+            "<div><p style=\"margin-bottom: 30px\">x</p></div><p>y</p>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let ps = named(&doc, &root, "p");
+        assert!(close(div.rect.height, 19.2), "div h {}", div.rect.height);
+        // Gap after div: collapse(30, 16) = 30 below div bottom (16+19.2).
+        assert!(close(ps[1].rect.y, 16.0 + 19.2 + 30.0), "p2 y {}", ps[1].rect.y);
+
+        // Negative margins: mixed signs sum.
+        let (doc, root) = lay(
+            "<p style=\"margin-bottom: -10px\">a</p><p style=\"margin-top: 25px\">b</p>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        // p1 at 16 (collapse body 8 / p1 mt 16), gap = 25 + (-10) = 15.
+        assert!(close(ps[1].rect.y, 16.0 + 19.2 + 15.0), "neg p2 y {}", ps[1].rect.y);
     }
 
     #[test]
