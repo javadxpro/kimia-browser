@@ -37,7 +37,7 @@ import androidx.compose.foundation.background
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissValue
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Card
@@ -226,7 +226,7 @@ fun BookmarksScreen(
                 items(displayList, key = { it.id }) { bm ->
                     val dismissState = rememberSwipeToDismissBoxState(
                         confirmValueChange = { value ->
-                            if (value == SwipeToDismissValue.EndToStart) {
+                            if (value == SwipeToDismissBoxValue.EndToStart) {
                                 confirmDelete = bm
                             }
                             false
