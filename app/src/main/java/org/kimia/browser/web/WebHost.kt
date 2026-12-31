@@ -47,6 +47,10 @@ class WebHost(
         fun onFullscreenViewChanged(customView: View?)
         /** Ask the user (dialog) whether to grant a web permission. */
         fun onWebPermissionAsk(tab: BrowserTab, host: String, resourceLabel: String, onResult: (Boolean) -> Unit)
+        /** Ask the user (dialog) whether an unrecognized site may load. */
+        fun onSiteTrustAsk(tabId: String, host: String, url: String, onResult: (TrustChoice) -> Unit)
+        /** Open [url] in a new tab after the user already approved it (popup flow). */
+        fun onOpenApprovedInNewTab(tabId: String, url: String)
     }
 
     /** Provided by MainActivity: request an Android runtime permission. */
@@ -246,6 +250,19 @@ class WebHost(
             wv.loadUrl(target, mapOf("DNT" to "1"))
         } else if (wv.url == target) {
             wv.reload()
+        } else {
+            wv.loadUrl(target)
+        }
+    }
+
+    /** Loads [url] into an existing tab (used after a site-trust approval). */
+    fun loadUrlById(tabId: String, url: String) {
+        val wv = webViews[tabId] ?: return
+        val s = currentSettings
+        val target = if (s.httpsOnly) UrlUtils.upgrade(url) else url
+        notePageUrl(tabId, target)
+        if (s.doNotTrack) {
+            wv.loadUrl(target, mapOf("DNT" to "1"))
         } else {
             wv.loadUrl(target)
         }

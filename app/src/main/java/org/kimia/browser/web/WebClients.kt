@@ -31,6 +31,7 @@ import org.kimia.browser.core.blocker.BlockerEngine
 import org.kimia.browser.core.model.SitePermission
 import org.kimia.browser.core.settings.BrowserSettings
 import org.kimia.browser.core.url.UrlUtils
+import org.kimia.browser.data.prefs.SiteTrustStore
 
 /**
  * WebViewClient + WebChromeClient pair for one tab.
@@ -52,30 +53,52 @@ class KimiaClients(
 ) {
     private val scope = CoroutineScope(Dispatchers.Main)
 
+    /** User site-trust decisions, shared with the ViewModel gate and Settings UI. */
+    private val trustStore = SiteTrustStore(context)
+
     val viewClient = object : WebViewClient() {
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url?.toString() ?: return false
             if (!request.isForMainFrame) return false
             if (request.method.equals("POST", ignoreCase = true)) return false
-            return handleNavigation(url)
+            return handleNavigation(url, request.hasGesture())
         }
 
         @Deprecated("Deprecated in Java")
         override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
             if (url == null) return false
-            return handleNavigation(url)
+            return handleNavigation(url, true)
         }
 
-        private fun handleNavigation(url: String): Boolean {
+        private fun handleNavigation(url: String, hasGesture: Boolean): Boolean {
             val settings = host.currentSettings
             val interpretation = UrlUtils.interpretInput(url, settings.httpsOnly)
             return when (interpretation) {
                 is UrlUtils.InputInterpretation.Url -> {
-                    if (settings.openNewLinksInNewTab) {
-                        callbacks.onOpenInNewTab(tabId, interpretation.url)
-                        true
-                    } else false // let WebView load it
+                    when (trustGate(interpretation.url, hasGesture)) {
+                        TrustVerdict.DENY -> true // blocked site: cancel the load
+                        TrustVerdict.ASK -> {
+                            val hostName = UrlUtils.hostOf(interpretation.url) ?: interpretation.url
+                            callbacks.onSiteTrustAsk(tabId, hostName, interpretation.url) { choice ->
+                                when (choice) {
+                                    TrustChoice.ALLOW_ONCE -> host.loadUrlById(tabId, interpretation.url)
+                                    TrustChoice.ALLOW_ALWAYS -> {
+                                        trustStore.allow(hostName)
+                                        host.loadUrlById(tabId, interpretation.url)
+                                    }
+                                    TrustChoice.BLOCK -> trustStore.deny(hostName)
+                                }
+                            }
+                            true // cancel for now; the approval callback reloads it
+                        }
+                        TrustVerdict.ALLOW -> {
+                            if (settings.openNewLinksInNewTab) {
+                                callbacks.onOpenInNewTab(tabId, interpretation.url)
+                                true
+                            } else false // let WebView load it
+                        }
+                    }
                 }
                 is UrlUtils.InputInterpretation.Unsafe -> {
                     val scheme = interpretation.scheme
@@ -93,6 +116,21 @@ class KimiaClients(
                 }
                 else -> false
             }
+        }
+
+        /**
+         * Site-trust verdict for an in-page navigation. On top of the
+         * base policy ([SiteTrust.evaluate]), a cross-domain hop
+         * without a user gesture (redirect) must ask even when the
+         * target itself is trusted or previously approved, so pages
+         * cannot bounce the user onto another site uninvited.
+         */
+        private fun trustGate(url: String, hasGesture: Boolean): TrustVerdict {
+            val base = SiteTrust.evaluate(url, trustStore.allowedHosts(), trustStore.deniedHosts())
+            if (base != TrustVerdict.ALLOW || hasGesture) return base
+            val targetHost = UrlUtils.hostOf(url)?.lowercase() ?: return base
+            val currentHost = UrlUtils.hostOf(host.lastKnownUrl(tabId))?.lowercase() ?: return base
+            return if (UrlUtils.isSameSite(currentHost, targetHost)) base else TrustVerdict.ASK
         }
 
         override fun shouldInterceptRequest(
@@ -187,6 +225,29 @@ class KimiaClients(
         }
     }
 
+    /**
+     * Opens a popup's target URL as a new tab, but only through the
+     * site-trust policy: unknown popup targets ask the user instead of
+     * appearing suddenly, and blocked ones are dropped.
+     */
+    private fun openPopupTarget(url: String) {
+        val hostName = UrlUtils.hostOf(url) ?: url
+        when (SiteTrust.evaluate(url, trustStore.allowedHosts(), trustStore.deniedHosts())) {
+            TrustVerdict.ALLOW -> callbacks.onOpenInNewTab(tabId, url)
+            TrustVerdict.DENY -> { /* blocked popup target: drop it */ }
+            TrustVerdict.ASK -> callbacks.onSiteTrustAsk(tabId, hostName, url) { choice ->
+                when (choice) {
+                    TrustChoice.ALLOW_ONCE -> callbacks.onOpenApprovedInNewTab(tabId, url)
+                    TrustChoice.ALLOW_ALWAYS -> {
+                        trustStore.allow(hostName)
+                        callbacks.onOpenApprovedInNewTab(tabId, url)
+                    }
+                    TrustChoice.BLOCK -> trustStore.deny(hostName)
+                }
+            }
+        }
+    }
+
     val chromeClient = object : WebChromeClient() {
 
         override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -218,26 +279,13 @@ class KimiaClients(
             val settings = host.currentSettings
             val transport = resultMsg?.obj as? WebView.WebViewTransport
             if (settings.blockPopups && !isUserGesture) return false
-            if (settings.blockPopups) {
-                // Popups opened by a user gesture still open as real tabs.
-                val popup = WebView(context)
-                popup.webViewClient = object : WebViewClient() {
-                    override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
-                        if (!url.isNullOrBlank() && url != "about:blank") {
-                            callbacks.onOpenInNewTab(tabId, url)
-                        }
-                        v?.destroy()
-                    }
-                }
-                transport?.webView = popup
-                resultMsg?.sendToTarget()
-                return true
-            }
+            // The popup only ever becomes a real tab through the
+            // site-trust gate (see openPopupTarget).
             val popup = WebView(context)
             popup.webViewClient = object : WebViewClient() {
                 override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
                     if (!url.isNullOrBlank() && url != "about:blank") {
-                        callbacks.onOpenInNewTab(tabId, url)
+                        openPopupTarget(url)
                     }
                     v?.destroy()
                 }

@@ -116,6 +116,7 @@ import org.kimia.browser.ui.components.FaviconImage
 import org.kimia.browser.ui.components.KimiaIconButton
 import org.kimia.browser.ui.home.HomeScreen
 import org.kimia.browser.util.AppIntents
+import org.kimia.browser.web.TrustChoice
 
 @Composable
 fun BrowserScreen(
@@ -408,6 +409,45 @@ fun BrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { vm.dismissExternalAsk() }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    // Site-trust confirmation: unrecognized sites ask before loading
+    // (dismissing the dialog counts as "block" — the safe default).
+    val trustAsk by vm.trustAsk.collectAsState()
+    trustAsk?.let { ask ->
+        AlertDialog(
+            onDismissRequest = { vm.answerTrustAsk(TrustChoice.BLOCK) },
+            title = { Text(stringResource(R.string.site_trust_prompt_title)) },
+            text = { Text(stringResource(R.string.site_trust_ask_msg, ask.host)) },
+            confirmButton = {
+                TextButton(onClick = { vm.answerTrustAsk(TrustChoice.ALLOW_ONCE) }) {
+                    Text(stringResource(R.string.site_trust_allow_once))
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { vm.answerTrustAsk(TrustChoice.ALLOW_ALWAYS) }) {
+                        Text(stringResource(R.string.site_trust_allow_always))
+                    }
+                    TextButton(onClick = { vm.answerTrustAsk(TrustChoice.BLOCK) }) {
+                        Text(stringResource(R.string.site_trust_block))
+                    }
+                }
+            }
+        )
+    }
+
+    // Blocked-site notice (site is on the user's block list)
+    val blockedNotice by vm.siteBlockedNotice.collectAsState()
+    blockedNotice?.let { hostName ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissSiteBlockedNotice() },
+            title = { Text(stringResource(R.string.site_trust_blocked_title)) },
+            text = { Text(stringResource(R.string.site_trust_blocked_msg, hostName)) },
+            confirmButton = {
+                TextButton(onClick = { vm.dismissSiteBlockedNotice() }) { Text(stringResource(R.string.ok)) }
             }
         )
     }

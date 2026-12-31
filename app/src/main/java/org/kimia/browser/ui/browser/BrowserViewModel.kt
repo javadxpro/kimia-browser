@@ -51,6 +51,10 @@ import org.kimia.browser.core.url.UrlUtils
 import org.kimia.browser.download.DownloadEngine
 import org.kimia.browser.util.AppIntents
 import org.kimia.browser.web.WebHost
+import org.kimia.browser.data.prefs.SiteTrustStore
+import org.kimia.browser.web.SiteTrust
+import org.kimia.browser.web.TrustChoice
+import org.kimia.browser.web.TrustVerdict
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -78,6 +82,14 @@ data class PermissionAsk(
     val host: String,
     val resourceLabel: String,
     val callback: (Boolean) -> Unit
+)
+
+/** A pending site-trust prompt for an unrecognized site. */
+data class TrustAsk(
+    val tabId: String,
+    val host: String,
+    val url: String,
+    val callback: (TrustChoice) -> Unit
 )
 
 data class SslBlockage(val tabId: String, val url: String, val message: String)
@@ -178,6 +190,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _permissionAsk = MutableStateFlow<PermissionAsk?>(null)
     val permissionAsk: StateFlow<PermissionAsk?> = _permissionAsk.asStateFlow()
+
+    private val _trustAsk = MutableStateFlow<TrustAsk?>(null)
+    val trustAsk: StateFlow<TrustAsk?> = _trustAsk.asStateFlow()
+
+    private val _siteBlockedNotice = MutableStateFlow<String?>(null)
+    val siteBlockedNotice: StateFlow<String?> = _siteBlockedNotice.asStateFlow()
+
+    /** User site-trust decisions; backs the navigation gates and the Settings lists. */
+    val siteTrustStore: SiteTrustStore by lazy { SiteTrustStore(application) }
 
     private val _fullscreenView = MutableStateFlow<View?>(null)
     val fullscreenView: StateFlow<View?> = _fullscreenView.asStateFlow()
@@ -472,17 +493,51 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // ---------------------------------------------------------- navigation
 
-    /** Loads [input] (URL or search text) into [tabId] (or the selected tab). */
+    /**
+     * Loads [input] (URL or search text) into [tabId] (or the selected tab).
+     *
+     * Site trust applies here: well-known or previously approved sites
+     * load directly, blocked sites show a notice, and unrecognized
+     * sites ask the user before anything is loaded.
+     */
     fun navigateTo(tabId: String, input: String): Boolean {
-        val tab = tabManager.tabById(tabId) ?: return false
+        tabManager.tabById(tabId) ?: return false
         val url = resolveInputUrl(input) ?: return false
+        return when (SiteTrust.evaluate(url, siteTrustStore.allowedHosts(), siteTrustStore.deniedHosts())) {
+            TrustVerdict.ALLOW -> {
+                loadNow(tabId, url)
+                true
+            }
+            TrustVerdict.DENY -> {
+                _siteBlockedNotice.value = UrlUtils.hostOf(url) ?: url
+                true
+            }
+            TrustVerdict.ASK -> {
+                val hostName = UrlUtils.hostOf(url) ?: url
+                _trustAsk.value = TrustAsk(tabId, hostName, url) { choice ->
+                    when (choice) {
+                        TrustChoice.ALLOW_ONCE -> loadNow(tabId, url)
+                        TrustChoice.ALLOW_ALWAYS -> {
+                            siteTrustStore.allow(hostName)
+                            loadNow(tabId, url)
+                        }
+                        TrustChoice.BLOCK -> siteTrustStore.deny(hostName)
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /** Actually loads [url] into [tabId] (post site-trust approval). */
+    private fun loadNow(tabId: String, url: String) {
+        val tab = tabManager.tabById(tabId) ?: return
         tab.url = url
         tab.isSuspended = false
         if (webHostAttached) webHost.load(tab, url)
         tabManager.selectTab(tabId)
         publishTabState()
         saveSessionSoon()
-        return true
     }
 
     fun navigateHome(tabId: String) {
@@ -499,7 +554,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             is UrlUtils.InputInterpretation.Url -> i.url
             else -> resolveInputUrl(url) ?: url
         }
-        newTab(url = normalized, isPrivate = isPrivate)
+        when (SiteTrust.evaluate(normalized, siteTrustStore.allowedHosts(), siteTrustStore.deniedHosts())) {
+            TrustVerdict.ALLOW -> newTab(url = normalized, isPrivate = isPrivate)
+            TrustVerdict.DENY -> {
+                _siteBlockedNotice.value = UrlUtils.hostOf(normalized) ?: normalized
+            }
+            TrustVerdict.ASK -> {
+                val hostName = UrlUtils.hostOf(normalized) ?: normalized
+                _trustAsk.value = TrustAsk("", hostName, normalized) { choice ->
+                    when (choice) {
+                        TrustChoice.ALLOW_ONCE -> newTab(url = normalized, isPrivate = isPrivate)
+                        TrustChoice.ALLOW_ALWAYS -> {
+                            siteTrustStore.allow(hostName)
+                            newTab(url = normalized, isPrivate = isPrivate)
+                        }
+                        TrustChoice.BLOCK -> siteTrustStore.deny(hostName)
+                    }
+                }
+            }
+        }
     }
 
     fun resolveInputUrl(input: String): String? {
@@ -920,6 +993,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         override fun onWebPermissionAsk(tab: BrowserTab, host: String, resourceLabel: String, onResult: (Boolean) -> Unit) {
             _permissionAsk.value = PermissionAsk(tab.id, host, resourceLabel, onResult)
         }
+
+        override fun onSiteTrustAsk(tabId: String, host: String, url: String, onResult: (TrustChoice) -> Unit) {
+            _trustAsk.value = TrustAsk(tabId, host, url, onResult)
+        }
+
+        override fun onOpenApprovedInNewTab(tabId: String, url: String) {
+            val source = tabManager.tabById(tabId)
+            newTab(url = url, isPrivate = source?.isPrivate == true)
+        }
     }
 
     data class LongPressEvent(val tabId: String, val kind: String, val extra: String?, val at: Long)
@@ -933,6 +1015,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _permissionAsk.value = null
         ask.callback(granted)
     }
+
+    fun answerTrustAsk(choice: TrustChoice) {
+        val ask = _trustAsk.value ?: return
+        _trustAsk.value = null
+        ask.callback(choice)
+    }
+
+    fun dismissSiteBlockedNotice() { _siteBlockedNotice.value = null }
 
     fun handleExternalScheme(url: String): Boolean {
         val s = settings.value

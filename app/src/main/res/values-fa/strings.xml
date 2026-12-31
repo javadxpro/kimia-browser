@@ -60,6 +60,18 @@
     <string name="secure_connection">اتصال امن</string>
     <string name="insecure_connection">ناامن</string>
     <string name="private_browsing_note">زبانه‌های خصوصی در تاریخچه، نشان‌ها یا نشست مرور ذخیره نمی‌شوند. داده‌های موقت سایت هنگام بستن زبانهٔ خصوصی دور ریخته می‌شوند.</string>
+    <string name="site_trust_prompt_title">این سایت بارگذاری شود؟</string>
+    <string name="site_trust_ask_msg">کیمیا سایت‌های معروف را مستقیم بارگذاری می‌کند و دربارهٔ بقیه از شما می‌پرسد تا صفحه‌های کلاهبرداری و پاپ‌آپ‌های ناگهانی خودبه‌خود ظاهر نشوند. ‎%1$s هنوز مورد اعتماد نیست — کیمیا چه‌کار کند؟</string>
+    <string name="site_trust_allow_once">فقط همین بار</string>
+    <string name="site_trust_allow_always">همیشه اجازه بده</string>
+    <string name="site_trust_block">مسدود کردن سایت</string>
+    <string name="site_trust_blocked_title">سایت مسدود است</string>
+    <string name="site_trust_blocked_msg">%1$s در فهرست مسدودشده‌هاست و کیمیا آن را بارگذاری نکرد. می‌توانید در تنظیمات ← حریم خصوصی ← اعتماد به سایت‌ها آن را آزاد کنید.</string>
+    <string name="site_trust_settings_title">اعتماد به سایت‌ها</string>
+    <string name="site_trust_settings_note">کیمیا قبل از بارگذاری سایتی که شناخته‌شده نیست یا قبلاً تأیید نشده، اجازه می‌گیرد. سایت‌های معروف مستقیم بارگذاری می‌شوند.</string>
+    <string name="site_trust_allowed_header">مجاز همیشگی</string>
+    <string name="site_trust_denied_header">مسدودشده</string>
+    <string name="site_trust_empty">هنوز چیزی نیست</string>
     <string name="blocker_note">مسدودسازی محتوا از رهگیری درخواست در WebView استفاده می‌کند. این روش معادل فیلتر شبکه‌ای کامل (مانند VPN) نیست و بر برنامه‌های دیگر اثری ندارد.</string>
 
     <string name="add_bookmark">افزودن نشان</string>

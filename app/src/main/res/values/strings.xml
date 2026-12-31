@@ -64,6 +64,18 @@
     <string name="secure_connection">Secure connection</string>
     <string name="insecure_connection">Not secure</string>
     <string name="private_browsing_note">Private tabs are not saved to history, bookmarks or the tab session. Temporary website data is discarded when the private tab closes.</string>
+    <string name="site_trust_prompt_title">Allow this site?</string>
+    <string name="site_trust_ask_msg">KIMIA loads well-known sites directly and asks you about the rest, so scam pages and sudden popups cannot appear uninvited. %1$s is not trusted yet — what should KIMIA do?</string>
+    <string name="site_trust_allow_once">Allow once</string>
+    <string name="site_trust_allow_always">Always allow</string>
+    <string name="site_trust_block">Block site</string>
+    <string name="site_trust_blocked_title">Site blocked</string>
+    <string name="site_trust_blocked_msg">%1$s is on your blocked list, so KIMIA did not load it. You can unblock it in Settings → Privacy → Site trust.</string>
+    <string name="site_trust_settings_title">Site trust</string>
+    <string name="site_trust_settings_note">KIMIA asks before loading a site that is not well-known or previously approved. Well-known sites load directly.</string>
+    <string name="site_trust_allowed_header">Always allowed</string>
+    <string name="site_trust_denied_header">Blocked</string>
+    <string name="site_trust_empty">None yet</string>
     <string name="blocker_note">Content blocking uses WebView request interception. It is not equivalent to a full network-level filter (such as a VPN) and cannot affect other apps.</string>
 
     <!-- Bookmarks / history -->

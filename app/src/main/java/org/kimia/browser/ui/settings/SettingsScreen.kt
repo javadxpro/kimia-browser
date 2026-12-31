@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WebAsset
 import androidx.compose.material3.AlertDialog
@@ -38,7 +39,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +50,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +66,7 @@ import org.kimia.browser.ui.components.KimiaIconButton
 import org.kimia.browser.ui.theme.ACCENTS
 import android.content.Intent
 import org.kimia.browser.ui.flutter.KimiaFlutterActivity
+import org.kimia.browser.data.prefs.SiteTrustStore
 
 private data class SectionInfo(val key: String, val titleRes: Int, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
@@ -444,6 +449,11 @@ private fun PrivacySection(vm: BrowserViewModel, onBack: () -> Unit) {
             }
         }
         item {
+            SectionCard(title = stringResource(R.string.site_trust_settings_title)) {
+                SiteTrustLists()
+            }
+        }
+        item {
             SectionCard(title = "Clear on exit") {
                 SwitchRow("Clear history on exit", null, s.clearHistoryOnExit) { v -> vm.updateSettings { it.copy(clearHistoryOnExit = v) } }
                 SwitchRow("Clear cookies on exit", null, s.clearCookiesOnExit) { v -> vm.updateSettings { it.copy(clearCookiesOnExit = v) } }
@@ -458,6 +468,82 @@ private fun cookiesLabel(v: String) = when (v) {
     BrowserSettings.COOKIES_ALLOW_ALL -> "Allow all"
     BrowserSettings.COOKIES_BLOCK_ALL -> "Block all"
     else -> "Block third-party"
+}
+
+/**
+ * Site-trust lists: hosts the user approved with "always allow" and
+ * hosts they blocked. Removing a host sends it back to "ask first".
+ */
+@Composable
+private fun SiteTrustLists() {
+    val context = LocalContext.current
+    val store = remember { SiteTrustStore(context) }
+    var version by remember { mutableIntStateOf(0) }
+    val allowed = remember(version) { store.allowedHosts().sorted() }
+    val denied = remember(version) { store.deniedHosts().sorted() }
+    Text(
+        stringResource(R.string.site_trust_settings_note),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.height(12.dp))
+    Text(
+        stringResource(R.string.site_trust_allowed_header),
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (allowed.isEmpty()) {
+        Text(
+            stringResource(R.string.site_trust_empty),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        allowed.forEach { host ->
+            HostRow(host) {
+                store.forget(host)
+                version++
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Text(
+        stringResource(R.string.site_trust_denied_header),
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (denied.isEmpty()) {
+        Text(
+            stringResource(R.string.site_trust_empty),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        denied.forEach { host ->
+            HostRow(host) {
+                store.forget(host)
+                version++
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostRow(host: String, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            host,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        IconButton(onClick = onRemove) {
+            Icon(Icons.Filled.Close, contentDescription = host)
+        }
+    }
 }
 
 // =============================================================== 6. Security
