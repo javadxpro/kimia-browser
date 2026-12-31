@@ -172,11 +172,13 @@ impl<S: Read + Write> TlsStream<S> {
         let server_pub = self.read_server_hello(&mut transcript, &client_hello)?;
         let shared = x25519(&ec_private, &server_pub);
         let empty_hash = sha256(b"");
-        let early_secret = hkdf_extract(&[0u8; 32], &shared);
+        // RFC 8446 section 7.1: Early Secret = Extract(0, PSK=0);
+        // Handshake Secret = Extract(Derive-Secret(early, "derived"), ECDHE).
+        let early_secret = hkdf_extract(&[0u8; 32], &[0u8; 32]);
         let derived = hkdf_expand_label(&early_secret, "derived", &empty_hash, 32);
         let mut derived_arr = [0u8; 32];
         derived_arr.copy_from_slice(&derived);
-        let handshake_secret = hkdf_extract(&derived_arr, &[0u8; 32]);
+        let handshake_secret = hkdf_extract(&derived_arr, &shared);
 
         let transcript_hash = sha256(&transcript);
         let server_hs_secret = hkdf_expand_label(&handshake_secret, "s hs traffic", &transcript_hash, 32);
