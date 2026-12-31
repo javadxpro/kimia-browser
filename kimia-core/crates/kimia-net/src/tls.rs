@@ -1573,6 +1573,10 @@ mod tests {
         ];
         let roots_keep = roots.clone();
         let cache = SessionCache::new();
+        let first_ip = stream
+            .peer_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_default();
         let config = TlsConfig {
             roots,
             server_name: "github.com".to_string(),
@@ -1608,12 +1612,19 @@ mod tests {
         if let Some(stored) = stored {
             let mut resumed = false;
             let mut attempts = 0;
+            let mut ips: Vec<String> = vec![first_ip];
             for _ in 0..5 {
                 attempts += 1;
                 let stream2 = match TcpStream::connect("github.com:443") {
                     Ok(s) => s,
                     Err(_) => break,
                 };
+                ips.push(
+                    stream2
+                        .peer_addr()
+                        .map(|a| a.to_string())
+                        .unwrap_or_default(),
+                );
                 stream2
                     .set_read_timeout(Some(std::time::Duration::from_secs(15)))
                     .unwrap();
@@ -1652,10 +1663,11 @@ mod tests {
             }
             assert!(
                 resumed,
-                "server issued a ticket (len {}, psk hash out {} bytes) but never accepted PSK resumption in {} attempts",
+                "server issued a ticket (len {}, psk hash out {} bytes) but never accepted PSK resumption in {} attempts; peer ips: {:?}",
                 stored.ticket.len(),
                 stored.hash.output_len(),
-                attempts
+                attempts,
+                ips
             );
         }
     }
