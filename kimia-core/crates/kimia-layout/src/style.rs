@@ -141,7 +141,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         | "dt" | "dd" | "fieldset" | "figure" | "figcaption" | "footer" | "form" | "header"
         | "hr" | "li" | "main" | "nav" | "ol" | "p" | "pre" | "section" | "table" | "ul"
         | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "caption" | "hgroup" | "menu"
-        | "center" | "listing" => {
+        | "center" | "listing" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             st.display = Display::Block;
         }
         _ => {}
