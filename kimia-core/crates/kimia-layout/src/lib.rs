@@ -1585,7 +1585,7 @@ impl<'a> Ctx<'a> {
             widths.push(w);
         }
         // Main (height) bases: definite, or measured at final width.
-        for (idx, item) in items.iter().enumerate() {
+        for (idx, item) in items.iter_mut().enumerate() {
             item.base = match (&item.node, &item.style) {
                 (Some(n), Some(fs)) => {
                     if let Some(b) = fs.flex_basis.resolve(fs.font_size, definite_h) {
