@@ -7,10 +7,16 @@
 //! consumption (named subset + numeric decimal/hex with the WHATWG
 //! Windows-1252 mapping for 0x80..0x9F).
 //!
+//! Byte-level input should go through the `encoding` module
+//! (`decode_document`) first; it sniffs the encoding like the spec
+//! (BOM, then the meta prescan) and decodes to text for tokenizing.
+//!
 //! Deliberate gap (see kimia-core/README.md): CDATA sections in
 //! foreign content (treated as bogus comments, which is correct for
 //! HTML content). Script-data escaped states are implemented.
 //! Tree construction lives in `kimia-dom`.
+
+pub mod encoding;
 
 mod entities;
 
