@@ -1100,7 +1100,7 @@ impl Builder {
         for child in children {
             self.nodes[child].parent = Some(to);
         }
-        self.nodes[to].children = children;
+        self.nodes[to].children.extend(children);
     }
 
     /// Foster-parents an existing node (adoption agency step).
