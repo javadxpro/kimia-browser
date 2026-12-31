@@ -8,8 +8,10 @@ phase wires it in through JNI.
 
 ## Why from scratch, and why Rust
 
-A full browser engine (Blink/Gecko-class) is a multi-thousand-engineer,
-multi-decade effort and is not on the table. KIMIA instead grows layer by
+A full browser engine is a multi-thousand-engineer, multi-decade effort
+and is not on the table — and borrowing from existing engines is out of
+bounds by policy in any case (see PROVENANCE.md: this code is clean-room,
+written directly from the public specifications). KIMIA instead grows layer by
 layer from the parsing primitives — the same order a real engine is built
 in — each layer only depending on the ones below it:
 

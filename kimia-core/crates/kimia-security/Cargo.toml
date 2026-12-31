@@ -1,0 +1,9 @@
+[package]
+name = "kimia-security"
+version = "0.1.0"
+edition = "2021"
+description = "KIMIA site-trust policy engine (strict default-ask for unknown sites)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+kimia-url = { path = "../kimia-url" }

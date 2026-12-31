@@ -1,0 +1,9 @@
+[package]
+name = "kimia-dom"
+version = "0.1.0"
+edition = "2021"
+description = "KIMIA DOM tree construction (WHATWG subset, from scratch)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+kimia-html = { path = "../kimia-html" }

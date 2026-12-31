@@ -21,7 +21,7 @@ class BlockerEngine(
 
     /**
      * Guards every mutable collection/counter below. `decide()` is called
-     * from Chromium's background threads via shouldInterceptRequest while
+     * from WebView background threads via shouldInterceptRequest while
      * the UI thread mutates rules/stats — unsynchronized HashMap/HashSet
      * access here previously risked ConcurrentModificationException and
      * corrupted counts. All public methods synchronize on [lock] (reentrant,

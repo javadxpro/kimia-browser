@@ -61,7 +61,7 @@ class WebHost(
     /**
      * Last page URL per tab, updated only on the main thread (load /
      * onPageStarted / onPageFinished). Read from
-     * `WebViewClient.shouldInterceptRequest`, which Chromium invokes on a
+     * `WebViewClient.shouldInterceptRequest`, which the WebView implementation invokes on a
      * background thread — calling `WebView.getUrl()` there crashes with
      * "All WebView methods must be called on the same thread", so the
      * interceptor must use this cache instead.

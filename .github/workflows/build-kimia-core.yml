@@ -28,6 +28,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Clean-room enforcement: no existing-engine code or references may
+      # enter kimia-core (PROVENANCE.md in that directory is the only
+      # file allowed to name them, in order to ban them).
+      - name: Clean-room scan (no third-party engine code)
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: |
+          if grep -rinE "chromium|blink|webkit|gecko|servo" kimia-core --exclude=PROVENANCE.md; then
+            echo "::error title=Clean-room violation::forbidden engine reference found in kimia-core (see kimia-core/PROVENANCE.md)"
+            exit 1
+          fi
+          echo "kimia-core clean-room scan passed"
+
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
         with:

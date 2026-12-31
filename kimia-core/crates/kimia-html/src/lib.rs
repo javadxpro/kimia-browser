@@ -7,9 +7,10 @@
 //! consumption (named subset + numeric decimal/hex with the WHATWG
 //! Windows-1252 mapping for 0x80..0x9F).
 //!
-//! Deliberate gaps (see kimia-core/README.md): RAWTEXT/RCDATA/script-data
-//! states, CDATA sections (treated as bogus comments), full named
-//! character reference table, and tree construction (the next layer).
+//! Deliberate gaps (see kimia-core/README.md): the script-data escaped
+//! states (script content is matched with plain RAWTEXT rules), CDATA
+//! sections (treated as bogus comments), full named character reference
+//! table, and tree construction (the next layer, `kimia-dom`).
 
 /// Tokens produced by the tokenizer.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +57,9 @@ enum State {
     DoctypeName,
     DoctypeAfterName,
     BogusComment,
+    Rawtext,
+    Rcdata,
+    Plaintext,
 }
 
 /// WHATWG HTML tokenizer (subset). Feed it a whole document string.
@@ -74,6 +78,10 @@ pub struct Tokenizer {
     self_closing: bool,
     comment: String,
     doctype_name: String,
+    // Pending RAWTEXT/RCDATA switch after a start tag is emitted:
+    // (tag name, is_rcdata). Consumed at the top of the run loop.
+    pending_raw: Option<(String, bool)>,
+    raw_tag: String,
 }
 
 impl Tokenizer {
@@ -92,6 +100,8 @@ impl Tokenizer {
             self_closing: false,
             comment: String::new(),
             doctype_name: String::new(),
+            pending_raw: None,
+            raw_tag: String::new(),
         }
     }
 
@@ -162,8 +172,23 @@ impl Tokenizer {
                 name: std::mem::take(&mut self.tag_name),
             });
         } else {
+            let name = std::mem::take(&mut self.tag_name);
+            // Switch to the appropriate raw-text state for these
+            // elements: script/style/xmp/iframe/noembed/noframes are
+            // RAWTEXT, title/textarea are RCDATA, and plaintext consumes
+            // the rest of the input. The self-closing flag is ignored
+            // for HTML elements here, per spec.
+            let rcdata = matches!(name.as_str(), "title" | "textarea");
+            if rcdata
+                || matches!(
+                    name.as_str(),
+                    "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext"
+                )
+            {
+                self.pending_raw = Some((name.clone(), rcdata));
+            }
             self.tokens.push(Token::StartTag {
-                name: std::mem::take(&mut self.tag_name),
+                name,
                 attributes: std::mem::take(&mut self.attrs),
                 self_closing: self.self_closing,
             });
@@ -304,6 +329,16 @@ impl Tokenizer {
     pub fn run(&mut self) {
         let mut state = State::Data;
         loop {
+            if let Some((raw_name, rcdata)) = self.pending_raw.take() {
+                self.raw_tag = raw_name;
+                state = if self.raw_tag == "plaintext" {
+                    State::Plaintext
+                } else if rcdata {
+                    State::Rcdata
+                } else {
+                    State::Rawtext
+                };
+            }
             let c = self.peek();
             if c.is_none() {
                 self.handle_eof(state);
@@ -694,6 +729,54 @@ impl Tokenizer {
                         self.bump(); // skip the rest (public/system ids)
                     }
                 },
+                State::Rawtext | State::Rcdata => {
+                    if self.at_raw_end_tag() {
+                        self.flush_text();
+                        self.bump(); // '<'
+                        self.bump(); // '/'
+                        self.begin_tag(true);
+                        self.tag_name = self.raw_tag.clone();
+                        for _ in 0..self.raw_tag.len() {
+                            self.bump();
+                        }
+                        // Consume the rest of the end tag up to '>'
+                        // (attributes on end tags are dropped, per spec).
+                        let mut quote: Option<char> = None;
+                        let mut closed = false;
+                        while let Some(ch) = self.bump() {
+                            match quote {
+                                Some(q) => {
+                                    if ch == q {
+                                        quote = None;
+                                    }
+                                }
+                                None => {
+                                    if ch == '"' || ch == '\'' {
+                                        quote = Some(ch);
+                                    } else if ch == '>' {
+                                        closed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if closed {
+                            self.emit_tag();
+                        }
+                        state = State::Data;
+                    } else if state == State::Rcdata && c == '&' {
+                        self.bump();
+                        let s = self.consume_char_ref(false);
+                        self.text.push_str(&s);
+                    } else {
+                        self.bump();
+                        self.text.push(if c == '\0' { '\u{FFFD}' } else { c });
+                    }
+                }
+                State::Plaintext => {
+                    self.bump();
+                    self.text.push(if c == '\0' { '\u{FFFD}' } else { c });
+                }
                 State::BogusComment => match c {
                     '>' => {
                         self.bump();
@@ -710,6 +793,27 @@ impl Tokenizer {
                     }
                 },
             }
+        }
+    }
+
+    /// True when the input at the cursor is the matching raw-text end
+    /// tag: `</` + tag name (ASCII case-insensitive) followed by tab,
+    /// LF, FF, space, `/`, `>` or EOF (WHATWG "appropriate end tag").
+    fn at_raw_end_tag(&self) -> bool {
+        if self.peek() != Some('<') || self.peek_at(1) != Some('/') {
+            return false;
+        }
+        let name_len = self.raw_tag.len();
+        for i in 0..name_len {
+            let expected = self.raw_tag.chars().nth(i).unwrap_or('\0');
+            match self.peek_at(2 + i) {
+                Some(c) if c.to_ascii_lowercase() == expected.to_ascii_lowercase() => {}
+                _ => return false,
+            }
+        }
+        match self.peek_at(2 + name_len) {
+            None => true,
+            Some(c) => matches!(c, '\t' | '\n' | '\x0C' | ' ' | '/' | '>'),
         }
     }
 
@@ -971,5 +1075,128 @@ mod tests {
                 Token::Eof,
             ]
         );
+
+    #[test]
+    fn script_rawtext() {
+        assert_eq!(
+            Tokenizer::tokenize("<script>if (a<b) c(\"</div>\");</script>after"),
+            vec![
+                Token::StartTag {
+                    name: "script".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("if (a<b) c(\"</div>\");".to_string()),
+                Token::EndTag {
+                    name: "script".to_string()
+                },
+                Token::Character("after".to_string()),
+                Token::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn style_rawtext_and_case_insensitive_end() {
+        assert_eq!(
+            Tokenizer::tokenize("<STYLE>a > b { x: 1 }</STYLE>ok"),
+            vec![
+                Token::StartTag {
+                    name: "style".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("a > b { x: 1 }".to_string()),
+                Token::EndTag {
+                    name: "style".to_string()
+                },
+                Token::Character("ok".to_string()),
+                Token::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn rawtext_end_tag_with_attributes() {
+        assert_eq!(
+            Tokenizer::tokenize("<script>1</script type=\"x\">2"),
+            vec![
+                Token::StartTag {
+                    name: "script".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("1".to_string()),
+                Token::EndTag {
+                    name: "script".to_string()
+                },
+                Token::Character("2".to_string()),
+                Token::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn title_and_textarea_rcdata() {
+        assert_eq!(
+            Tokenizer::tokenize("<title>a &amp; <b> c</title>"),
+            vec![
+                Token::StartTag {
+                    name: "title".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("a & <b> c".to_string()),
+                Token::EndTag {
+                    name: "title".to_string()
+                },
+                Token::Eof,
+            ]
+        );
+        assert_eq!(
+            Tokenizer::tokenize("<textarea>x &lt; y</textarea>"),
+            vec![
+                Token::StartTag {
+                    name: "textarea".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("x < y".to_string()),
+                Token::EndTag {
+                    name: "textarea".to_string()
+                },
+                Token::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn plaintext_and_unclosed_script() {
+        assert_eq!(
+            Tokenizer::tokenize("<plaintext>a<b>c"),
+            vec![
+                Token::StartTag {
+                    name: "plaintext".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("a<b>c".to_string()),
+                Token::Eof,
+            ]
+        );
+        assert_eq!(
+            Tokenizer::tokenize("<script>abc"),
+            vec![
+                Token::StartTag {
+                    name: "script".to_string(),
+                    attributes: vec![],
+                    self_closing: false
+                },
+                Token::Character("abc".to_string()),
+                Token::Eof,
+            ]
+        );
+    }
+
     }
 }

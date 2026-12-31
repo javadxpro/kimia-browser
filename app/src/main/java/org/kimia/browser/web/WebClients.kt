@@ -99,7 +99,7 @@ class KimiaClients(
             view: WebView?,
             request: WebResourceRequest?
         ): WebResourceResponse? {
-            // NOTE: Chromium calls this on a background thread. Calling any
+            // NOTE: the WebView implementation calls this on a background thread. Calling any
             // WebView method here (e.g. view.url) crashes the app, so the
             // page URL comes from the host's main-thread cache.
             val url = request?.url?.toString() ?: return null

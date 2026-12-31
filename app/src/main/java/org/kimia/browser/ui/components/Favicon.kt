@@ -35,7 +35,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Largest edge (px) we keep for a decoded favicon — plenty for a 36–52dp tile. */
 private const val MAX_ICON_PX = 256
-private const val ICON_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 KIMIA-Browser"
+private const val ICON_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) KIMIA-Browser/1.0"
 
 /**
  * In-memory favicon cache, keyed by page URL. Thread-safe: lookups happen in
