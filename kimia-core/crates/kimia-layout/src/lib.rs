@@ -86,7 +86,7 @@ pub fn layout_document(doc: &Document, viewport_width: f64) -> LayoutBox {
     let mut rules: Vec<Rule> = Vec::new();
     for id in 0..doc.nodes().len() {
         if doc.element_name(id) == Some("style") {
-            rules.extend(parse_stylesheet(&doc.text_content(id)));
+            rules.extend(parse_stylesheet(&doc.text_content(id), viewport_width));
         }
     }
     let ctx = Ctx { doc, rules };
@@ -922,6 +922,81 @@ mod tests {
             PaintOp::Text { text, color, .. }
                 if text == "hi" && *color == Color { r: 0, g: 0, b: 255 }
         )));
+    }
+
+    #[test]
+    fn child_and_descendant_combinators() {
+        let (doc, root) = lay(
+            "<style>div > p { margin-top: 40px } section p { margin-bottom: 41px }</style>
+             <div><section><p>a</p></section><p>b</p></div>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        assert_eq!(ps.len(), 2);
+        // Nested p: not a child of div (UA margin-top 1em = 16px),
+        // but descendant of section (margin-bottom 41px).
+        assert!(close(ps[0].margin[0], 16.0), "nested mt {}", ps[0].margin[0]);
+        assert!(close(ps[0].margin[2], 41.0), "nested mb {}", ps[0].margin[2]);
+        // Direct child p gets the child-combinator rule.
+        assert!(close(ps[1].margin[0], 40.0), "child mt {}", ps[1].margin[0]);
+    }
+
+    #[test]
+    fn sibling_combinators() {
+        let (doc, root) = lay(
+            "<style>h2 + p { margin-top: 30px } h2 ~ span { margin-bottom: 31px }</style>
+             <h2>t</h2><p>a</p><p>b</p><span>c</span><span>d</span>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        assert_eq!(ps.len(), 2);
+        assert!(close(ps[0].margin[0], 30.0), "adjacent mt {}", ps[0].margin[0]);
+        // Second p is not adjacent to h2: UA margin-top 1em.
+        assert!(close(ps[1].margin[0], 16.0), "non-adjacent mt {}", ps[1].margin[0]);
+        let spans = named(&doc, &root, "span");
+        assert_eq!(spans.len(), 0, "inline spans become inline boxes under body text runs");
+    }
+
+    #[test]
+    fn structural_pseudo_classes() {
+        let (doc, root) = lay(
+            "<style>
+               li:first-child { margin-top: 11px }
+               li:last-child { margin-bottom: 12px }
+               li:nth-child(2) { margin-top: 22px }
+               li:nth-child(odd) { margin-bottom: 13px }
+               li:nth-of-type(3) { margin-top: 33px }
+             </style>
+             <ul><li>a</li><li>b</li><li>c</li><li>d</li></ul>",
+            800.0,
+        );
+        let lis = named(&doc, &root, "li");
+        assert_eq!(lis.len(), 4);
+        assert!(close(lis[0].margin[0], 11.0) && close(lis[0].margin[2], 13.0),
+            "li1 mt {} mb {}", lis[0].margin[0], lis[0].margin[2]);
+        assert!(close(lis[1].margin[0], 22.0) && close(lis[1].margin[2], 0.0),
+            "li2 mt {} mb {}", lis[1].margin[0], lis[1].margin[2]);
+        assert!(close(lis[2].margin[0], 33.0) && close(lis[2].margin[2], 13.0),
+            "li3 mt {} mb {}", lis[2].margin[0], lis[2].margin[2]);
+        assert!(close(lis[3].margin[0], 0.0) && close(lis[3].margin[2], 12.0),
+            "li4 mt {} mb {}", lis[3].margin[0], lis[3].margin[2]);
+    }
+
+    #[test]
+    fn media_query_width_features() {
+        let css = "<style>
+                     p { margin-top: 5px }
+                     @media (min-width: 600px) { p { margin-top: 55px } }
+                     @media screen and (max-width: 500px) { p { margin-bottom: 56px } }
+                   </style><p>x</p>";
+        let (doc, root) = lay(css, 800.0);
+        let p = named(&doc, &root, "p")[0];
+        assert!(close(p.margin[0], 55.0), "wide mt {}", p.margin[0]);
+        assert!(close(p.margin[2], 16.0), "wide mb {}", p.margin[2]);
+        let (doc, root) = lay(css, 400.0);
+        let p = named(&doc, &root, "p")[0];
+        assert!(close(p.margin[0], 5.0), "narrow mt {}", p.margin[0]);
+        assert!(close(p.margin[2], 56.0), "narrow mb {}", p.margin[2]);
     }
 
     #[test]

@@ -2,18 +2,22 @@
 //! computed styles.
 //!
 //! Supported: `*`, tag, `.class`, `#id`, compound selectors,
-//! descendant combinator, comma-separated selector lists; properties
+//! descendant/child (`>`)/adjacent-sibling (`+`)/general-sibling
+//! (`~`) combinators, structural pseudo-classes (`:first-child`,
+//! `:nth-child(An+B)`, `:root`, `:empty`, …), comma-separated
+//! selector lists, and `@media` blocks (width features); properties
 //! `display`, `width`, `height`, `margin`/`padding` (shorthands and
 //! longhands), `border-width`, `border`, `font-size`, `line-height`,
-//! `color`, `background`, `background-color`, `white-space`.
+//! `color`, `background`, `background-color`, `white-space`, `float`,
+//! `clear`, `position`, `top`/`right`/`bottom`/`left`.
 //! Cascade order: UA defaults < author rules (specificity, then
 //! source order) < inline `style` attribute. Inherited properties:
 //! `font-size`, `color`, `line-height`, `white-space`.
 //!
-//! Deliberate gaps: at-rules (@media etc.), child/sibling
-//! combinators, pseudo-classes/elements, `!important`, shorthand
-//! `border` side properties, and the full named-color table (a
-//! basic subset is included).
+//! Deliberate gaps: other at-rules (@supports, @font-face, …),
+//! dynamic/attribute pseudo-classes and pseudo-elements,
+//! `!important`, shorthand `border` side properties, and the full
+//! named-color table (a basic subset is included).
 
 use kimia_dom::{Document, NodeId};
 
@@ -66,6 +70,33 @@ pub enum Display {
     None,
 }
 
+/// CSS `float` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatSide {
+    None,
+    Left,
+    Right,
+}
+
+/// CSS `clear` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClearSide {
+    None,
+    Left,
+    Right,
+    Both,
+}
+
+/// CSS `position` values (subset; `fixed` behaves as `absolute`
+/// against the viewport for now).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+}
+
 /// Fully computed style for one element (percentages unresolved).
 #[derive(Debug, Clone)]
 pub struct ComputedStyle {
@@ -75,6 +106,14 @@ pub struct ComputedStyle {
     /// [top, right, bottom, left]
     pub margin: [Length; 4],
     pub padding: [Length; 4],
+    pub float: FloatSide,
+    pub clear: ClearSide,
+    pub position: Position,
+    /// Offsets for positioned boxes: [top, right, bottom, left].
+    pub top: Length,
+    pub right: Length,
+    pub bottom: Length,
+    pub left: Length,
     pub border_width: f64,
     pub border_color: Color,
     pub font_size: f64,
@@ -94,6 +133,13 @@ impl ComputedStyle {
             height: Length::Auto,
             margin: [Length::Px(0.0); 4],
             padding: [Length::Px(0.0); 4],
+            float: FloatSide::None,
+            clear: ClearSide::None,
+            position: Position::Static,
+            top: Length::Auto,
+            right: Length::Auto,
+            bottom: Length::Auto,
+            left: Length::Auto,
             border_width: 0.0,
             border_color: Color::BLACK,
             font_size: 16.0,
@@ -124,6 +170,13 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         height: Length::Auto,
         margin: [Length::Px(0.0); 4],
         padding: [Length::Px(0.0); 4],
+        float: FloatSide::None,
+        clear: ClearSide::None,
+        position: Position::Static,
+        top: Length::Auto,
+        right: Length::Auto,
+        bottom: Length::Auto,
+        left: Length::Auto,
         border_width: 0.0,
         border_color: Color::BLACK,
         font_size: parent.font_size,
@@ -221,18 +274,48 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
 // ---------------------------------------------------------------------
 // Stylesheet parsing
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Combinator {
+    Descendant,
+    Child,
+    AdjacentSibling,
+    GeneralSibling,
+}
+
+/// Structural pseudo-classes (subset). `Nth*` carry (a, b) for
+/// the An+B microsyntax; matching uses 1-based indices.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pseudo {
+    FirstChild,
+    LastChild,
+    OnlyChild,
+    FirstOfType,
+    LastOfType,
+    OnlyOfType,
+    NthChild(i32, i32),
+    NthLastChild(i32, i32),
+    NthOfType(i32, i32),
+    NthLastOfType(i32, i32),
+    Root,
+    Empty,
+}
+
 #[derive(Debug, Clone)]
 struct Compound {
     tag: Option<String>, // None or "*" = any
     id: Option<String>,
     classes: Vec<String>,
+    pseudos: Vec<Pseudo>,
 }
 
 #[derive(Debug, Clone)]
 struct Selector {
     /// Compounds left-to-right; the last matches the element itself.
     parts: Vec<Compound>,
-    /// (id count, class count, tag count)
+    /// Combinator before parts[i] for i >= 1;
+    /// combinators.len() == parts.len() - 1.
+    combinators: Vec<Combinator>,
+    /// (id count, class+pseudo count, tag count)
     specificity: (u32, u32, u32),
 }
 
@@ -267,16 +350,66 @@ fn strip_comments(css: &str) -> String {
     out
 }
 
+fn parse_nth(expr: &str) -> Option<(i32, i32)> {
+    let t: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
+    let t = t.to_ascii_lowercase();
+    match t.as_str() {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    if let Ok(n) = t.parse::<i32>() {
+        return Some((0, n));
+    }
+    // An+B forms: n, -n, 2n, 2n+1, -n+3, +2n-1, ...
+    let (a_part, b_part) = match t.find('n') {
+        Some(i) => (&t[..i], &t[i + 1..]),
+        None => return None,
+    };
+    let a: i32 = match a_part {
+        "" | "+" => 1,
+        "-" => -1,
+        _ => a_part.parse().ok()?,
+    };
+    let b: i32 = if b_part.is_empty() {
+        0
+    } else {
+        b_part.parse().ok()?
+    };
+    Some((a, b))
+}
+
+fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
+    let name = name.to_ascii_lowercase();
+    let nth = |arg: Option<&str>| -> Option<(i32, i32)> { parse_nth(arg?) };
+    Some(match name.as_str() {
+        "first-child" => Pseudo::FirstChild,
+        "last-child" => Pseudo::LastChild,
+        "only-child" => Pseudo::OnlyChild,
+        "first-of-type" => Pseudo::FirstOfType,
+        "last-of-type" => Pseudo::LastOfType,
+        "only-of-type" => Pseudo::OnlyOfType,
+        "nth-child" => { let (a, b) = nth(arg)?; Pseudo::NthChild(a, b) }
+        "nth-last-child" => { let (a, b) = nth(arg)?; Pseudo::NthLastChild(a, b) }
+        "nth-of-type" => { let (a, b) = nth(arg)?; Pseudo::NthOfType(a, b) }
+        "nth-last-of-type" => { let (a, b) = nth(arg)?; Pseudo::NthLastOfType(a, b) }
+        "root" => Pseudo::Root,
+        "empty" => Pseudo::Empty,
+        _ => return None,
+    })
+}
+
 fn parse_compound(text: &str) -> Option<Compound> {
     let mut tag: Option<String> = None;
     let mut id: Option<String> = None;
     let mut classes = Vec::new();
+    let mut pseudos = Vec::new();
     let mut rest = text;
     if let Some(stripped) = rest.strip_prefix('*') {
         rest = stripped;
     } else {
         let end = rest
-            .find(|c: char| c == '.' || c == '#')
+            .find(|c: char| c == '.' || c == '#' || c == ':')
             .unwrap_or(rest.len());
         if end > 0 {
             tag = Some(rest[..end].to_ascii_lowercase());
@@ -285,46 +418,161 @@ fn parse_compound(text: &str) -> Option<Compound> {
     }
     while !rest.is_empty() {
         let marker = rest.chars().next()?;
-        if marker != '.' && marker != '#' {
-            return None;
+        match marker {
+            '.' | '#' => {
+                let body = rest[1..].trim_start();
+                let end = body
+                    .find(|c: char| c == '.' || c == '#' || c == ':')
+                    .unwrap_or(body.len());
+                let name = &body[..end];
+                if name.is_empty() {
+                    // trim_start moved past spaces; that means the
+                    // name started with whitespace, which is invalid
+                    // here, but `rest[1..]` had none in valid input.
+                    return None;
+                }
+                if marker == '.' {
+                    classes.push(name.to_string());
+                } else {
+                    id = Some(name.to_string());
+                }
+                rest = &body[end..];
+            }
+            ':' => {
+                let body = &rest[1..];
+                // Pseudo-elements (::before) are unsupported.
+                if body.starts_with(':') {
+                    return None;
+                }
+                let name_end = body
+                    .find(|c: char| c == '.' || c == '#' || c == ':' || c == '(')
+                    .unwrap_or(body.len());
+                let name = &body[..name_end];
+                if name.is_empty() {
+                    return None;
+                }
+                let mut after = &body[name_end..];
+                let mut arg = None;
+                if let Some(stripped) = after.strip_prefix('(') {
+                    let close = stripped.find(')')?;
+                    arg = Some(&stripped[..close]);
+                    after = &stripped[close + 1..];
+                }
+                pseudos.push(parse_pseudo(name, arg)?);
+                rest = after;
+            }
+            _ => return None,
         }
-        let body = &rest[1..];
-        let end = body
-            .find(|c: char| c == '.' || c == '#')
-            .unwrap_or(body.len());
-        let name = &body[..end];
-        if name.is_empty() {
-            return None;
-        }
-        if marker == '.' {
-            classes.push(name.to_string());
-        } else {
-            id = Some(name.to_string());
-        }
-        rest = &body[end..];
     }
-    Some(Compound { tag, id, classes })
+    Some(Compound {
+        tag,
+        id,
+        classes,
+        pseudos,
+    })
 }
 
 fn parse_selector(text: &str) -> Option<Selector> {
-    let mut parts = Vec::new();
+    // Tokenize into compound strings and combinators, honoring
+    // parentheses (for :nth-child(...)). Whitespace between
+    // compounds that is not adjacent to an explicit combinator
+    // is the descendant combinator.
+    #[derive(Debug)]
+    enum Tok {
+        Compound(String),
+        Comb(Combinator),
+        Space,
+    }
+    let mut toks: Vec<Tok> = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    for c in text.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+                cur.push(c);
+            }
+            '>' | '+' | '~' if depth == 0 => {
+                if !cur.is_empty() {
+                    toks.push(Tok::Compound(std::mem::take(&mut cur)));
+                }
+                let comb = match c {
+                    '>' => Combinator::Child,
+                    '+' => Combinator::AdjacentSibling,
+                    _ => Combinator::GeneralSibling,
+                };
+                toks.push(Tok::Comb(comb));
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if !cur.is_empty() {
+                    toks.push(Tok::Compound(std::mem::take(&mut cur)));
+                }
+                toks.push(Tok::Space);
+            }
+            _ => cur.push(c),
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if !cur.is_empty() {
+        toks.push(Tok::Compound(cur));
+    }
+
+    let mut parts: Vec<Compound> = Vec::new();
+    let mut combinators: Vec<Combinator> = Vec::new();
+    let mut pending: Option<Combinator> = None;
+    let mut expect_compound = true;
+    for tok in toks {
+        match tok {
+            Tok::Space => {
+                if !expect_compound && pending.is_none() {
+                    pending = Some(Combinator::Descendant);
+                }
+            }
+            Tok::Comb(c) => {
+                if expect_compound {
+                    return None;
+                }
+                pending = Some(c);
+                expect_compound = true;
+            }
+            Tok::Compound(text) => {
+                if !parts.is_empty() {
+                    combinators.push(pending.take().unwrap_or(Combinator::Descendant));
+                } else if pending.is_some() {
+                    return None;
+                }
+                parts.push(parse_compound(&text)?);
+                expect_compound = false;
+            }
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
     let mut specificity = (0u32, 0u32, 0u32);
-    for chunk in text.split_whitespace() {
-        let compound = parse_compound(chunk)?;
+    for compound in &parts {
         if compound.id.is_some() {
             specificity.0 += 1;
         }
-        specificity.1 += compound.classes.len() as u32;
+        specificity.1 += (compound.classes.len() + compound.pseudos.len()) as u32;
         if compound.tag.is_some() {
             specificity.2 += 1;
         }
-        parts.push(compound);
     }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(Selector { parts, specificity })
-    }
+    Some(Selector {
+        parts,
+        combinators,
+        specificity,
+    })
 }
 
 fn parse_declarations(block: &str) -> Vec<(String, String)> {
@@ -341,28 +589,157 @@ fn parse_declarations(block: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Parses a stylesheet into rules, in source order. At-rules and
-/// malformed chunks are skipped.
-pub(crate) fn parse_stylesheet(css: &str) -> Vec<Rule> {
+/// Evaluates a media query list against the viewport width.
+/// Supported subset: media types `all`/`screen` (match) and
+/// `print` (no match), `not`/`only` prefixes, `and` conjunctions,
+/// comma-separated alternatives, and the width features
+/// `min-width`, `max-width`, `width` (in px). Unknown features
+/// make their alternative fail.
+fn media_matches(query: &str, viewport_width: f64) -> bool {
+    fn media_length(v: &str) -> Option<f64> {
+        let v = v.trim().to_ascii_lowercase();
+        let num = v.strip_suffix("px").unwrap_or(&v);
+        num.trim().parse::<f64>().ok()
+    }
+    for alt in query.split(',') {
+        let alt = alt.trim().to_ascii_lowercase();
+        if alt.is_empty() {
+            continue;
+        }
+        let (negate, body) = if let Some(rest) = alt.strip_prefix("not ") {
+            (true, rest.trim())
+        } else if let Some(rest) = alt.strip_prefix("only ") {
+            (false, rest.trim())
+        } else {
+            (false, alt.as_str())
+        };
+        let mut ok = true;
+        for term in body.split(" and ") {
+            let term = term.trim();
+            if term.is_empty() || term == "all" || term == "screen" || term == "only" {
+                continue;
+            }
+            if term == "print" || term == "speech" {
+                ok = false;
+                break;
+            }
+            if let Some(inner) = term.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+                match inner.split_once(':') {
+                    Some((feature, value)) => {
+                        let feature = feature.trim();
+                        let Some(v) = media_length(value) else {
+                            ok = false;
+                            break;
+                        };
+                        let satisfied = match feature {
+                            "min-width" => viewport_width >= v,
+                            "max-width" => viewport_width <= v,
+                            "width" => viewport_width == v,
+                            _ => false,
+                        };
+                        if !satisfied {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    None => {
+                        // Bare feature like `(color)`: unsupported.
+                        ok = false;
+                        break;
+                    }
+                }
+                continue;
+            }
+            // Unknown bare term.
+            ok = false;
+            break;
+        }
+        if ok != negate {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parses a stylesheet into rules, in source order. Handles
+/// `@media` blocks (evaluated against `viewport_width`) and
+/// skips other at-rules; malformed chunks are skipped.
+pub(crate) fn parse_stylesheet(css: &str, viewport_width: f64) -> Vec<Rule> {
     let css = strip_comments(css);
     let mut rules = Vec::new();
-    let mut rest = css.as_str();
+    parse_rule_list(&css, viewport_width, true, &mut rules);
+    rules
+}
+
+fn parse_rule_list(css: &str, viewport_width: f64, active: bool, rules: &mut Vec<Rule>) {
+    let mut rest = css;
     loop {
-        let Some(open) = rest.find('{') else {
+        // Find the next block opener or statement terminator.
+        let mut scan = rest.char_indices().peekable();
+        let mut boundary: Option<(usize, char)> = None;
+        while let Some((i, c)) = scan.next() {
+            if c == '{' || c == ';' {
+                boundary = Some((i, c));
+                break;
+            }
+        }
+        let Some((idx, kind)) = boundary else {
             break;
         };
-        let selector_text = rest[..open].trim();
-        let after_open = &rest[open + 1..];
-        let Some(close) = after_open.find('}') else {
+        let prelude = rest[..idx].trim();
+        if kind == ';' {
+            // Statement (e.g. `@import ...;`): skip.
+            rest = &rest[idx + 1..];
+            continue;
+        }
+        // Block rule: find the matching close brace (nesting-aware).
+        let after_open = &rest[idx + 1..];
+        let mut depth = 1i32;
+        let mut close_idx: Option<usize> = None;
+        for (i, c) in after_open.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_idx = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close_idx else {
             break;
         };
         let block = &after_open[..close];
         rest = &after_open[close + 1..];
-        if selector_text.is_empty() || selector_text.starts_with('@') {
+
+        if let Some(query) = prelude.to_ascii_lowercase().strip_prefix("@media") {
+            let query = query.trim();
+            // Ensure `@media` is a whole word (not `@mediafoo`).
+            let whole = query.is_empty()
+                || query.starts_with('(')
+                || query.starts_with("not ")
+                || query.starts_with("only ")
+                || query.starts_with("all")
+                || query.starts_with("screen")
+                || query.starts_with("print")
+                || query.starts_with("speech");
+            if whole {
+                let inner_active = active && media_matches(query, viewport_width);
+                parse_rule_list(block, viewport_width, inner_active, rules);
+                continue;
+            }
+        }
+        if prelude.is_empty() || prelude.starts_with('@') {
+            continue;
+        }
+        if !active {
             continue;
         }
         let mut selectors = Vec::new();
-        for part in selector_text.split(',') {
+        for part in prelude.split(',') {
             if let Some(sel) = parse_selector(part.trim()) {
                 selectors.push(sel);
             }
@@ -374,7 +751,6 @@ pub(crate) fn parse_stylesheet(css: &str) -> Vec<Rule> {
             });
         }
     }
-    rules
 }
 
 // ---------------------------------------------------------------------
@@ -384,6 +760,69 @@ fn element_classes(doc: &Document, node: NodeId) -> Vec<String> {
     doc.get_attribute(node, "class")
         .map(|v| v.split_whitespace().map(|s| s.to_string()).collect())
         .unwrap_or_default()
+}
+
+/// Element siblings of `node` (itself included), in document
+/// order. Empty if `node` has no parent.
+fn element_siblings(doc: &Document, node: NodeId) -> Vec<NodeId> {
+    let Some(parent) = doc.node(node).parent else {
+        return vec![node];
+    };
+    doc.node(parent)
+        .children
+        .iter()
+        .copied()
+        .filter(|&id| doc.element_name(id).is_some())
+        .collect()
+}
+
+fn nth_matches(index1: i32, a: i32, b: i32) -> bool {
+    // 1-based index matches An+B for some integer n >= 0.
+    if a == 0 {
+        return index1 == b;
+    }
+    let diff = index1 - b;
+    diff % a == 0 && diff / a >= 0
+}
+
+fn pseudo_matches(doc: &Document, node: NodeId, pseudo: Pseudo) -> bool {
+    match pseudo {
+        Pseudo::Root => doc.node(node).parent.is_none() || doc.element_name(doc.node(node).parent.unwrap_or(node)).is_none(),
+        Pseudo::Empty => doc
+            .node(node)
+            .children
+            .iter()
+            .all(|&id| matches!(&doc.node(id).kind, kimia_dom::NodeKind::Text(t) if !t.is_empty()) == false
+                && !matches!(&doc.node(id).kind, kimia_dom::NodeKind::Element { .. })),
+        _ => {
+            let siblings = element_siblings(doc, node);
+            let pos = siblings.iter().position(|&id| id == node);
+            let Some(pos) = pos else {
+                return false;
+            };
+            let total = siblings.len() as i32;
+            let from_start = pos as i32 + 1;
+            let from_end = total - pos as i32;
+            let of_type = |id: NodeId| doc.element_name(id) == doc.element_name(node);
+            let type_list: Vec<NodeId> = siblings.iter().copied().filter(|&id| of_type(id)).collect();
+            let tpos = type_list.iter().position(|&id| id == node).unwrap_or(0) as i32;
+            let t_from_start = tpos + 1;
+            let t_from_end = type_list.len() as i32 - tpos;
+            match pseudo {
+                Pseudo::FirstChild => from_start == 1,
+                Pseudo::LastChild => from_end == 1,
+                Pseudo::OnlyChild => total == 1,
+                Pseudo::FirstOfType => t_from_start == 1,
+                Pseudo::LastOfType => t_from_end == 1,
+                Pseudo::OnlyOfType => type_list.len() == 1,
+                Pseudo::NthChild(a, b) => nth_matches(from_start, a, b),
+                Pseudo::NthLastChild(a, b) => nth_matches(from_end, a, b),
+                Pseudo::NthOfType(a, b) => nth_matches(t_from_start, a, b),
+                Pseudo::NthLastOfType(a, b) => nth_matches(t_from_end, a, b),
+                Pseudo::Root | Pseudo::Empty => unreachable!(),
+            }
+        }
+    }
 }
 
 fn compound_matches(doc: &Document, node: NodeId, compound: &Compound) -> bool {
@@ -405,31 +844,68 @@ fn compound_matches(doc: &Document, node: NodeId, compound: &Compound) -> bool {
             }
         }
     }
+    for pseudo in &compound.pseudos {
+        if !pseudo_matches(doc, node, *pseudo) {
+            return false;
+        }
+    }
     true
 }
 
-fn selector_matches(doc: &Document, node: NodeId, selector: &Selector) -> bool {
-    let last = selector.parts.len() - 1;
-    if !compound_matches(doc, node, &selector.parts[last]) {
+fn previous_element_sibling(doc: &Document, node: NodeId) -> Option<NodeId> {
+    let parent = doc.node(node).parent?;
+    let siblings = &doc.node(parent).children;
+    let pos = siblings.iter().position(|&id| id == node)?;
+    siblings[..pos]
+        .iter()
+        .rev()
+        .copied()
+        .find(|&id| doc.element_name(id).is_some())
+}
+
+fn selector_matches_at(doc: &Document, node: NodeId, selector: &Selector, idx: usize) -> bool {
+    if !compound_matches(doc, node, &selector.parts[idx]) {
         return false;
     }
-    // Descendant combinators: walk ancestors for earlier compounds.
-    let mut ancestor = doc.node(node).parent;
-    for compound in selector.parts[..last].iter().rev() {
-        let mut found = None;
-        while let Some(id) = ancestor {
-            if doc.element_name(id).is_some() && compound_matches(doc, id, compound) {
-                found = Some(id);
-                break;
+    if idx == 0 {
+        return true;
+    }
+    match selector.combinators[idx - 1] {
+        Combinator::Child => match doc.node(node).parent {
+            Some(parent) if doc.element_name(parent).is_some() => {
+                selector_matches_at(doc, parent, selector, idx - 1)
             }
-            ancestor = doc.node(id).parent;
+            _ => false,
+        },
+        Combinator::Descendant => {
+            let mut ancestor = doc.node(node).parent;
+            while let Some(id) = ancestor {
+                if doc.element_name(id).is_some() && selector_matches_at(doc, id, selector, idx - 1) {
+                    return true;
+                }
+                ancestor = doc.node(id).parent;
+            }
+            false
         }
-        match found {
-            Some(id) => ancestor = doc.node(id).parent,
-            None => return false,
+        Combinator::AdjacentSibling => match previous_element_sibling(doc, node) {
+            Some(sib) => selector_matches_at(doc, sib, selector, idx - 1),
+            None => false,
+        },
+        Combinator::GeneralSibling => {
+            let mut sib = previous_element_sibling(doc, node);
+            while let Some(id) = sib {
+                if selector_matches_at(doc, id, selector, idx - 1) {
+                    return true;
+                }
+                sib = previous_element_sibling(doc, id);
+            }
+            false
         }
     }
-    true
+}
+
+fn selector_matches(doc: &Document, node: NodeId, selector: &Selector) -> bool {
+    selector_matches_at(doc, node, selector, selector.parts.len() - 1)
 }
 
 // ---------------------------------------------------------------------
@@ -649,6 +1125,36 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 if let Some(c) = parse_color(token) {
                     style.background = Some(c);
                     break;
+                }
+            }
+        }
+        "float" => match value.trim().to_ascii_lowercase().as_str() {
+            "left" => style.float = FloatSide::Left,
+            "right" => style.float = FloatSide::Right,
+            "none" => style.float = FloatSide::None,
+            _ => {}
+        },
+        "clear" => match value.trim().to_ascii_lowercase().as_str() {
+            "left" => style.clear = ClearSide::Left,
+            "right" => style.clear = ClearSide::Right,
+            "both" => style.clear = ClearSide::Both,
+            "none" => style.clear = ClearSide::None,
+            _ => {}
+        },
+        "position" => match value.trim().to_ascii_lowercase().as_str() {
+            "static" => style.position = Position::Static,
+            "relative" => style.position = Position::Relative,
+            "absolute" => style.position = Position::Absolute,
+            "fixed" => style.position = Position::Fixed,
+            _ => {}
+        },
+        "top" | "right" | "bottom" | "left" => {
+            if let Some(l) = parse_length(value) {
+                match name {
+                    "top" => style.top = l,
+                    "right" => style.right = l,
+                    "bottom" => style.bottom = l,
+                    _ => style.left = l,
                 }
             }
         }
