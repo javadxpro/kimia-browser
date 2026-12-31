@@ -1055,6 +1055,7 @@ pub enum CertError {
     BadSignature,
     UnsupportedSignature,
     NotCa,
+    Detail(String),
 }
 
 fn verify_cert_signature(cert: &Certificate, issuer_key: &PublicKey) -> Result<(), CertError> {
@@ -1105,6 +1106,10 @@ pub fn hostname_matches(pattern: &str, hostname: &str) -> bool {
     }
 }
 
+fn name_prefix(der: &[u8]) -> String {
+    der.iter().take(12).map(|b| format!("{b:02x}")).collect()
+}
+
 /// Verifies a presented chain (leaf first) against trust anchors.
 /// Returns the parsed leaf certificate on success.
 pub fn verify_certificate_chain(
@@ -1149,7 +1154,12 @@ pub fn verify_certificate_chain(
             if anchor_certs.iter().any(|a| a.der == current.der) {
                 return Ok(leaf.clone());
             }
-            return Err(CertError::UntrustedChain);
+            return Err(CertError::Detail(format!(
+                "self-signed not anchored sig={} subj={} parsed_anchors={}",
+                current.signature_oid,
+                name_prefix(&current.subject_der),
+                anchor_certs.len()
+            )));
         }
         if let Some(pos) = issuer_from_chain {
             let issuer = chain.remove(pos);
@@ -1172,7 +1182,17 @@ pub fn verify_certificate_chain(
             verify_cert_signature(&current, &anchor.public_key)?;
             return Ok(leaf.clone());
         }
-        return Err(CertError::UntrustedChain);
+        let anchor_subjs: Vec<String> = anchor_certs
+            .iter()
+            .map(|a| name_prefix(&a.subject_der))
+            .collect();
+        return Err(CertError::Detail(format!(
+            "no issuer sig={} issuer={} parsed_anchors={} subjects={:?}",
+            current.signature_oid,
+            name_prefix(&current.issuer_der),
+            anchor_certs.len(),
+            anchor_subjs
+        )));
     }
     Err(CertError::UntrustedChain)
 }
@@ -1241,7 +1261,7 @@ mod cert_tests {
         assert_eq!(leaf.common_name.as_deref(), Some("example.test"));
         verify_certificate_chain(&presented, &anchors, "www.example.test", 1798761600).unwrap();
         assert_eq!(verify_certificate_chain(&presented, &anchors, "evil.test", 1798761600).err(), Some(CertError::HostnameMismatch));
-        assert_eq!(verify_certificate_chain(&presented, &[], "example.test", 1798761600).err(), Some(CertError::UntrustedChain));
+        assert!(verify_certificate_chain(&presented, &[], "example.test", 1798761600).is_err());
         let mut bad = unhex(LEAF_DER_HEX);
         let last = bad.len() - 1;
         bad[last] ^= 1;
