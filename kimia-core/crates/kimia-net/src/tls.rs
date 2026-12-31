@@ -54,6 +54,7 @@ fn fill_random(buf: &mut [u8]) {
 pub enum TlsError {
     Io(std::io::Error),
     Protocol(&'static str),
+    ProtocolDetail(String),
     Certificate(CertError),
     Alert(u8),
 }
@@ -63,6 +64,7 @@ impl fmt::Display for TlsError {
         match self {
             TlsError::Io(e) => write!(f, "tls io: {e}"),
             TlsError::Protocol(m) => write!(f, "tls protocol: {m}"),
+            TlsError::ProtocolDetail(m) => write!(f, "tls protocol: {m}"),
             TlsError::Certificate(e) => write!(f, "tls certificate: {e:?}"),
             TlsError::Alert(code) => write!(f, "tls alert {code}"),
         }
@@ -764,7 +766,17 @@ fn verify_certificate_verify(key: &PublicKey, signed: &[u8], body: &[u8]) -> Res
     if ok {
         Ok(())
     } else {
-        Err(TlsError::Protocol("CertificateVerify signature invalid"))
+        let key_kind = match key {
+            PublicKey::Rsa { .. } => "rsa",
+            PublicKey::Ec { curve, .. } => match curve {
+                CurveId::P256 => "ec-p256",
+                CurveId::P384 => "ec-p384",
+            },
+        };
+        Err(TlsError::ProtocolDetail(format!(
+            "CV invalid alg=0x{alg:04x} key={key_kind} siglen={}",
+            signature.len()
+        )))
     }
 }
 
@@ -831,6 +843,42 @@ mod tests {
         let declared = ((ch[1] as usize) << 16) | ((ch[2] as usize) << 8) | ch[3] as usize;
         assert_eq!(declared, ch.len() - 4);
         assert_eq!(&ch[4..6], &[0x03u8, 0x03u8][..]);
+    }
+
+
+    #[test]
+    fn cv_schemes_verify() {
+        let transcript = b"fake-transcript-for-cv-test".repeat(3);
+        let signed = certificate_verify_input(&transcript);
+        // RSA-PSS-SHA256 (salt 32)
+        let rsa_key = PublicKey::Rsa {
+            modulus: BigUint::from_be_bytes(&unhex("972f91ec80e6fe58cab514423309607055207a68efe996369dfa2eaf8c0691ae3201932a1a2cd238ed226ede8843c38366e9008e6d0e6b769086e508910a1b2d60cae76643bfbf68cbb2e86706ec9de97b3bb5c2bc51a486dd076f954fdaca31258fe6d87b4d0ffb5030d0bf6f765d8c58d2fe53a3e1d8dc07be5d71abefb967e6439f1de83a588557704af1ed630c9788a1c632585a5e7d4aa7fa2d362a284359a6722a09e796ecb466789375bdb5961897a26e6429e9dba7ad2a0e0dadaa1b0c5a6d4612e73f43c7219ac1d958f14a43d3a3af8f5162d0a6bbf54c2e8a1a016844adcf9613009bf5c449f857cd2bfbfb5ec2e0da0941ac9a3b475cccc62589")),
+            exponent: BigUint::from_u64(65537),
+        };
+        let mut body = vec![0x08u8, 0x04];
+        body.extend_from_slice(&256u16.to_be_bytes());
+        body.extend_from_slice(&unhex("49569db76b6b00338f2c7681f8cf58dea90900abb697f3f5462517ab1b96866913a5cdd86890407696ce8a0aae01c7db735808783c54554f0412940146ba4bd8d78abf4150f1b8245e94e7cee5b98bccd5edd268b3673cfe7e528a529fd4fb3c5fa5580f350a1a0ab15b4e54165c2f4082c06003f3b668cab8ea2fcc0c6ba99bc5ec43d739055791d0b82ae6033e0f28e74b89f3e18ee955c6e08fe39086ae9fa4e84740d1aff13531b0a2aa3f3afe313120170bda81188ecc8ae3f253be363ddd9363673de2dfec395b5138dbdde29fc41f0dd9e5b393a58a62f3e8876d224f92b32ab7c3b3be88a9cd8fb9103eeebb072bf6b8210d98839f4da2d08031c49a"));
+        verify_certificate_verify(&rsa_key, &signed, &body).expect("rsa-pss cv");
+        // ECDSA P-256 raw
+        let p256_key = PublicKey::Ec {
+            curve: CurveId::P256,
+            x: BigUint::from_be_bytes(&unhex("78347a00ac48d1a6224d03bf40180b01a8c73c94de031acc74c138fd49b37f7e")),
+            y: BigUint::from_be_bytes(&unhex("b1a34cdc8be4c7209b090b16d66a619a8f0df1028c3d060f5f5071fd0b1143a2")),
+        };
+        let mut body = vec![0x04u8, 0x03];
+        body.extend_from_slice(&64u16.to_be_bytes());
+        body.extend_from_slice(&unhex("a0086eb4d084342568c3af328d420c28048aa537043e335d74e4f8387e9191a52b2623e9bc91cd38bb76ce3e68e07ced3f0263994b2d2b7a24b58962b385ceda"));
+        verify_certificate_verify(&p256_key, &signed, &body).expect("p256 cv");
+        // ECDSA P-384 raw (SHA384)
+        let p384_key = PublicKey::Ec {
+            curve: CurveId::P384,
+            x: BigUint::from_be_bytes(&unhex("30476d4ee192fc1c7dac6df308e17e9a8138745dd13f9f9172210bc00b8b5eea1972052084b307821c14a35d5f4d2dab")),
+            y: BigUint::from_be_bytes(&unhex("57814007838ce807833dcf9cee0aa2f485743ecffecd75241cb13ae3db8c09e3d4947fbcc944c35fc15ac66a76e07b87")),
+        };
+        let mut body = vec![0x05u8, 0x03];
+        body.extend_from_slice(&96u16.to_be_bytes());
+        body.extend_from_slice(&unhex("2df62889d5bf92d9826dd0f6bf412fddd6cf3bab950aeccde7470c2bc4fedec319fa05c5916b5b1140843af927755630331bf76cbf9c4046f35dd3a6bec6cd8762a500965c16c7ced5dc882cb9170587857a55ce0020027d2678170a239466b7"));
+        verify_certificate_verify(&p384_key, &signed, &body).expect("p384 cv");
     }
 
     /// Live end-to-end check against github.com. Skipped silently
