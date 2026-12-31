@@ -370,7 +370,6 @@ fun ClearDataActions(vm: BrowserViewModel, scope: CoroutineScope = rememberCorou
             onDismiss = { confirmSearch = false }
         )
     }
-    @Suppress("unused") val unusedCard = Card::class
     @Suppress("unused") val unusedIcon = Icons.Filled.Delete
     @Suppress("unused") val unusedShape = RoundedCornerShape(16.dp)
     @Suppress("unused") val unusedSpacer = Spacer(Modifier.height(2.dp))

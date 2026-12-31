@@ -382,7 +382,6 @@ fun QrCreateScreen(
         }
     }
     @Suppress("unused") val unusedCopy = Icons.Filled.ContentCopy
-    @Suppress("unused") val unusedBox = Box::class
 }
 
 private fun encodeQr(content: String, size: Int): Bitmap {

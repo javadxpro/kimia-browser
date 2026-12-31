@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -96,9 +96,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val customEngines: StateFlow<List<CustomSearchEngineRecord>> =
         app.customEngines.all.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val searchEngines: StateFlow<List<SearchEngine>> = combine(
-        app.customEngines.all
-    ) { customs ->
+    val searchEngines: StateFlow<List<SearchEngine>> = app.customEngines.all.map { customs ->
         SearchEngines.BUILT_IN + customs.map { rec ->
             SearchEngine(rec.id, rec.name, rec.searchTemplate, rec.suggestionsTemplate, rec.imageSearchTemplate, rec.homepageUrl, isCustom = true)
         }

@@ -208,7 +208,7 @@ fun TabsScreen(
                     label = { Text(label) }
                 )
             }
-            items(tabState.groups) { group ->
+            lazyItems(tabState.groups) { group ->
                 Box(Modifier.combinedClickable(
                     onClick = { filter = GroupFilter.Group(group.id) },
                     onLongClick = { groupDialog = group }
@@ -517,4 +517,4 @@ private fun TabCard(
 }
 
 @Suppress("unused")
-private val unusedTabIcons = listOf(Icons.Filled.Folder, Icons.Filled.Pin, Icons.Filled.ContentCopy, Icons.Filled.Share, Checkbox::class)
+private val unusedTabIcons = listOf(Icons.Filled.Folder, Icons.Filled.Pin, Icons.Filled.ContentCopy, Icons.Filled.Share)

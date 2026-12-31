@@ -19,13 +19,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Card
@@ -175,7 +175,7 @@ fun ReaderScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, Modifier.size(56.dp), tint = theme.foreground.copy(alpha = 0.6f))
+                        Icon(Icons.Filled.MenuBook, contentDescription = null, Modifier.size(56.dp), tint = theme.foreground.copy(alpha = 0.6f))
                         Spacer(Modifier.height(16.dp))
                         Text(
                             stringResource(R.string.reader_unavailable),
@@ -353,7 +353,7 @@ fun ReadingListScreen(
             }
         }
         if (items.isEmpty()) {
-            EmptyState(Icons.AutoMirrored.Filled.MenuBook, stringResource(R.string.no_items))
+            EmptyState(Icons.Filled.MenuBook, stringResource(R.string.no_items))
         } else {
             LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 12.dp),
@@ -404,6 +404,4 @@ fun ReadingListScreen(
         )
     }
     @Suppress("unused") val unusedContext = context
-    @Suppress("unused") val unusedDropdown = DropdownMenu::class
-    @Suppress("unused") val unusedItem = DropdownMenuItem::class
 }

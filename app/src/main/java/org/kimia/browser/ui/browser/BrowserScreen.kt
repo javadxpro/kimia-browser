@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -43,6 +42,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PictureInPictureAlt
@@ -764,7 +764,7 @@ private fun BrowserMenuDialog(
             LazyColumn(Modifier.fillMaxWidth().height(430.dp)) {
                 item { MenuItem(Icons.Filled.Add, stringResource(R.string.menu_new_tab)) { vm.newTab(); onDismiss() } }
                 item { MenuItem(Icons.Filled.Lock, stringResource(R.string.menu_new_private_tab)) { vm.newTab(isPrivate = true); onDismiss() } }
-                item { MenuItem(Icons.AutoMirrored.Filled.MenuBook, stringResource(R.string.reader_mode), enabled = !isHome) { onOpenReader() } }
+                item { MenuItem(Icons.Filled.MenuBook, stringResource(R.string.reader_mode), enabled = !isHome) { onOpenReader() } }
                 item { MenuItem(Icons.Filled.Translate, stringResource(R.string.menu_translate_page), enabled = !isHome) { onTranslatePage() } }
                 item { MenuItem(Icons.Filled.FindInPage, stringResource(R.string.menu_find_in_page), enabled = !isHome) { onFindInPage() } }
                 item {

@@ -338,8 +338,7 @@ class KimiaClients(
         val needsMic = PermissionRequest.RESOURCE_AUDIO_CAPTURE in resources
         val unsupported = resources.any {
             it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ||
-                it == PermissionRequest.RESOURCE_MIDI_SYSEX ||
-                it == PermissionRequest.RESOURCE_MIDI
+                it == PermissionRequest.RESOURCE_MIDI_SYSEX
         }
         if (unsupported && resources.size == 1) {
             request.deny(); return

@@ -320,6 +320,3 @@ private fun LangRow(label: String, selected: Boolean, onClick: () -> Unit) {
         if (selected) Text("✓", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
     }
 }
-
-@Suppress("unused")
-private val unusedBox = Box::class
