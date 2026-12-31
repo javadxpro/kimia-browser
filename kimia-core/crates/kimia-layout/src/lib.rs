@@ -944,8 +944,8 @@ mod tests {
     #[test]
     fn sibling_combinators() {
         let (doc, root) = lay(
-            "<style>h2 + p { margin-top: 30px } h2 ~ span { margin-bottom: 31px }</style>
-             <h2>t</h2><p>a</p><p>b</p><span>c</span><span>d</span>",
+            "<style>h2 + p { margin-top: 30px } h2 ~ span { margin-bottom: 31px; display: block }</style>
+             <span>z</span><h2>t</h2><p>a</p><p>b</p><span>c</span><span>d</span>",
             800.0,
         );
         let ps = named(&doc, &root, "p");
@@ -954,7 +954,11 @@ mod tests {
         // Second p is not adjacent to h2: UA margin-top 1em.
         assert!(close(ps[1].margin[0], 16.0), "non-adjacent mt {}", ps[1].margin[0]);
         let spans = named(&doc, &root, "span");
-        assert_eq!(spans.len(), 0, "inline spans become inline boxes under body text runs");
+        assert_eq!(spans.len(), 3);
+        // The span before h2 is not a following sibling.
+        assert!(close(spans[0].margin[2], 0.0), "leading span mb {}", spans[0].margin[2]);
+        assert!(close(spans[1].margin[2], 31.0), "following span mb {}", spans[1].margin[2]);
+        assert!(close(spans[2].margin[2], 31.0), "following span2 mb {}", spans[2].margin[2]);
     }
 
     #[test]
