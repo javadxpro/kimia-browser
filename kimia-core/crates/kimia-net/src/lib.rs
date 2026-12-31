@@ -18,14 +18,18 @@
 //!    ([`NetError::DowngradeBlocked`]): no silent TLS downgrades, ever.
 //!
 //! The byte-level exchange is abstracted behind [`Transport`]:
-//! [`TcpTransport`] provides plain HTTP over `std` TCP. TLS is a
-//! separate, later milestone (this crate has zero external
-//! dependencies by design); until it lands, `https` requests fail
-//! loudly with [`NetError::TlsUnavailable`] instead of falling back.
+//! [`TcpTransport`] provides plain HTTP over `std` TCP and, when
+//! trust anchors are configured via
+//! [`TcpTransport::with_tls_roots`], HTTPS over the from-scratch
+//! TLS 1.3 client in the [`tls`] module (zero external
+//! dependencies, certificate chains verified before any byte of
+//! request data is sent). With no anchors configured, `https`
+//! requests fail loudly with [`NetError::TlsUnavailable`] instead
+//! of falling back to cleartext.
 //!
-//! Deliberate gaps (see kimia-core/README.md): TLS transport, HTTP/2,
-//! connection reuse/keep-alive (`Connection: close` is always sent),
-//! and Brotli content coding. Cookies are handled by a built-in jar
+//! Deliberate gaps (see kimia-core/README.md): HTTP/2, connection
+//! reuse/keep-alive (`Connection: close` is always sent), and
+//! Brotli content coding. Cookies are handled by a built-in jar
 //! (RFC 6265 subset, see the `cookies` module). `gzip` and `deflate`
 //! response bodies are decompressed by the from-scratch decoder in
 //! the `inflate` module.
@@ -39,10 +43,14 @@ use std::time::Duration;
 use kimia_security::{Decision, Reason, SiteTrustPolicy};
 use kimia_url::{default_port, Host, ParseError, Url};
 
+mod certs;
 mod cookies;
+mod crypto;
 mod inflate;
+pub mod tls;
 
 pub use cookies::{Cookie, CookieJar};
+pub use tls::{TlsConfig, TlsStream};
 
 /// User-Agent advertised by this client. Deliberately minimal: it
 /// claims no other engine's identity.
@@ -99,7 +107,7 @@ impl fmt::Display for NetError {
             NetError::BodyTooLarge { limit } => {
                 write!(f, "response body exceeds {limit} bytes")
             }
-            NetError::TlsUnavailable => write!(f, "TLS transport is not available yet"),
+            NetError::TlsUnavailable => write!(f, "TLS unavailable (no trust anchors configured)"),
             NetError::Transport(m) => write!(f, "transport error: {m}"),
             NetError::UnsupportedContentEncoding(c) => {
                 write!(f, "unsupported content encoding: {c}")
@@ -254,18 +262,31 @@ pub trait Transport {
     ) -> Result<Vec<u8>, NetError>;
 }
 
-/// Plain-HTTP transport over `std` TCP. TLS requests fail with
-/// [`NetError::TlsUnavailable`] until a TLS layer lands — loudly,
-/// never by silently falling back to cleartext.
+/// Plain-HTTP transport over `std` TCP, with the built-in TLS 1.3
+/// client for HTTPS when trust anchors are supplied. Without
+/// anchors, TLS requests fail with [`NetError::TlsUnavailable`] —
+/// loudly, never by silently falling back to cleartext.
 pub struct TcpTransport {
     pub timeout: Duration,
+    /// DER-encoded trust anchors for TLS certificate validation.
+    /// Empty (default) disables HTTPS entirely.
+    pub tls_roots: Vec<Vec<u8>>,
 }
 
 impl Default for TcpTransport {
     fn default() -> Self {
         TcpTransport {
             timeout: Duration::from_secs(30),
+            tls_roots: Vec::new(),
         }
+    }
+}
+
+impl TcpTransport {
+    /// Enables HTTPS using the given DER trust anchors.
+    pub fn with_tls_roots(mut self, roots: Vec<Vec<u8>>) -> Self {
+        self.tls_roots = roots;
+        self
     }
 }
 
@@ -277,11 +298,11 @@ impl Transport for TcpTransport {
         use_tls: bool,
         request: &[u8],
     ) -> Result<Vec<u8>, NetError> {
-        if use_tls {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if use_tls && self.tls_roots.is_empty() {
             return Err(NetError::TlsUnavailable);
         }
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-        let mut stream = TcpStream::connect((host, port))
+        let stream = TcpStream::connect((host, port))
             .map_err(|e| NetError::Transport(e.to_string()))?;
         stream
             .set_read_timeout(Some(self.timeout))
@@ -289,14 +310,33 @@ impl Transport for TcpTransport {
         stream
             .set_write_timeout(Some(self.timeout))
             .map_err(|e| NetError::Transport(e.to_string()))?;
-        stream
-            .write_all(request)
-            .map_err(|e| NetError::Transport(e.to_string()))?;
-        let mut buf = Vec::new();
-        stream
-            .read_to_end(&mut buf)
-            .map_err(|e| NetError::Transport(e.to_string()))?;
-        Ok(buf)
+        if use_tls {
+            let config = TlsConfig {
+                roots: self.tls_roots.clone(),
+                server_name: host.to_string(),
+                now_unix: tls::now_unix(),
+            };
+            let mut tls_stream = TlsStream::connect(stream, &config)
+                .map_err(|e| NetError::Transport(e.to_string()))?;
+            tls_stream
+                .write_all(request)
+                .map_err(|e| NetError::Transport(e.to_string()))?;
+            let mut buf = Vec::new();
+            tls_stream
+                .read_to_end(&mut buf)
+                .map_err(|e| NetError::Transport(e.to_string()))?;
+            Ok(buf)
+        } else {
+            let mut stream = stream;
+            stream
+                .write_all(request)
+                .map_err(|e| NetError::Transport(e.to_string()))?;
+            let mut buf = Vec::new();
+            stream
+                .read_to_end(&mut buf)
+                .map_err(|e| NetError::Transport(e.to_string()))?;
+            Ok(buf)
+        }
     }
 }
 
