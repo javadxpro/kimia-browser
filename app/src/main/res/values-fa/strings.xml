@@ -128,6 +128,7 @@
     <string name="ok">تأیید</string>
     <string name="save">ذخیره</string>
     <string name="delete">حذف</string>
+    <string name="bookmark_deleted">نشان حذف شد</string>
     <string name="search">جستجو</string>
     <string name="yes">بله</string>
     <string name="no">خیر</string>

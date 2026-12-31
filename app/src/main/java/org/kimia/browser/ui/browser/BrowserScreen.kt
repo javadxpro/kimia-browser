@@ -495,6 +495,13 @@ private fun BrowserToolbar(
     var focused by remember(tab?.id) { mutableStateOf(false) }
     var suggestions by remember(tab?.id) { mutableStateOf<List<OmniboxSuggestion>>(emptyList()) }
 
+    var toolbarBookmarked by remember(tab?.id, tab?.url) { mutableStateOf(false) }
+    LaunchedEffect(tab?.id, tab?.url) {
+        val u = tab?.url
+        toolbarBookmarked = u != null && !vm.isHomeUrl(u) &&
+            runCatching { vm.app.bookmarks.findForUrl(u) != null }.getOrDefault(false)
+    }
+
     // Keep the omnibox in sync with navigations while it is not being edited.
     LaunchedEffect(tab?.url, tab?.title, tab?.id) {
         if (!focused) query = displayUrl(tab)
@@ -630,15 +637,20 @@ private fun BrowserToolbar(
                 KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), enabled = canGoBack && !isHome) { vm.goBack() }
                 KimiaIconButton(Icons.AutoMirrored.Filled.ArrowForward, stringResource(R.string.forward), enabled = canGoForward && !isHome) { vm.goForward() }
                 if (settings.showBookmarksButton) {
-                    KimiaIconButton(Icons.Filled.BookmarkBorder, stringResource(R.string.menu_bookmarks)) {
+                    KimiaIconButton(
+                        if (toolbarBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        stringResource(R.string.menu_bookmarks)
+                    ) {
                         scope.launch {
                             val t = tab
                             if (t != null && !vm.isHomeUrl(t.url)) {
-                                val existing = vm.app.bookmarks.byUrl(t.url)
+                                val existing = vm.app.bookmarks.findForUrl(t.url)
                                 if (existing == null) {
                                     vm.app.bookmarks.add(t.title.ifBlank { t.url }, t.url)
+                                    toolbarBookmarked = true
                                 } else {
                                     vm.app.bookmarks.delete(existing)
+                                    toolbarBookmarked = false
                                 }
                             }
                         }
@@ -748,7 +760,7 @@ private fun BrowserMenuDialog(
     val settings by vm.settings.collectAsState()
     var bookmarked by remember(tab.url) { mutableStateOf(false) }
     LaunchedEffect(tab.url) {
-        bookmarked = runCatching { vm.app.bookmarks.byUrl(tab.url) != null }.getOrDefault(false)
+        bookmarked = runCatching { vm.app.bookmarks.findForUrl(tab.url) != null }.getOrDefault(false)
     }
     val isHome = vm.isHomeUrl(tab.url)
 
@@ -785,7 +797,7 @@ private fun BrowserMenuDialog(
                     ) {
                         scope.launch {
                             if (bookmarked) {
-                                vm.app.bookmarks.byUrl(tab.url)?.let { vm.app.bookmarks.delete(it) }
+                                vm.app.bookmarks.findForUrl(tab.url)?.let { vm.app.bookmarks.delete(it) }
                             } else {
                                 vm.app.bookmarks.add(tab.title.ifBlank { tab.url }, tab.url)
                             }

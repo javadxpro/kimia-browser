@@ -30,7 +30,34 @@ class BookmarkRepository(private val db: KimiaDatabase) {
     suspend fun search(q: String): List<Bookmark> = db.bookmarkDao().search(q)
     suspend fun count(): Int = db.bookmarkDao().count()
 
-    suspend fun isBookmarked(url: String): Boolean = db.bookmarkDao().byUrl(url) != null
+    suspend fun isBookmarked(url: String): Boolean = findForUrl(url) != null
+
+    /**
+     * Finds a bookmark for [url] tolerating cosmetic differences (trailing
+     * slash, host case, http vs https). Exact byUrl() misses after redirects,
+     * which made the toolbar star fail to remove existing bookmarks.
+     */
+    suspend fun findForUrl(url: String): Bookmark? {
+        db.bookmarkDao().byUrl(url)?.let { return it }
+        val target = canonicalUrl(url)
+        val all = db.bookmarkDao().all()
+        return all.firstOrNull { !it.isFolder && canonicalUrl(it.url) == target }
+            ?: all.firstOrNull { !it.isFolder && canonicalUrl(it.url).substringAfter("://") == target.substringAfter("://") }
+    }
+
+    private fun canonicalUrl(raw: String): String {
+        var s = UrlUtils.normalize(raw).trim()
+        val schemeEnd = s.indexOf("://")
+        if (schemeEnd >= 0) {
+            val authStart = schemeEnd + 3
+            val pathStart = s.indexOf('/', authStart)
+            val authEnd = if (pathStart >= 0) pathStart else s.length
+            val auth = s.substring(authStart, authEnd).lowercase()
+            val rest = if (pathStart >= 0) s.substring(pathStart) else ""
+            s = s.substring(0, schemeEnd).lowercase() + "://" + auth + rest
+        }
+        return s.trimEnd('/')
+    }
 
     suspend fun add(title: String, url: String, parentId: Long = Bookmark.ROOT_ID): Bookmark {
         val bm = Bookmark(title = title, url = url, parentId = parentId, faviconUrl = UrlUtils.faviconUrl(url))
@@ -51,18 +78,20 @@ class BookmarkRepository(private val db: KimiaDatabase) {
         db.bookmarkDao().update(bm)
     }
 
-    /** Deletes a bookmark or folder. Folders delete their whole subtree. */
-    suspend fun delete(bm: Bookmark) {
-        if (bm.isFolder) {
+    /** Deletes a bookmark or folder by id. Folders delete their whole subtree. */
+    suspend fun deleteById(id: Long) {
+        val bm = db.bookmarkDao().byId(id)
+        if (bm != null && bm.isFolder) {
             val tree = BookmarkTree.buildTree(db.bookmarkDao().all())
-            val node = BookmarkTree.find(tree, bm.id)
-            val ids = (listOf(bm) + (node?.let { BookmarkTree.descendants(it).map { d -> d.bookmark } } ?: emptyList()))
-                .map { it.id }
+            val node = BookmarkTree.find(tree, id)
+            val ids = listOf(id) + (node?.let { BookmarkTree.descendants(it).map { d -> d.bookmark.id } } ?: emptyList())
             ids.forEach { db.bookmarkDao().deleteById(it) }
         } else {
-            db.bookmarkDao().deleteById(bm.id)
+            db.bookmarkDao().deleteById(id)
         }
     }
+
+    suspend fun delete(bm: Bookmark) = deleteById(bm.id)
 
     suspend fun descendantsOf(folderId: Long): List<Long> {
         val tree = BookmarkTree.buildTree(db.bookmarkDao().all())

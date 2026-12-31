@@ -43,7 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,7 +80,11 @@ fun BookmarksScreen(
     val scope = rememberCoroutineScope()
     var folderStack by remember { mutableStateOf(listOf(Bookmark.ROOT_ID)) }
     val currentFolder = folderStack.last()
-    val children by vm.app.bookmarks.children(currentFolder).collectAsState(initial = emptyList())
+    // remember() the flow: building a fresh Room flow on every recomposition
+    // made the collector restart and reset to emptyList() constantly, which
+    // flickered the list and made actions such as Delete appear not to work.
+    val childrenFlow = remember(currentFolder) { vm.app.bookmarks.children(currentFolder) }
+    val children by childrenFlow.collectAsStateWithLifecycle(emptyList())
 
     var showSearch by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -395,7 +399,9 @@ fun BookmarksScreen(
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        vm.app.bookmarks.delete(bm)
+                        runCatching { vm.app.bookmarks.delete(bm) }
+                        allBookmarks = runCatching { vm.app.bookmarks.allList() }.getOrDefault(emptyList())
+                        message = context.getString(R.string.bookmark_deleted)
                         confirmDelete = null
                     }
                 }) { Text(stringResource(R.string.delete)) }
