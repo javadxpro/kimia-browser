@@ -25,6 +25,8 @@ echo "$STUBS" >> "$OUT/sources.txt"
 
 "$KOTLINC" @"$OUT/sources.txt" -d "$OUT/classes"
 "$KOTLINC" -cp "$OUT/classes" -d "$OUT/classes" tests/CoreTests.kt
+"$KOTLINC" -cp "$OUT/classes" -d "$OUT/classes" tests/RootCoreTests.kt
 
 KOTLIN_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v "$KOTLINC")")")")"
 java -cp "$OUT/classes:$KOTLIN_HOME/lib/kotlin-stdlib.jar" org.kimia.browser.tests.CoreTestsKt
+java -cp "$OUT/classes:$KOTLIN_HOME/lib/kotlin-stdlib.jar" org.kimia.browser.tests.RootCoreTestsKt

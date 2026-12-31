@@ -17,6 +17,8 @@ import org.kimia.browser.data.repo.SiteSettingsRepository
 import org.kimia.browser.data.repo.TabRepository
 import org.kimia.browser.data.repo.TranslationRepository
 import org.kimia.browser.download.DownloadEngine
+import org.kimia.browser.root.RootConfigStore
+import org.kimia.browser.root.RootEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,6 +47,10 @@ class KimiaApplication : Application() {
     val translations: TranslationRepository by lazy { TranslationRepository(database) }
     val blocker: BlockerRepository by lazy { BlockerRepository(database) }
     val downloadEngine: DownloadEngine by lazy { DownloadEngine(this, downloads) }
+
+    /** Advanced Root Extension (optional; inert unless enabled by the user). */
+    val rootConfigStore: RootConfigStore by lazy { RootConfigStore(this) }
+    val rootEngine: RootEngine by lazy { RootEngine(this) }
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

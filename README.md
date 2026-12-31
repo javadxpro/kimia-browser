@@ -63,6 +63,16 @@ Security, Website Settings, Downloads, Reading, Translation, Content
 Protection, Accessibility, Storage, About) are fully wired to behavior —
 there are no decorative settings. A reset-to-defaults option is provided.
 
+- **Advanced Root Extension (optional)** — Settings → Advanced → Root
+  Extensions: capability detection (Magisk/generic su, SELinux, kernel,
+  firewall), system-wide hosts blocking, firewall IP rules, DNS/proxy
+  control, certificate manager, root-assisted encrypted backups, process
+  profiles, system inspection and per-rule automation. Root is off until
+  you enable it, every module is authorized separately, commands exist only
+  as a validated registry (no free-form shell, no WebView access), changes
+  are logged and reversible, and the browser works normally without root.
+  Details: [`docs/ROOT_EXTENSION.md`](docs/ROOT_EXTENSION.md).
+
 ## Building
 
 Requirements: JDK 17, Android SDK 35, Gradle 8.7 (wrapper included).
@@ -135,11 +145,13 @@ app/src/main/java/org/kimia/browser/
 
 ## Testing
 
-- Pure-Kotlin core tests (89 assertions): `tests/CoreTests.kt`
+- Pure-Kotlin core tests (89 browser assertions + 186 root-extension
+  assertions): `tests/CoreTests.kt`, `tests/RootCoreTests.kt`
   ```bash
   ./tests/run-core-tests.sh   # requires kotlinc on PATH
   ```
-- JUnit unit tests mirroring the core suite: `app/src/test/.../CoreUnitTest.kt`
+- JUnit unit tests mirroring the core suites: `app/src/test/.../CoreUnitTest.kt`,
+  `app/src/test/.../RootCoreUnitTest.kt`
   ```bash
   ./gradlew testDebugUnitTest
   ```
@@ -155,6 +167,10 @@ app/src/main/java/org/kimia/browser/
 - Encrypted backups use an AES-256-GCM key held in the Android Keystore;
   such backups can only be restored on the same device.
 - Auto-backup rules exclude WebView storage and caches.
+
+- Root operations (when the optional Root Extension is enabled) are
+  validated against a strict registry, never reachable from web content,
+  and written to a local audit log that never leaves the device.
 
 ## License
 

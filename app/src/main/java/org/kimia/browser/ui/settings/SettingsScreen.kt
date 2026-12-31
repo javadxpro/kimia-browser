@@ -57,6 +57,7 @@ import org.kimia.browser.R
 import org.kimia.browser.core.settings.BrowserSettings
 import org.kimia.browser.core.url.UrlUtils
 import org.kimia.browser.ui.browser.BrowserViewModel
+import org.kimia.browser.ui.root.RootHubScreen
 import org.kimia.browser.ui.components.KimiaIconButton
 import org.kimia.browser.ui.theme.ACCENTS
 
@@ -76,6 +77,7 @@ private val SECTIONS = listOf(
     SectionInfo("protection", R.string.sec_content_protection, Icons.Filled.Shield),
     SectionInfo("accessibility", R.string.sec_accessibility, Icons.Filled.Accessibility),
     SectionInfo("storage", R.string.sec_storage, Icons.Filled.Storage),
+    SectionInfo("advanced", R.string.sec_advanced, Icons.Filled.Tune),
     SectionInfo("about", R.string.sec_about, Icons.Filled.MoreVert)
 )
 
@@ -103,6 +105,8 @@ fun SettingsScreen(
         "protection" -> ContentProtectionSection(vm, back)
         "accessibility" -> AccessibilitySection(vm, back)
         "storage" -> StorageSection(vm, back)
+        "advanced" -> AdvancedSection(vm, back) { section = "root" }
+        "root" -> RootHubScreen(browserVm = vm, onBack = back)
         "about" -> AboutSection(vm, back)
         else -> SettingsRoot(vm, onBack) { section = it }
     }
@@ -567,4 +571,24 @@ private fun clipboardLabel(v: String) = when (v) {
 @Composable
 private fun SectionCard(title: String? = null, content: @Composable () -> Unit) {
     org.kimia.browser.ui.components.SectionCard(title = title, content = content)
+}
+
+// =============================================================== Advanced
+
+@Composable
+private fun AdvancedSection(vm: BrowserViewModel, onBack: () -> Unit, onOpenRoot: () -> Unit) {
+    @Suppress("UNUSED_EXPRESSION") vm
+    SettingsScaffold(title = stringResource(R.string.sec_advanced), onBack = onBack) {
+        item {
+            SectionCard {
+                ActionRow(
+                    stringResource(R.string.root_extensions),
+                    "Optional root modules: network, privacy, certificates, backup, processes, automation and diagnostics. The browser works normally without root."
+                ) { onOpenRoot() }
+            }
+        }
+        item {
+            InfoTextRow("Root features are modular and off until you enable them. Nothing here runs from web content, and every operation is validated, logged and reversible where possible.")
+        }
+    }
 }

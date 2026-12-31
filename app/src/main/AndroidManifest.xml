@@ -15,6 +15,11 @@
     <!-- Download completion notifications (runtime permission on API 33+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Root Extension automation: evaluate schedulable rules after boot.
+         The receiver accepts no commands/extras; it only re-runs the same
+         gated, user-authorized operations the Settings UI can trigger. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!-- Foreground service that hosts the download engine while the UI is gone -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -98,6 +103,23 @@
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:windowSoftInputMode="stateAlwaysHidden"
             tools:replace="android:theme, android:screenOrientation" />
+
+        <!-- Root Extension: boot evaluation + scheduled rule alarms.
+             Neither receiver executes external input; both delegate to the
+             gated root engine after checking the user's configuration. -->
+        <receiver
+            android:name=".root.RootBootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".root.RootAlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <!-- Hosts the in-process download engine -->
         <service

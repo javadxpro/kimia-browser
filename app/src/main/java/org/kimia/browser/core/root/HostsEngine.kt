@@ -1,0 +1,192 @@
+package org.kimia.browser.core.root
+
+/**
+ * Builds, parses and merges Android `/etc/hosts` content.
+ *
+ * The generated file always keeps the essential local entries
+ * (`127.0.0.1 localhost`, wide-area/broadcast entries Android ships with)
+ * and applies, in order: system defaults, user custom entries, blocked
+ * domains (`0.0.0.0 <domain>`), tracker presets and the allowlist (allowed
+ * domains always win — they are emitted as their resolved/public form is NOT
+ * attempted; instead the allowlist simply removes the domain from the block
+ * output, which is the only safe generic behaviour without DNS knowledge).
+ *
+ * Every line is validated with [RootValidator]; invalid entries are reported
+ * to the caller instead of being silently written to a system file.
+ */
+object HostsEngine {
+
+    /** Essential entries every generated hosts file starts with. */
+    val BASE_LINES: List<String> = listOf(
+        "127.0.0.1 localhost",
+        "255.255.255.255 broadcasthost",
+        "::1 ip6-localhost",
+        "fe00::0 ip6-localnet",
+        "ff02::1 ip6-allnodes",
+        "ff02::2 ip6-allrouters"
+    )
+
+    /** Small built-in tracker/advertising preset (domains, not a filter list). */
+    val PRESET_BLOCKED_DOMAINS: List<String> = listOf(
+        "doubleclick.net",
+        "googleadservices.com",
+        "googlesyndication.com",
+        "adservice.google.com",
+        "stats.g.doubleclick.net",
+        "graph.facebook.com",
+        "connect.facebook.net",
+        "analytics.twitter.com",
+        "ads.yahoo.com",
+        "adsystem.amazon.com",
+        "ad.doubleclick.net",
+        "www.google-analytics.com",
+        "ssl.google-analytics.com",
+        "bat.bing.com",
+        "clarity.ms",
+        "hotjar.com",
+        "scorecardresearch.com",
+        "tpc.googlesyndication.com",
+        "pagead2.googlesyndication.com",
+        "adservice.google.co.uk"
+    )
+
+    data class ParseResult(
+        val entries: List<Pair<String, String>>,   // ip -> first name
+        val blockedDomains: List<String>,          // names mapped to 0.0.0.0 / 127.0.0.1 by us
+        val invalidLines: Int
+    )
+
+    /**
+     * Splits a free-form domain list (spaces, commas, semicolons or newlines)
+     * into normalized, valid domains. Invalid tokens are returned separately
+     * so the UI can show exactly what was rejected.
+     */
+    fun parseDomainList(raw: String): Pair<List<String>, List<String>> {
+        val valid = LinkedHashSet<String>()
+        val invalid = mutableListOf<String>()
+        raw.split(Regex("[\\s,;]+")).forEach { token ->
+            val t = token.trim()
+            if (t.isEmpty() || t.startsWith("#")) return@forEach
+            val normalized = RootValidator.normalizeDomain(t)
+            if (normalized != null) valid.add(normalized) else invalid.add(t)
+        }
+        return valid.toList() to invalid
+    }
+
+    /** Parses raw hosts-file text, tolerating comments and blank lines. */
+    fun parseHosts(text: String): ParseResult {
+        val entries = mutableListOf<Pair<String, String>>()
+        val blocked = mutableListOf<String>()
+        var invalid = 0
+        text.lineSequence().forEach { rawLine ->
+            val line = rawLine.substringBefore('#').trim()
+            if (line.isEmpty()) return@forEach
+            val parts = line.split(Regex("\\s+"))
+            if (parts.size < 2 || !RootValidator.isValidIp(parts[0])) {
+                invalid++
+                return@forEach
+            }
+            val ip = parts[0]
+            parts.drop(1).forEach { name ->
+                if (RootValidator.isValidDomain(name)) {
+                    entries.add(ip to name)
+                    if (ip == "0.0.0.0" || ip == "127.0.0.1") blocked.add(name)
+                } else {
+                    invalid++
+                }
+            }
+        }
+        return ParseResult(entries, blocked, invalid)
+    }
+
+    /**
+     * Builds the complete hosts file content.
+     *
+     * @param blocked user blocked domains (already normalized or raw — raw is
+     *                re-validated here and dropped when invalid)
+     * @param allowed domains that must never appear as blocked
+     * @param customLines extra validated `ip name` lines from the user
+     * @param includePreset adds [PRESET_BLOCKED_DOMAINS]
+     */
+    fun buildHostsFile(
+        blocked: Collection<String>,
+        allowed: Collection<String>,
+        customLines: Collection<String> = emptyList(),
+        includePreset: Boolean = true,
+        existingContent: String? = null
+    ): String {
+        val allow = allowed.mapNotNull { RootValidator.normalizeDomain(it) }.toSet()
+        val block = LinkedHashSet<String>()
+        if (includePreset) block.addAll(PRESET_BLOCKED_DOMAINS)
+        blocked.forEach { d -> RootValidator.normalizeDomain(d)?.let { block.add(it) } }
+        // Allowlist always wins over blocking.
+        block.removeAll(allow)
+
+        val lines = mutableListOf<String>()
+        lines.add("# Generated by KIMIA Browser Root Extension")
+        lines.add("# <generated-at:${System.currentTimeMillis()}>")
+        lines.addAll(BASE_LINES)
+
+        // Preserve manual entries from the current file so device-specific
+        // mappings survive regeneration — except the previously generated
+        // KIMIA block section, which is rebuilt below (stale domains from an
+        // older list must not linger).
+        if (existingContent != null) {
+            var inKimiaBlockSection = false
+            val baseNames = BASE_LINES.map { l -> l.substringAfter(' ') }.toSet()
+            existingContent.lineSequence().forEach { rawLine ->
+                val trimmed = rawLine.trim()
+                if (trimmed.contains("# KIMIA blocked domains")) {
+                    inKimiaBlockSection = true
+                    return@forEach
+                }
+                if (inKimiaBlockSection) return@forEach
+                val line = rawLine.substringBefore('#').trim()
+                if (line.isEmpty()) return@forEach
+                val parts = line.split(Regex("\\s+"))
+                if (parts.size < 2 || !RootValidator.isValidIp(parts[0])) return@forEach
+                parts.drop(1).filter { name ->
+                    RootValidator.isValidDomain(name) &&
+                        name.lowercase() !in baseNames &&
+                        !(parts[0] == "0.0.0.0" && name.lowercase() in block)
+                }.forEach { name -> lines.add("${parts[0]} ${name.lowercase()}") }
+            }
+        }
+
+        // User custom lines, strictly validated.
+        customLines.forEach { raw ->
+            val line = raw.substringBefore('#').trim()
+            if (line.isEmpty()) return@forEach
+            val parts = line.split(Regex("\\s+"))
+            if (parts.size >= 2 && RootValidator.isValidIp(parts[0]) &&
+                parts.drop(1).all { RootValidator.isValidDomain(it) }
+            ) {
+                // An allowlisted name must not be re-blocked through custom lines.
+                val names = parts.drop(1).filter { it.lowercase() !in allow }
+                if (names.isNotEmpty()) lines.add((listOf(parts[0]) + names).joinToString(" "))
+            }
+        }
+
+        if (block.isNotEmpty()) {
+            lines.add("")
+            lines.add("# KIMIA blocked domains")
+            block.sorted().forEach { lines.add("0.0.0.0 $it") }
+        }
+        return lines.joinToString("\n") + "\n"
+    }
+
+    /** Imports a hosts/list text: returns normalized domains found in it. */
+    fun importDomainsFromText(text: String): List<String> {
+        val fromHosts = parseHosts(text).blockedDomains
+        val (fromList, _) = parseDomainList(text)
+        return (fromHosts + fromList).mapNotNull { RootValidator.normalizeDomain(it) }
+            .distinct()
+    }
+
+    /** Serializes a domain list for export/backup (stable, sorted). */
+    fun exportDomains(domains: Collection<String>): String =
+        domains.mapNotNull { RootValidator.normalizeDomain(it) }.sorted().joinToString("\n")
+
+    /** SHA-256 of hosts content, used to detect whether anything changed. */
+    fun contentHash(content: String): String = RootCrypto.sha256Hex(content.toByteArray(Charsets.UTF_8))
+}

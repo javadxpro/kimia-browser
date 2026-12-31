@@ -142,4 +142,32 @@
     <string name="close">بستن</string>
     <string name="undo">واگرد</string>
     <string name="deny">رد کردن</string>
+
+    <!-- افزونهٔ پیشرفتهٔ Root -->
+    <string name="sec_advanced">پیشرفته</string>
+    <string name="root_extensions">افزونه‌های Root</string>
+    <string name="root_dashboard">داشبورد Root</string>
+    <string name="root_network">موتور شبکه</string>
+    <string name="root_privacy">موتور حریم خصوصی</string>
+    <string name="root_certificates">مدیر گواهی‌ها</string>
+    <string name="root_downloads">موتور دانلود</string>
+    <string name="root_backup">پشتیبان‌گیری و بازیابی</string>
+    <string name="root_permissions">مدیر مجوزها</string>
+    <string name="root_process">مدیر پردازش</string>
+    <string name="root_system">مدیر سیستم</string>
+    <string name="root_automation">موتور خودکارسازی</string>
+    <string name="root_diagnostics">عیب‌یابی Root</string>
+    <string name="root_history">تاریخچهٔ عملیات</string>
+    <string name="root_request">درخواست Root</string>
+    <string name="root_refresh">به‌روزرسانی تشخیص</string>
+    <string name="root_rollback_last">بازگردانی آخرین تغییر</string>
+    <string name="root_status_supported">پشتیبانی می‌شود</string>
+    <string name="root_status_unsupported">پشتیبانی نمی‌شود</string>
+    <string name="root_status_permission">نیازمند مجوز</string>
+    <string name="root_status_partial">پشتیبانی جزئی</string>
+    <string name="root_status_error">خطا</string>
+    <string name="root_granted">Root اعطا شده است</string>
+    <string name="root_not_granted">Root اعطا نشده است</string>
+    <string name="root_not_detected">Root شناسایی نشد؛ مرورگر بدون Root به‌طور عادی کار می‌کند.</string>
+    <string name="root_confirm_destructive">برخی عملیات وضعیت سیستم را تغییر می‌دهند. آن‌ها ثبت می‌شوند و در صورت امکان قابل بازگشت‌اند و هرگز از محتوای وب فعال نمی‌شوند.</string>
 </resources>
