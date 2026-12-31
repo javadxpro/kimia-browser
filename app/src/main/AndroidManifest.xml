@@ -97,7 +97,7 @@
             android:stateNotNeeded="true"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:windowSoftInputMode="stateAlwaysHidden"
-            tools:replace="android:theme" />
+            tools:replace="android:theme, android:screenOrientation" />
 
         <!-- Hosts the in-process download engine -->
         <service
