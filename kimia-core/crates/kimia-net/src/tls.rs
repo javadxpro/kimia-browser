@@ -1365,6 +1365,19 @@ mod tests {
     }
 
     #[test]
+    fn alpn_extension_parse() {
+        // EE body: extensions len + [other ext][alpn ext "h2"]
+        let mut body = vec![0u8, 11];
+        body.extend_from_slice(&[0, 43, 0, 2, 0x03, 0x04]); // supported_versions-ish filler
+        body.extend_from_slice(&[0, 16, 0, 3, 2, b'h', b'2']);
+        assert_eq!(parse_alpn_extension(&body).as_deref(), Some("h2"));
+        // No ALPN ext.
+        let mut body2 = vec![0u8, 6];
+        body2.extend_from_slice(&[0, 43, 0, 2, 0x03, 0x04]);
+        assert_eq!(parse_alpn_extension(&body2), None);
+    }
+
+    #[test]
     fn client_hello_shape() {
         let config = TlsConfig {
             roots: vec![],
@@ -1952,10 +1965,20 @@ mod tests {
             tls.read_to_end(&mut buf)
                 .unwrap_or_else(|e| panic!("live: read failed: {e}"));
             let text = String::from_utf8_lossy(&buf);
-            text.split_whitespace()
+            let parsed = text
+                .split_whitespace()
                 .nth(1)
                 .and_then(|sp| sp.parse::<u16>().ok())
-                .unwrap_or(0)
+                .unwrap_or(0);
+            if parsed == 0 {
+                panic!(
+                    "live: unparseable response (alpn={:?}, len={}, start={:?})",
+                    tls.negotiated_alpn(),
+                    buf.len(),
+                    String::from_utf8_lossy(&buf[..buf.len().min(48)])
+                );
+            }
+            parsed
         }
     }
 
