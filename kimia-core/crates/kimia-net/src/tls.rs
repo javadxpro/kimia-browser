@@ -1209,23 +1209,29 @@ fn parse_alpn_extension(body: &[u8]) -> Option<String> {
             return None;
         }
         if etype == 16 && elen >= 1 {
-            let plen = body[pos] as usize;
-            if plen > 0 && 1 + plen <= elen {
-                if let Ok(s) = String::from_utf8(body[pos + 1..pos + 1 + plen].to_vec()) {
-                    if s.bytes().all(|b| (32..127).contains(&b)) {
-                        return Some(s);
-                    }
-                }
-            }
-            // Diagnostic fallback: surface the raw EE bytes via
-            // the negotiated-ALPN string (removed once verified).
-            let hex: String = body[..body.len().min(64)]
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            return Some(format!("ee:{hex}"));
+            return parse_alpn_data(&body[pos..pos + elen]);
         }
         pos += elen;
+    }
+    None
+}
+
+/// Parses the selected protocol name from an ALPN extension
+/// value. The canonical form is a ProtocolNameList
+/// ([len][name]...); some stacks additionally frame it with a
+/// leading zero byte and/or a u16 list length, so a few
+/// starting offsets are tried and the name must be printable
+/// ASCII consuming the rest of the value exactly.
+fn parse_alpn_data(data: &[u8]) -> Option<String> {
+    for off in 0..data.len().min(4) {
+        let plen = data[off] as usize;
+        if plen == 0 || off + 1 + plen != data.len() {
+            continue;
+        }
+        let name = &data[off + 1..off + 1 + plen];
+        if name.iter().all(|b| (32..127).contains(b)) {
+            return String::from_utf8(name.to_vec()).ok();
+        }
     }
     None
 }
@@ -1381,6 +1387,12 @@ mod tests {
         body.extend_from_slice(&[0, 43, 0, 2, 0x03, 0x04]); // supported_versions-ish filler
         body.extend_from_slice(&[0, 16, 0, 3, 2, b'h', b'2']);
         assert_eq!(parse_alpn_extension(&body).as_deref(), Some("h2"));
+        // Observed framing: empty type-0 extension first, then
+        // ALPN data 00 03 02 'h' '2'.
+        let mut body3 = vec![0u8, 13];
+        body3.extend_from_slice(&[0, 0, 0, 0]);
+        body3.extend_from_slice(&[0, 16, 0, 5, 0, 3, 2, b'h', b'2']);
+        assert_eq!(parse_alpn_extension(&body3).as_deref(), Some("h2"));
         // No ALPN ext.
         let mut body2 = vec![0u8, 6];
         body2.extend_from_slice(&[0, 43, 0, 2, 0x03, 0x04]);
