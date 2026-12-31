@@ -948,7 +948,7 @@ impl<'a> Ctx<'a> {
                 definite_h,
                 ambient_floats,
             )
-        } else if style.display == Display::Flex {
+        } else if matches!(style.display, Display::Flex | Display::InlineFlex) {
             self.layout_flex(
                 node,
                 style,
