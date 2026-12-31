@@ -1212,22 +1212,13 @@ mod cert_tests {
             .expect("chain verifies");
         assert_eq!(leaf.common_name.as_deref(), Some("example.test"));
         verify_certificate_chain(&presented, &anchors, "www.example.test", 1767225600).unwrap();
-        assert_eq!(
-            verify_certificate_chain(&presented, &anchors, "evil.test", 1767225600),
-            Err(CertError::HostnameMismatch)
-        );
-        assert_eq!(
-            verify_certificate_chain(&presented, &[], "example.test", 1767225600),
-            Err(CertError::UntrustedChain)
-        );
+        assert_eq!(verify_certificate_chain(&presented, &anchors, "evil.test", 1767225600).err(), Some(CertError::HostnameMismatch));
+        assert_eq!(verify_certificate_chain(&presented, &[], "example.test", 1767225600).err(), Some(CertError::UntrustedChain));
         let mut bad = unhex(LEAF_DER_HEX);
         let last = bad.len() - 1;
         bad[last] ^= 1;
         let presented_bad = vec![bad, unhex(INT_DER_HEX)];
-        assert_eq!(
-            verify_certificate_chain(&presented_bad, &anchors, "example.test", 1767225600),
-            Err(CertError::BadSignature)
-        );
+        assert_eq!(verify_certificate_chain(&presented_bad, &anchors, "example.test", 1767225600).err(), Some(CertError::BadSignature));
     }
 
     #[test]
