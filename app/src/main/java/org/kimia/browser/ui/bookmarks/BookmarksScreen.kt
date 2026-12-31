@@ -300,6 +300,7 @@ fun BookmarksScreen(
                             }
                         }
                     }
+                    }
                 }
             }
         }
@@ -431,7 +432,6 @@ fun BookmarksScreen(
                                 }
                             }
                         }
-                    }
                     }
                 }
             },
