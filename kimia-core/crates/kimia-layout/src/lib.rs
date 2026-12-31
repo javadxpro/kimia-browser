@@ -756,7 +756,9 @@ mod tests {
             tag: &str,
             out: &mut Vec<&'a LayoutBox>,
         ) {
-            if doc.element_name(b.node) == Some(tag) {
+            // Element boxes only: text fragments also carry the
+            // container's node id and must not be counted here.
+            if b.kind != BoxKind::Text && doc.element_name(b.node) == Some(tag) {
                 out.push(b);
             }
             for c in &b.children {
@@ -867,7 +869,7 @@ mod tests {
         let (doc, root) = lay("<h1>Title</h1>", 800.0);
         let h1 = named(&doc, &root, "h1")[0];
         // font 32px, margin-top .67em = 21.44, line height 38.4.
-        assert!(close(h1.font_size, 32.0));
+        assert!(close(h1.font_size, 32.0), "h1 font {}", h1.font_size);
         assert!(close(h1.rect.y, 29.44), "{}", h1.rect.y);
         assert!(close(h1.rect.height, 38.4), "{}", h1.rect.height);
     }
