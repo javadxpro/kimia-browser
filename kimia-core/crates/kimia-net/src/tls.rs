@@ -349,6 +349,7 @@ pub struct TlsStream<S: Read + Write> {
     resumption_secret: Vec<u8>,
     session_hash: SuiteHash,
     psk_resumed: bool,
+    alpn: Option<String>,
 }
 
 impl<S: Read + Write> TlsStream<S> {
@@ -376,9 +377,15 @@ impl<S: Read + Write> TlsStream<S> {
             resumption_secret: Vec::new(),
             session_hash: SuiteHash::Sha256,
             psk_resumed: false,
+            alpn: None,
         };
         tls.handshake(config)?;
         Ok(tls)
+    }
+
+    /// ALPN protocol negotiated in EncryptedExtensions, if any.
+    pub fn negotiated_alpn(&self) -> Option<&str> {
+        self.alpn.as_deref()
     }
 
     fn handshake(&mut self, config: &TlsConfig) -> Result<(), TlsError> {
@@ -494,7 +501,8 @@ impl<S: Read + Write> TlsStream<S> {
             let (msg_type, body, raw) = self.next_hs_message()?;
             match msg_type {
                 8 => {
-                    // EncryptedExtensions: nothing required.
+                    // EncryptedExtensions: capture ALPN.
+                    self.alpn = parse_alpn_extension(&body);
                 }
                 11 => {
                     if psk_accepted {
@@ -1054,8 +1062,10 @@ fn build_client_hello(
     ext(&mut exts, 51, &share_list);
     // psk_key_exchange_modes: psk_dhe_ke
     ext(&mut exts, 45, &[0x01, 0x01]);
-    // alpn: http/1.1
+    // alpn: h2 first, then http/1.1
     let mut alpn: Vec<u8> = Vec::new();
+    alpn.push(2);
+    alpn.extend_from_slice(b"h2");
     alpn.push(8);
     alpn.extend_from_slice(b"http/1.1");
     let mut alpn_list: Vec<u8> = Vec::new();
@@ -1180,6 +1190,34 @@ fn parse_server_hello(
         return Err(TlsError::Protocol("TLS 1.3 not negotiated"));
     }
     Ok((random, server_pub, suite, selected_identity))
+}
+
+/// Extracts the negotiated protocol from an
+/// EncryptedExtensions body (first ALPN entry).
+fn parse_alpn_extension(body: &[u8]) -> Option<String> {
+    if body.len() < 2 {
+        return None;
+    }
+    let total = u16::from_be_bytes([body[0], body[1]]) as usize;
+    let end = (2 + total).min(body.len());
+    let mut pos = 2usize;
+    while pos + 4 <= end {
+        let etype = u16::from_be_bytes([body[pos], body[pos + 1]]);
+        let elen = u16::from_be_bytes([body[pos + 2], body[pos + 3]]) as usize;
+        pos += 4;
+        if pos + elen > end {
+            return None;
+        }
+        if etype == 16 && elen >= 1 {
+            let plen = body[pos] as usize;
+            if 1 + plen <= elen {
+                return String::from_utf8(body[pos + 1..pos + 1 + plen].to_vec()).ok();
+            }
+            return None;
+        }
+        pos += elen;
+    }
+    None
 }
 
 fn parse_certificate_message(body: &[u8]) -> Result<Vec<Vec<u8>>, TlsError> {
@@ -1317,6 +1355,7 @@ mod tests {
             resumption_secret: Vec::new(),
             session_hash: SuiteHash::Sha256,
             psk_resumed: false,
+            alpn: None,
         };
         let (ctype, rheader, body) = tls.read_raw_record().unwrap();
         assert_eq!(ctype, CT_APPLICATION);
@@ -1883,6 +1922,43 @@ mod tests {
         handle.join().unwrap();
     }
 
+    /// One live GET /robots.txt round-trip; works over HTTP/1.1
+    /// or HTTP/2 depending on the negotiated ALPN. Returns the
+    /// HTTP status code (0 when unparseable).
+    fn live_roundtrip(stream: TcpStream, config: &TlsConfig) -> u16 {
+        let mut tls = match TlsStream::connect(stream, config) {
+            Ok(s) => s,
+            Err(e) => panic!("live: handshake failed: {e}"),
+        };
+        if tls.negotiated_alpn() == Some("h2") {
+            let mut conn = crate::h2::H2Connection::new(tls).expect("live: h2 connect");
+            let (status, _, _) = conn
+                .request(
+                    "GET",
+                    "https",
+                    "github.com",
+                    "/robots.txt",
+                    &[("user-agent".to_string(), "KIMIA-test".to_string())],
+                    &[],
+                )
+                .expect("live: h2 request");
+            status
+        } else {
+            tls.write_all(
+                b"GET /robots.txt HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\nUser-Agent: KIMIA-test\r\n\r\n",
+            )
+            .unwrap_or_else(|e| panic!("live: write failed: {e}"));
+            let mut buf = Vec::new();
+            tls.read_to_end(&mut buf)
+                .unwrap_or_else(|e| panic!("live: read failed: {e}"));
+            let text = String::from_utf8_lossy(&buf);
+            text.split_whitespace()
+                .nth(1)
+                .and_then(|sp| sp.parse::<u16>().ok())
+                .unwrap_or(0)
+        }
+    }
+
     /// Live end-to-end check against github.com. Skipped silently
     /// when the environment cannot reach the host (offline CI);
     /// when reachable, the full handshake + certificate chain
@@ -1915,22 +1991,10 @@ mod tests {
             now_unix: now_unix(),
             sessions: Some(cache.clone()),
         };
-        let mut tls = match TlsStream::connect(stream, &config) {
-            Ok(s) => s,
-            Err(e) => panic!("live: handshake failed: {e}"),
-        };
-        tls.write_all(
-            b"GET /robots.txt HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\nUser-Agent: KIMIA-test\r\n\r\n",
-        )
-        .unwrap_or_else(|e| panic!("live: write failed: {e}"));
-        let mut buf = Vec::new();
-        tls.read_to_end(&mut buf)
-            .unwrap_or_else(|e| panic!("live: read failed: {e}"));
-        let text = String::from_utf8_lossy(&buf);
+        let status = live_roundtrip(stream, &config);
         assert!(
-            text.starts_with("HTTP/"),
-            "expected an HTTP response, got: {}",
-            &text[..text.len().min(80)]
+            (200..300).contains(&status),
+            "expected a 2xx HTTP response, got status {status}"
         );
 
         // If the server issued a ticket (captured while reading
@@ -1958,22 +2022,10 @@ mod tests {
                     now_unix: now_unix(),
                     sessions: Some(cache.clone()),
                 };
-                let mut tls2 = match TlsStream::connect(stream2, &config2) {
-                    Ok(s) => s,
-                    Err(e) => panic!("live resumption attempt failed: {e}"),
-                };
-                tls2.write_all(
-                    b"GET /robots.txt HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\nUser-Agent: KIMIA-test\r\n\r\n",
-                )
-                .unwrap_or_else(|e| panic!("live: write failed: {e}"));
-                let mut buf2 = Vec::new();
-                tls2.read_to_end(&mut buf2)
-                    .unwrap_or_else(|e| panic!("live: read failed: {e}"));
-                let text2 = String::from_utf8_lossy(&buf2);
+                let status2 = live_roundtrip(stream2, &config2);
                 assert!(
-                    text2.starts_with("HTTP/"),
-                    "expected an HTTP response on resumption attempt, got: {}",
-                    &text2[..text2.len().min(80)]
+                    (200..300).contains(&status2),
+                    "expected a 2xx HTTP response on resumption attempt, got status {status2}"
                 );
             }
         }

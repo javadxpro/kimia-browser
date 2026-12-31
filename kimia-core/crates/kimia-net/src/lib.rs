@@ -51,10 +51,13 @@ mod brotli;
 mod certs;
 mod cookies;
 mod crypto;
+mod h2;
+mod hpack_tables;
 mod inflate;
 pub mod tls;
 
 pub use cookies::{Cookie, CookieJar};
+pub use h2::{H2Connection, H2Error};
 pub use tls::{SessionCache, TlsConfig, TlsStream};
 
 /// User-Agent advertised by this client. Deliberately minimal: it
@@ -524,12 +527,7 @@ impl TcpTransport {
         self
     }
 
-    fn connect_buffered(
-        &self,
-        host: &str,
-        port: u16,
-        use_tls: bool,
-    ) -> Result<BufferedConn, NetError> {
+    fn connect_tcp(&self, host: &str, port: u16) -> Result<TcpStream, NetError> {
         let stream = TcpStream::connect((host, port))
             .map_err(|e| NetError::Transport(e.to_string()))?;
         stream
@@ -538,25 +536,67 @@ impl TcpTransport {
         stream
             .set_write_timeout(Some(self.timeout))
             .map_err(|e| NetError::Transport(e.to_string()))?;
+        Ok(stream)
+    }
+
+    fn connect_tls(&self, host: &str, port: u16) -> Result<TlsStream<TcpStream>, NetError> {
+        let stream = self.connect_tcp(host, port)?;
+        // One process-wide session cache so tickets issued
+        // on earlier connections can resume later ones.
+        static TLS_SESSIONS: std::sync::OnceLock<SessionCache> =
+            std::sync::OnceLock::new();
+        let config = TlsConfig {
+            roots: self.tls_roots.clone(),
+            server_name: host.to_string(),
+            now_unix: tls::now_unix(),
+            sessions: Some(TLS_SESSIONS.get_or_init(SessionCache::new).clone()),
+        };
+        TlsStream::connect(stream, &config)
+            .map_err(|e| NetError::Transport(e.to_string()))
+    }
+
+    fn connect_buffered(
+        &self,
+        host: &str,
+        port: u16,
+        use_tls: bool,
+    ) -> Result<BufferedConn, NetError> {
         let boxed: Box<dyn ReadWrite> = if use_tls {
-            // One process-wide session cache so tickets issued
-            // on earlier connections can resume later ones.
-            static TLS_SESSIONS: std::sync::OnceLock<SessionCache> =
-                std::sync::OnceLock::new();
-            let config = TlsConfig {
-                roots: self.tls_roots.clone(),
-                server_name: host.to_string(),
-                now_unix: tls::now_unix(),
-                sessions: Some(TLS_SESSIONS.get_or_init(SessionCache::new).clone()),
-            };
-            Box::new(
-                TlsStream::connect(stream, &config)
-                    .map_err(|e| NetError::Transport(e.to_string()))?,
-            )
+            Box::new(self.connect_tls(host, port)?)
         } else {
-            Box::new(stream)
+            Box::new(self.connect_tcp(host, port)?)
         };
         Ok(BufferedConn::new(boxed))
+    }
+
+    /// One structured HTTP/2 round-trip over a fresh TLS
+    /// connection, adapted back to the raw HTTP/1.1 byte format
+    /// `Client::fetch` expects (`parse_response`).
+    fn h2_exchange(
+        tls_stream: TlsStream<TcpStream>,
+        host: &str,
+        port: u16,
+        request: &[u8],
+    ) -> Result<Vec<u8>, NetError> {
+        let (method, target, headers, body) = parse_wire_request(request)
+            .ok_or_else(|| NetError::Transport("bad internal request".to_string()))?;
+        let authority = headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case("host"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| {
+                if port == 443 {
+                    host.to_string()
+                } else {
+                    format!("{host}:{port}")
+                }
+            });
+        let mut conn = H2Connection::new(tls_stream)
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        let (status, resp_headers, resp_body) = conn
+            .request(&method, "https", &authority, &target, &headers, &body)
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        Ok(synthesize_h1_response(status, &resp_headers, &resp_body))
     }
 
     fn take_pooled(&self, key: &ConnKey) -> Option<BufferedConn> {
@@ -653,7 +693,20 @@ impl Transport for TcpTransport {
         let was_pooled = pooled.is_some();
         let mut conn = match pooled {
             Some(c) => c,
-            None => self.connect_buffered(host, port, use_tls)?,
+            None => {
+                if use_tls {
+                    // Fresh TLS connection: if ALPN negotiates
+                    // HTTP/2, use the structured h2 exchange
+                    // instead of the buffered HTTP/1.1 path.
+                    let tls_stream = self.connect_tls(host, port)?;
+                    if tls_stream.negotiated_alpn() == Some("h2") {
+                        return TcpTransport::h2_exchange(tls_stream, host, port, request);
+                    }
+                    BufferedConn::new(Box::new(tls_stream))
+                } else {
+                    self.connect_buffered(host, port, use_tls)?
+                }
+            }
         };
         let mut retries = if was_pooled && safe_method { 1 } else { 0 };
         loop {
@@ -904,6 +957,65 @@ fn build_request(
         out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
     }
     out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(body);
+    out
+}
+
+/// Splits a wire-format HTTP/1.1 request (as built by
+/// `build_request`) into method, target, headers and body for
+/// translation onto HTTP/2.
+fn parse_wire_request(
+    request: &[u8],
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+    let (head_end, body_start) = find_double_crlf(request)?;
+    let head = String::from_utf8_lossy(&request[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let first = lines.next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_string(), value.trim().to_string()));
+        }
+    }
+    Some((method, target, headers, request[body_start..].to_vec()))
+}
+
+/// Renders an HTTP/2 response as HTTP/1.1 wire bytes so the
+/// existing `parse_response` (status, headers, content-encoding
+/// decoding) applies unchanged. Header bytes are sanitized so
+/// a peer cannot inject extra header lines.
+fn synthesize_h1_response(status: u16, headers: &[(String, String)], body: &[u8]) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 {status} Status\r\n").into_bytes();
+    for (name, value) in headers {
+        let lname = name.to_ascii_lowercase();
+        if lname.starts_with(':') {
+            continue;
+        }
+        if matches!(
+            lname.as_str(),
+            "content-length"
+                | "connection"
+                | "keep-alive"
+                | "transfer-encoding"
+                | "upgrade"
+                | "te"
+                | "trailer"
+        ) {
+            continue;
+        }
+        if lname.is_empty() || lname.chars().any(|c| c <= ' ' || c == ':') {
+            continue;
+        }
+        let clean: String = value
+            .chars()
+            .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+            .collect();
+        out.extend_from_slice(format!("{lname}: {clean}\r\n").as_bytes());
+    }
+    out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
     out.extend_from_slice(body);
     out
 }
