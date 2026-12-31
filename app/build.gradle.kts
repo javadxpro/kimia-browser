@@ -102,6 +102,9 @@ dependencies {
     // See flutter_ui/README.md.
     implementation(project(":flutter"))
     debugImplementation(project(":flutter_debug"))
-    profileImplementation(project(":flutter_profile"))
+    // String form: Kotlin DSL accessors are generated before this script
+    // runs, so the custom profile build type has no profileImplementation
+    // accessor yet even though the configuration exists at runtime.
+    add("profileImplementation", project(":flutter_profile"))
     releaseImplementation(project(":flutter_release"))
 }
