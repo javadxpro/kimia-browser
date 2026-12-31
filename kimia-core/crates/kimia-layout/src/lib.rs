@@ -4132,9 +4132,15 @@ mod tests {
                 && (close(r.width, 100.0) || close(r.width, 98.0))))
             .count();
         assert!(borders >= 3, "top strips + bottom: {borders}");
+        // Count only the vertical strips that span the cells'
+        // inner height (table-level outer strips also have
+        // width 1 but are the full table size).
+        let tds = named(&doc, &root, "td");
+        let inner_h = tds[0].rect.height - 2.0;
         let strips = paint
             .iter()
-            .filter(|op| matches!(op, PaintOp::Fill(r, _) if close(r.width, 1.0)))
+            .filter(|op| matches!(op, PaintOp::Fill(r, _) if close(r.width, 1.0)
+                && close(r.height, inner_h)))
             .count();
         assert_eq!(strips, 3, "shared vertical drawn once, strips {strips}");
         let _ = (&doc, named(&doc, &root, "td"));
