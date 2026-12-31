@@ -205,7 +205,6 @@ impl Huffman {
             }
             index += cnt as usize;
             first = (first + cnt) << 1;
-            code <<= 1;
         }
         bad("invalid prefix code in stream")
     }
@@ -1009,11 +1008,7 @@ mod tests {
     fn parse_response_decodes_br() {
         let comp = unhex(HELLO_Q11_COMP);
         let mut raw = format!(
-            "HTTP/1.1 200 OK
-Content-Encoding: br
-Content-Length: {}
-
-",
+            "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: {}\r\n\r\n",
             comp.len()
         )
         .into_bytes();
