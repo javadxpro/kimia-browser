@@ -10,3 +10,9 @@ captures/
 *.apk
 *.aab
 .DS_Store
+
+# Embedded Flutter module (scaffold generated in CI)
+flutter_ui/.android/
+flutter_ui/build/
+flutter_ui/.dart_tool/
+flutter_gen_tmp/

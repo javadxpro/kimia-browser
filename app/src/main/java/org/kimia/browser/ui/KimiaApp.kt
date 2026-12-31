@@ -67,7 +67,7 @@ private enum class Dest {
 }
 
 @Composable
-fun KimiaApp(vm: BrowserViewModel) {
+fun KimiaApp(vm: BrowserViewModel, externalDest: String? = null) {
     val settings by vm.settings.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -93,6 +93,20 @@ fun KimiaApp(vm: BrowserViewModel) {
             backStack = backStack.dropLast(1)
             dest = prev
         }
+    }
+
+    // External navigation requests (e.g. from the embedded Flutter UI via
+    // MainActivity's "kimia_dest" extra). Applied once per distinct value.
+    LaunchedEffect(externalDest) {
+        val target = when (externalDest) {
+            "BOOKMARKS" -> Dest.BOOKMARKS
+            "HISTORY" -> Dest.HISTORY
+            "DOWNLOADS" -> Dest.DOWNLOADS
+            "SETTINGS" -> Dest.SETTINGS
+            "TABS" -> Dest.TABS
+            else -> null
+        }
+        if (target != null) navigate(target)
     }
 
     // ------------------------------------------------------------ WebHost

@@ -57,7 +57,39 @@ jobs:
           sdkmanager --sdk_root="$SDK_ROOT" \
             "platform-tools" \
             "platforms;android-35" \
+            "platforms;android-34" \
             "build-tools;35.0.0"
+
+      - name: Set up Flutter 3.24.5
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+          cache: true
+
+      - name: Prepare embedded Flutter module
+        shell: bash
+        run: |
+          set -e
+          FLUTTER_DIR="$(cd "$(dirname "$(which flutter)")/.." && pwd)"
+          echo "Flutter SDK: $FLUTTER_DIR"
+          flutter --version
+          if [ ! -d flutter_ui/.android ]; then
+            echo "Generating Flutter module scaffolding (.android) with pinned SDK..."
+            flutter create -t module --platforms=android --project-name kimia_ui flutter_gen_tmp
+            cp -r flutter_gen_tmp/.android flutter_ui/.android
+            rm -rf flutter_gen_tmp
+          fi
+          {
+            echo "sdk.dir=$ANDROID_SDK_ROOT"
+            echo "flutter.sdk=$FLUTTER_DIR"
+          } > local.properties
+          flutter precache --android
+          cd flutter_ui
+          flutter pub get
+          cd ..
+          echo "Flutter module scaffold:"
+          ls flutter_ui/.android
 
       - name: Make Gradle wrapper executable
         shell: bash

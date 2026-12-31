@@ -158,6 +158,8 @@
     <!-- Advanced Root Extension -->
     <string name="sec_advanced">Advanced</string>
     <string name="root_extensions">Root Extensions</string>
+    <string name="flutter_lab">Flutter UI Lab</string>
+    <string name="flutter_lab_subtitle">Experimental Flutter interface connected to the Kotlin core via a MethodChannel bridge.</string>
     <string name="root_dashboard">Root Dashboard</string>
     <string name="root_network">Network Engine</string>
     <string name="root_privacy">Privacy Engine</string>

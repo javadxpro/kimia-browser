@@ -1,0 +1,22 @@
+name: kimia_ui
+description: KIMIA Flutter UI module, embedded in the Kotlin Android app
+  (add-to-app). Talks to the Kotlin host through the `kimia/host`
+  MethodChannel — see README.md in this folder.
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  module:
+    androidX: true

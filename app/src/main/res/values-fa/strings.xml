@@ -147,6 +147,8 @@
     <!-- افزونهٔ پیشرفتهٔ Root -->
     <string name="sec_advanced">پیشرفته</string>
     <string name="root_extensions">افزونه‌های Root</string>
+    <string name="flutter_lab">آزمایشگاه رابط Flutter</string>
+    <string name="flutter_lab_subtitle">رابط تجربی Flutter متصل به هسته Kotlin از طریق MethodChannel.</string>
     <string name="root_dashboard">داشبورد Root</string>
     <string name="root_network">موتور شبکه</string>
     <string name="root_privacy">موتور حریم خصوصی</string>

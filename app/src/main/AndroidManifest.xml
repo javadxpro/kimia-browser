@@ -137,5 +137,12 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <activity
+            android:name="org.kimia.browser.ui.flutter.KimiaFlutterActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density|fontScale|layoutDirection|locale|mcc|mnc|navigation|keyboard"
+            android:exported="false"
+            android:theme="@style/Theme.KIMIA"
+            android:windowSoftInputMode="adjustResize" />
+
     </application>
 </manifest>

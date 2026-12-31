@@ -1,4 +1,19 @@
+import java.util.Properties
+
 pluginManagement {
+    // The Flutter Gradle plugin (dev.flutter.flutter-gradle-plugin) ships
+    // inside the Flutter SDK; composite-build it so the embedded Flutter
+    // module (:flutter) can apply it by id. The SDK path comes from
+    // local.properties (flutter.sdk) or the FLUTTER_ROOT env var; CI writes
+    // local.properties before the Gradle steps. See flutter_ui/README.md.
+    val flutterSdkPath = Properties().run {
+        val localProps = rootDir.resolve("local.properties")
+        if (localProps.exists()) load(localProps.inputStream())
+        getProperty("flutter.sdk") ?: System.getenv("FLUTTER_ROOT") ?: ""
+    }
+    if (flutterSdkPath.isNotBlank()) {
+        includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
+    }
     repositories {
         google {
             content {
@@ -20,3 +35,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "KIMIA-Browser"
 include(":app")
+include(":flutter")
+project(":flutter").projectDir = file("flutter_ui/.android")

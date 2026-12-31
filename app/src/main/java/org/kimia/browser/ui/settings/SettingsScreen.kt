@@ -60,6 +60,8 @@ import org.kimia.browser.ui.browser.BrowserViewModel
 import org.kimia.browser.ui.root.RootHubScreen
 import org.kimia.browser.ui.components.KimiaIconButton
 import org.kimia.browser.ui.theme.ACCENTS
+import android.content.Intent
+import org.kimia.browser.ui.flutter.KimiaFlutterActivity
 
 private data class SectionInfo(val key: String, val titleRes: Int, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
@@ -578,6 +580,7 @@ private fun SectionCard(title: String? = null, content: @Composable () -> Unit) 
 @Composable
 private fun AdvancedSection(vm: BrowserViewModel, onBack: () -> Unit, onOpenRoot: () -> Unit) {
     @Suppress("UNUSED_EXPRESSION") vm
+    val context = LocalContext.current
     SettingsScaffold(title = stringResource(R.string.sec_advanced), onBack = onBack) {
         item {
             SectionCard {
@@ -585,6 +588,16 @@ private fun AdvancedSection(vm: BrowserViewModel, onBack: () -> Unit, onOpenRoot
                     stringResource(R.string.root_extensions),
                     "Optional root modules: network, privacy, certificates, backup, processes, automation and diagnostics. The browser works normally without root."
                 ) { onOpenRoot() }
+            }
+        }
+        item {
+            SectionCard {
+                ActionRow(
+                    stringResource(R.string.flutter_lab),
+                    stringResource(R.string.flutter_lab_subtitle)
+                ) {
+                    context.startActivity(Intent(context, KimiaFlutterActivity::class.java))
+                }
             }
         }
         item {

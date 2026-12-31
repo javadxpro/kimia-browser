@@ -95,4 +95,13 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    // Embedded Flutter module (add-to-app). The :flutter project is the
+    // generated flutter_ui/.android library; engine artifacts
+    // (:flutter_debug etc.) come from the Flutter SDK's local repository.
+    // See flutter_ui/README.md.
+    implementation(project(":flutter"))
+    debugImplementation(":flutter_debug:1.0")
+    profileImplementation(":flutter_profile:1.0")
+    releaseImplementation(":flutter_release:1.0")
 }
