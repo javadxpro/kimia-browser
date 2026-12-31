@@ -1880,25 +1880,38 @@ impl<'a> Ctx<'a> {
             .collect();
         let (leftover, container_main) = match definite_h {
             Some(dh) => {
-                let mut bases: Vec<f64> = items.iter().map(|it| it.base).collect();
-                let extras: Vec<f64> = items
-                    .iter()
-                    .map(|it| it.pad_v + 2.0 * it.border + it.mt + it.mb)
-                    .collect();
-                let grows: Vec<f64> = items.iter().map(|it| it.grow).collect();
-                let shrinks: Vec<f64> = items.iter().map(|it| it.shrink).collect();
-                let left = resolve_flex_main(
-                    &mut bases,
-                    &extras,
-                    &grows,
-                    &shrinks,
-                    dh,
-                    gap_row,
-                );
-                for (it, b) in items.iter_mut().zip(bases) {
-                    it.base = b;
+                // Flex each column (flex line) against the full
+                // height; nowrap is the single-column case.
+                let mut single_leftover = 0.0;
+                for col in &columns {
+                    let mut bases: Vec<f64> =
+                        col.iter().map(|&i| items[i].base).collect();
+                    let extras: Vec<f64> = col
+                        .iter()
+                        .map(|&i| {
+                            items[i].pad_v + 2.0 * items[i].border
+                                + items[i].mt + items[i].mb
+                        })
+                        .collect();
+                    let grows: Vec<f64> = col.iter().map(|&i| items[i].grow).collect();
+                    let shrinks: Vec<f64> =
+                        col.iter().map(|&i| items[i].shrink).collect();
+                    let left = resolve_flex_main(
+                        &mut bases,
+                        &extras,
+                        &grows,
+                        &shrinks,
+                        dh,
+                        gap_row,
+                    );
+                    for (k, &i) in col.iter().enumerate() {
+                        items[i].base = bases[k];
+                    }
+                    if col.len() == items.len() {
+                        single_leftover = left;
+                    }
                 }
-                (left, dh)
+                (single_leftover, dh)
             }
             None => (
                 0.0,
