@@ -1952,13 +1952,19 @@ impl<'a> Ctx<'a> {
         let mut extent_cols = explicit_cols.max(1);
         let mut extent_rows = 0usize;
         // Phase A: definite row+col.
-        for (i, it) in items.iter().enumerate() {
-            if let (Some(r), Some(c)) = (it.row_start, it.col_start) {
+        for i in 0..items.len() {
+            let (r0, c0, rs, cs) = (
+                items[i].row_start,
+                items[i].col_start,
+                items[i].row_span,
+                items[i].col_span,
+            );
+            if let (Some(r), Some(c)) = (r0, c0) {
                 items[i].row = r;
                 items[i].col = c;
-                put(&mut occupied, r, c, it.row_span, it.col_span);
-                extent_cols = extent_cols.max(c + it.col_span);
-                extent_rows = extent_rows.max(r + it.row_span);
+                put(&mut occupied, r, c, rs, cs);
+                extent_cols = extent_cols.max(c + cs);
+                extent_rows = extent_rows.max(r + rs);
             }
         }
         // Phase B: definite col, auto row (scan from row 0).
