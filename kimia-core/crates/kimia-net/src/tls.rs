@@ -1217,13 +1217,13 @@ fn parse_alpn_extension(body: &[u8]) -> Option<String> {
                     }
                 }
             }
-            // Diagnostic fallback: surface the raw bytes via the
-            // negotiated-ALPN string (removed once verified).
-            let hex: String = body[pos..(pos + elen).min(body.len())]
+            // Diagnostic fallback: surface the raw EE bytes via
+            // the negotiated-ALPN string (removed once verified).
+            let hex: String = body[..body.len().min(64)]
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            return Some(format!("raw:{hex}"));
+            return Some(format!("ee:{hex}"));
         }
         pos += elen;
     }
