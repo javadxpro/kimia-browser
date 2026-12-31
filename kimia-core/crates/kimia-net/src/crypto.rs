@@ -879,7 +879,7 @@ mod tests {
     #[test]
     fn fe_ops_debug() {
         // a = P - 5 (all-ones-ish limbs), b = 7.
-        let a_bytes = unhex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+        let a_bytes = unhex("e8ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
         let a = Fe::from_bytes(a_bytes.as_slice().try_into().unwrap());
         let b = Fe::from_u64(7);
         let case = |got: Fe, want_hex: &str| {
