@@ -25,10 +25,12 @@
 //!
 //! Deliberate gaps (see kimia-core/README.md): TLS transport, HTTP/2,
 //! connection reuse/keep-alive (`Connection: close` is always sent),
-//! Brotli content coding, and cookie handling. `gzip` and `deflate`
+//! and Brotli content coding. Cookies are handled by a built-in jar
+//! (RFC 6265 subset, see the `cookies` module). `gzip` and `deflate`
 //! response bodies are decompressed by the from-scratch decoder in
 //! the `inflate` module.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -37,7 +39,10 @@ use std::time::Duration;
 use kimia_security::{Decision, Reason, SiteTrustPolicy};
 use kimia_url::{default_port, Host, ParseError, Url};
 
+mod cookies;
 mod inflate;
+
+pub use cookies::{Cookie, CookieJar};
 
 /// User-Agent advertised by this client. Deliberately minimal: it
 /// claims no other engine's identity.
@@ -186,6 +191,8 @@ pub struct Policy {
     pub max_redirects: usize,
     /// Maximum accepted response body size in bytes.
     pub max_body_bytes: usize,
+    /// Whether the built-in cookie jar stores and sends cookies.
+    pub cookies: bool,
 }
 
 impl Default for Policy {
@@ -195,6 +202,7 @@ impl Default for Policy {
             allow_http: false,
             max_redirects: 10,
             max_body_bytes: 10 * 1024 * 1024,
+            cookies: true,
         }
     }
 }
@@ -216,6 +224,11 @@ impl Policy {
 
     pub fn with_max_redirects(mut self, max: usize) -> Self {
         self.max_redirects = max;
+        self
+    }
+
+    pub fn with_cookies(mut self, enabled: bool) -> Self {
+        self.cookies = enabled;
         self
     }
 
@@ -291,11 +304,25 @@ impl Transport for TcpTransport {
 pub struct Client<T: Transport> {
     transport: T,
     policy: Policy,
+    jar: RefCell<CookieJar>,
 }
 
 impl<T: Transport> Client<T> {
     pub fn new(transport: T, policy: Policy) -> Self {
-        Client { transport, policy }
+        Client {
+            transport,
+            policy,
+            jar: RefCell::new(CookieJar::new()),
+        }
+    }
+
+    /// The cookie jar (inspect or seed cookies made by the client).
+    pub fn cookie_jar(&self) -> std::cell::Ref<'_, CookieJar> {
+        self.jar.borrow()
+    }
+
+    pub fn cookie_jar_mut(&self) -> std::cell::RefMut<'_, CookieJar> {
+        self.jar.borrow_mut()
     }
 
     pub fn policy(&self) -> &Policy {
@@ -361,11 +388,32 @@ impl<T: Transport> Client<T> {
                 .port
                 .or_else(|| default_port(&url.scheme))
                 .ok_or_else(|| NetError::Transport("no port for scheme".to_string()))?;
-            let wire = build_request(&method, &url, &request.headers, &body);
+            let jar_header = if self.policy.cookies {
+                self.jar.borrow_mut().header_for(&url)
+            } else {
+                None
+            };
+            let wire = build_request(
+                &method,
+                &url,
+                &request.headers,
+                &body,
+                jar_header.as_deref(),
+            );
             let raw = self
                 .transport
                 .exchange(&url.host.serialize(), port, use_tls, &wire)?;
             let (status, headers, resp_body) = parse_response(&raw)?;
+            if self.policy.cookies {
+                let set_cookies: Vec<&str> = headers
+                    .iter()
+                    .filter(|(n, _)| n == "set-cookie")
+                    .map(|(_, v)| v.as_str())
+                    .collect();
+                if !set_cookies.is_empty() {
+                    self.jar.borrow_mut().store_from(&url, &set_cookies);
+                }
+            }
 
             if is_redirect(status) {
                 let location = headers
@@ -444,6 +492,7 @@ fn build_request(
     url: &Url,
     headers: &[(String, String)],
     body: &[u8],
+    cookie_header: Option<&str>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(format!("{method} {} HTTP/1.1\r\n", request_target(url)).as_bytes());
@@ -451,6 +500,16 @@ fn build_request(
     out.extend_from_slice(format!("User-Agent: {USER_AGENT}\r\n").as_bytes());
     out.extend_from_slice(b"Accept: */*\r\n");
     out.extend_from_slice(b"Accept-Encoding: gzip, deflate\r\n");
+    // Jar cookies are sent unless the caller set their own Cookie
+    // header, which always wins.
+    let user_cookie = headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("cookie"));
+    if !user_cookie {
+        if let Some(value) = cookie_header {
+            out.extend_from_slice(format!("Cookie: {value}\r\n").as_bytes());
+        }
+    }
     out.extend_from_slice(b"Connection: close\r\n");
     let has_body_method = matches!(method, "POST" | "PUT" | "PATCH");
     if !body.is_empty() || has_body_method {
@@ -1021,6 +1080,165 @@ mod tests {
             client.fetch(&Request::get(url("https://www.wikipedia.org/"))),
             Err(NetError::UnsupportedContentEncoding(_))
         ));
+    }
+
+
+    fn jar_from(url_str: &str, set_cookies: &[&str]) -> CookieJar {
+        let mut jar = CookieJar::new();
+        jar.store_from(&url(url_str), set_cookies);
+        jar
+    }
+
+    #[test]
+    fn cookie_host_only_not_sent_to_subdomain() {
+        let mut jar = jar_from("https://www.wikipedia.org/", &["a=1"]);
+        assert_eq!(
+            jar.header_for(&url("https://www.wikipedia.org/wiki/X")).as_deref(),
+            Some("a=1")
+        );
+        assert_eq!(jar.header_for(&url("https://en.wikipedia.org/")), None);
+    }
+
+    #[test]
+    fn cookie_domain_attribute_matching() {
+        let mut jar = jar_from(
+            "https://www.wikipedia.org/",
+            &["b=2; Domain=wikipedia.org"],
+        );
+        assert_eq!(jar.len(), 1);
+        assert_eq!(
+            jar.header_for(&url("https://en.wikipedia.org/")).as_deref(),
+            Some("b=2")
+        );
+        assert_eq!(
+            jar.header_for(&url("https://www.wikipedia.org/")).as_deref(),
+            Some("b=2")
+        );
+    }
+
+    #[test]
+    fn cookie_domain_mismatch_rejected() {
+        let jar = jar_from(
+            "https://www.wikipedia.org/",
+            &["c=3; Domain=google.com", "d=4; Domain=ampedia.org"],
+        );
+        assert!(jar.is_empty());
+    }
+
+    #[test]
+    fn cookie_secure_only_over_https() {
+        let mut jar = jar_from("https://www.wikipedia.org/", &["s=1; Secure", "p=2"]);
+        assert_eq!(
+            jar.header_for(&url("https://www.wikipedia.org/")).as_deref(),
+            Some("s=1; p=2")
+        );
+        assert_eq!(
+            jar.header_for(&url("http://www.wikipedia.org/")).as_deref(),
+            Some("p=2")
+        );
+    }
+
+    #[test]
+    fn cookie_path_rules() {
+        // Default path = request directory (/wiki).
+        let mut jar = jar_from("https://www.wikipedia.org/wiki/KIMIA", &["d=1"]);
+        assert_eq!(
+            jar.header_for(&url("https://www.wikipedia.org/wiki/Other")).as_deref(),
+            Some("d=1")
+        );
+        assert_eq!(jar.header_for(&url("https://www.wikipedia.org/Main")), None);
+        // Explicit Path: prefix must end at a '/' boundary.
+        let mut jar = jar_from("https://www.wikipedia.org/", &["p=1; Path=/wiki"]);
+        assert!(jar.header_for(&url("https://www.wikipedia.org/wiki")).is_some());
+        assert!(jar.header_for(&url("https://www.wikipedia.org/wiki/K")).is_some());
+        assert_eq!(jar.header_for(&url("https://www.wikipedia.org/wikimedia")), None);
+    }
+
+    #[test]
+    fn cookie_expiry_and_deletion() {
+        let mut jar = jar_from(
+            "https://www.wikipedia.org/",
+            &["gone=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT"],
+        );
+        assert!(jar.is_empty(), "already-expired cookie must not be stored");
+        let mut jar = jar_from(
+            "https://www.wikipedia.org/",
+            &["keep=1; Expires=Fri, 01 Jan 2049 00:00:00 GMT"],
+        );
+        assert_eq!(jar.len(), 1);
+        jar.store_from(&url("https://www.wikipedia.org/"), &["keep=; Max-Age=0"]);
+        assert!(jar.is_empty(), "Max-Age=0 must delete the cookie");
+        assert_eq!(jar.header_for(&url("https://www.wikipedia.org/")), None);
+    }
+
+    #[test]
+    fn cookie_ordering_and_replacement() {
+        let mut jar = jar_from("https://www.wikipedia.org/wiki/K", &[
+            "root=1; Path=/",
+            "deep=2; Path=/wiki",
+        ]);
+        assert_eq!(
+            jar.header_for(&url("https://www.wikipedia.org/wiki/K")).as_deref(),
+            Some("deep=2; root=1")
+        );
+        jar.store_from(&url("https://www.wikipedia.org/wiki/K"), &["deep=3; Path=/wiki"]);
+        assert_eq!(jar.len(), 2);
+        assert_eq!(
+            jar.header_for(&url("https://www.wikipedia.org/wiki/K")).as_deref(),
+            Some("deep=3; root=1")
+        );
+    }
+
+    #[test]
+    fn fetch_sends_cookies_across_redirect() {
+        let transport = FakeTransport::new(vec![
+            raw(
+                "302 Found",
+                &[("Location", "/next"), ("Set-Cookie", "sid=abc; Path=/")],
+                b"",
+            ),
+            raw("200 OK", &[], b"ok"),
+        ]);
+        let client = Client::new(transport, Policy::new());
+        client
+            .fetch(&Request::get(url("https://www.wikipedia.org/")))
+            .unwrap();
+        let second = String::from_utf8_lossy(&client.transport.requests()[1].3).into_owned();
+        assert!(second.contains("Cookie: sid=abc\r\n"), "{second}");
+        assert_eq!(client.cookie_jar().len(), 1);
+    }
+
+    #[test]
+    fn fetch_cookies_can_be_disabled() {
+        let transport = FakeTransport::new(vec![
+            raw(
+                "302 Found",
+                &[("Location", "/next"), ("Set-Cookie", "sid=abc; Path=/")],
+                b"",
+            ),
+            raw("200 OK", &[], b"ok"),
+        ]);
+        let client = Client::new(transport, Policy::new().with_cookies(false));
+        client
+            .fetch(&Request::get(url("https://www.wikipedia.org/")))
+            .unwrap();
+        let second = String::from_utf8_lossy(&client.transport.requests()[1].3).into_owned();
+        assert!(!second.contains("Cookie:"), "{second}");
+        assert!(client.cookie_jar().is_empty());
+    }
+
+    #[test]
+    fn manual_cookie_header_wins_over_jar() {
+        let transport = FakeTransport::new(vec![raw("200 OK", &[], b"ok")]);
+        let client = Client::new(transport, Policy::new());
+        client
+            .cookie_jar_mut()
+            .store_from(&url("https://www.wikipedia.org/"), &["jar=1; Path=/"]);
+        let req = Request::get(url("https://www.wikipedia.org/")).with_header("Cookie", "manual=9");
+        client.fetch(&req).unwrap();
+        let wire = String::from_utf8_lossy(&client.transport.requests()[0].3).into_owned();
+        assert!(wire.contains("Cookie: manual=9\r\n"), "{wire}");
+        assert!(!wire.contains("jar=1"), "{wire}");
     }
 
     }
