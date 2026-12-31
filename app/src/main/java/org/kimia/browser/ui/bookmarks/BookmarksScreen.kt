@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -32,7 +33,13 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.background
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -69,7 +76,7 @@ import org.kimia.browser.ui.components.KimiaIconButton
 import org.kimia.browser.ui.components.TopBar
 import org.kimia.browser.util.AppIntents
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun BookmarksScreen(
     vm: BrowserViewModel,
@@ -95,6 +102,7 @@ fun BookmarksScreen(
     var showNewFolder by remember { mutableStateOf(false) }
     var moveTarget by remember { mutableStateOf<Bookmark?>(null) }
     var confirmDelete by remember { mutableStateOf<Bookmark?>(null) }
+    var editMode by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var allBookmarks by remember { mutableStateOf<List<Bookmark>>(emptyList()) }
@@ -166,6 +174,10 @@ fun BookmarksScreen(
                 showSearch = !showSearch
                 if (!showSearch) query = ""
             }
+            KimiaIconButton(
+                if (editMode) Icons.Filled.Check else Icons.Filled.Edit,
+                stringResource(R.string.edit_bookmark)
+            ) { editMode = !editMode }
             Box {
                 KimiaIconButton(Icons.Filled.MoreVert, "More") { menuExpanded = true }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
@@ -212,7 +224,35 @@ fun BookmarksScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 items(displayList, key = { it.id }) { bm ->
-                    Card(
+                    val dismissState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            if (value == SwipeToDismissValue.EndToStart) {
+                                confirmDelete = bm
+                            }
+                            false
+                        }
+                    )
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        enableDismissFromStartToEnd = false,
+                        backgroundContent = {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.errorContainer),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = stringResource(R.string.delete),
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(end = 20.dp)
+                                )
+                            }
+                        }
+                    ) {
+                        Card(
                         modifier = Modifier.fillMaxWidth().combinedClickable(
                             onClick = {
                                 if (bm.isFolder) {
@@ -222,7 +262,7 @@ fun BookmarksScreen(
                             },
                             onLongClick = { selected = bm }
                         ),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(16.dp)
                     ) {
                         Row(
                             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -250,6 +290,13 @@ fun BookmarksScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                            }
+                            if (editMode) {
+                                KimiaIconButton(
+                                    Icons.Filled.Delete,
+                                    stringResource(R.string.delete),
+                                    tint = MaterialTheme.colorScheme.error
+                                ) { confirmDelete = bm }
                             }
                         }
                     }
@@ -384,6 +431,7 @@ fun BookmarksScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             },

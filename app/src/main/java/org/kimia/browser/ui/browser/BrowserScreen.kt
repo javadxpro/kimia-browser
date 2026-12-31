@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.TabUnselected
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -64,7 +65,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.material3.LinearProgressIndicator
 import org.kimia.browser.ui.theme.LocalReduceAnimations
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -522,7 +527,7 @@ private fun BrowserToolbar(
         suggestions = vm.omniboxSuggestions(query, tab.isPrivate)
     }
 
-    Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shadowElevation = 2.dp) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -565,7 +570,15 @@ private fun BrowserToolbar(
                         onValueChange = { query = it },
                         placeholder = { Text(stringResource(R.string.search_hint)) },
                         singleLine = true,
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(28.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            disabledBorderColor = Color.Transparent,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
@@ -613,26 +626,6 @@ private fun BrowserToolbar(
                         })
                     )
                 }
-                if (settings.showTabsButton) {
-                    Box {
-                        KimiaIconButton(Icons.Filled.OpenInBrowser, stringResource(R.string.tabs), onClick = onOpenTabs)
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 2.dp)
-                        ) {
-                            Text(
-                                "$tabCount",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                }
-                if (settings.showMenuButton) {
-                    KimiaIconButton(Icons.Filled.MoreVert, "Menu", onClick = onOpenMenu)
-                }
             }
 
             Row(
@@ -671,7 +664,26 @@ private fun BrowserToolbar(
                     }
                 }
                 KimiaIconButton(Icons.Filled.Add, stringResource(R.string.new_tab)) { vm.newTab() }
-                KimiaIconButton(Icons.Filled.Refresh, stringResource(R.string.reload), enabled = !isHome) { vm.reload() }
+                if (settings.showTabsButton) {
+                    Box {
+                        KimiaIconButton(Icons.Filled.TabUnselected, stringResource(R.string.tabs), onClick = onOpenTabs)
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 2.dp)
+                        ) {
+                            Text(
+                                "$tabCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                if (settings.showMenuButton) {
+                    KimiaIconButton(Icons.Filled.MoreVert, "Menu", onClick = onOpenMenu)
+                }
             }
 
             if (focused && suggestions.isNotEmpty() && tab != null) {
@@ -752,6 +764,7 @@ private fun SslErrorPage(vm: BrowserViewModel, url: String, message: String, onG
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BrowserMenuDialog(
     vm: BrowserViewModel,
@@ -778,15 +791,16 @@ private fun BrowserMenuDialog(
     }
     val isHome = vm.isHomeUrl(tab.url)
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
-            Column {
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Column(Modifier.padding(top = 4.dp, bottom = 10.dp)) {
                 Text(tab.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 Text(UrlUtils.displayHost(tab.url), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        },
-        text = {
             LazyColumn(Modifier.fillMaxWidth().height(430.dp)) {
                 item { MenuItem(Icons.Filled.Add, stringResource(R.string.menu_new_tab)) { vm.newTab(); onDismiss() } }
                 item { MenuItem(Icons.Filled.Lock, stringResource(R.string.menu_new_private_tab)) { vm.newTab(isPrivate = true); onDismiss() } }
@@ -831,9 +845,9 @@ private fun BrowserMenuDialog(
                 item { MenuItem(Icons.Filled.Settings, stringResource(R.string.menu_settings)) { onOpenSettings() } }
                 item { MenuItem(Icons.Filled.Info, stringResource(R.string.sec_about)) { onOpenSettings() } }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } }
-    )
+            Spacer(Modifier.height(20.dp))
+        }
+    }
     @Suppress("unused") val s = settings
     @Suppress("unused") val ctx = context
 }

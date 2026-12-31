@@ -2,6 +2,7 @@ package org.kimia.browser.ui.home
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -250,10 +251,22 @@ fun HomeScreen(
                     }
                 }
                 item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(shortcuts) { bm ->
-                            SiteShortcut(bm.title, bm.url) { onOpenUrl(bm.url) }
+                    // Opera-style Speed Dial: grid of big rounded tiles.
+                    shortcuts.chunked(4).forEach { rowItems ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            rowItems.forEach { bm ->
+                                DialTile(
+                                    title = bm.title,
+                                    url = bm.url,
+                                    modifier = Modifier.weight(1f)
+                                ) { onOpenUrl(bm.url) }
+                            }
+                            repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                         }
+                        Spacer(Modifier.height(12.dp))
                     }
                 }
             }
@@ -378,6 +391,34 @@ private fun SiteShortcut(title: String, url: String, onClick: () -> Unit) {
         Text(
             title.ifBlank { UrlUtils.displayHost(url) },
             style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun DialTile(title: String, url: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.clickable { onClick() }
+    ) {
+        Box(
+            Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(20.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            FaviconImage(url, size = 40.dp)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            title.ifBlank { UrlUtils.displayHost(url) },
+            style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
