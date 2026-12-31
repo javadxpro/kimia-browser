@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.Lock
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Card
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -78,6 +80,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit
 ) {
     val settings by vm.settings.collectAsState()
+    val tabState by vm.tabState.collectAsState()
     val bg = rememberUriBitmap(settings.homepageBackgroundUri)
 
     var frequent by remember(tabId) { mutableStateOf<List<HistoryEntry>>(emptyList()) }
@@ -94,6 +97,14 @@ fun HomeScreen(
         activeDownloads = vm.downloads.value.count {
             it.status == "RUNNING" || it.status == "QUEUED" || it.status == "PAUSED"
         }
+    }
+
+    // Firefox-style "Jump back in": the other open tabs, recent first.
+    val jumpBackTabs = remember(tabState.tabs, tabId) {
+        tabState.tabs
+            .filter { it.id != tabId && (it.title.isNotBlank() || !it.isBlank) }
+            .sortedByDescending { it.lastActiveAt }
+            .take(8)
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -195,6 +206,22 @@ fun HomeScreen(
                 )
             }
 
+            if (jumpBackTabs.isNotEmpty()) {
+                item { SectionTitle(stringResource(R.string.jump_back_in)) }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(jumpBackTabs, key = { it.id }) { tab ->
+                            JumpBackCard(
+                                title = tab.displayTitle,
+                                url = tab.url,
+                                onClick = { vm.selectTab(tab.id) },
+                                onClose = { vm.closeTab(tab.id) }
+                            )
+                        }
+                    }
+                }
+            }
+
             if (settings.homepageShowFrequent && frequent.isNotEmpty()) {
                 item { SectionTitle(stringResource(R.string.frequently_visited)) }
                 item {
@@ -268,6 +295,23 @@ fun HomeScreen(
                         }
                         Spacer(Modifier.height(12.dp))
                     }
+                }
+            }
+
+            // Opera-style Discover: curated well-known sites.
+            item { SectionTitle(stringResource(R.string.discover_title)) }
+            item {
+                DISCOVER_SITES.chunked(2).forEach { rowItems ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowItems.forEach { (name, url) ->
+                            DiscoverCard(name, url, Modifier.weight(1f)) { onOpenUrl(url) }
+                        }
+                        repeat(2 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
             }
 
@@ -396,6 +440,62 @@ private fun SiteShortcut(title: String, url: String, onClick: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
+    }
+}
+
+/** Curated well-known sites for the Discover section (Opera-style start page). */
+private val DISCOVER_SITES = listOf(
+    "Wikipedia" to "https://www.wikipedia.org",
+    "BBC News" to "https://www.bbc.com",
+    "YouTube" to "https://www.youtube.com",
+    "GitHub" to "https://github.com",
+    "DuckDuckGo" to "https://duckduckgo.com",
+    "Archive.org" to "https://archive.org",
+    "Mozilla" to "https://www.mozilla.org",
+    "Telegram Web" to "https://web.telegram.org"
+)
+
+/** Firefox-style recent-tab card for the "Jump back in" row. */
+@Composable
+private fun JumpBackCard(title: String, url: String, onClick: () -> Unit, onClose: () -> Unit) {
+    Card(
+        modifier = Modifier.width(208.dp).clickable { onClick() },
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FaviconImage(url, size = 36.dp)
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.close),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(title.ifBlank { url }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(UrlUtils.displayHost(url), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Wide Opera-Discover style tile for a curated site. */
+@Composable
+private fun DiscoverCard(title: String, url: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Card(
+        modifier = modifier.clickable { onClick() },
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            FaviconImage(url, size = 40.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text(UrlUtils.displayHost(url), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 

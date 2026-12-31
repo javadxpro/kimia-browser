@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -103,6 +106,7 @@ fun TabsScreen(
 
     var query by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+    var listView by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf<GroupFilter>(GroupFilter.All) }
     var menuExpanded by remember { mutableStateOf(false) }
     var contextTab by remember { mutableStateOf<BrowserTab?>(null) }
@@ -157,6 +161,13 @@ fun TabsScreen(
             KimiaIconButton(Icons.Filled.Search, stringResource(R.string.tab_search_hint)) {
                 showSearch = !showSearch
                 if (!showSearch) query = ""
+            }
+            // Firefox-style tab tray view toggle (grid <-> list).
+            KimiaIconButton(
+                if (listView) Icons.Filled.ViewModule else Icons.Filled.List,
+                stringResource(if (listView) R.string.tabs_view_grid else R.string.tabs_view_list)
+            ) {
+                listView = !listView
             }
             Box {
                 KimiaIconButton(Icons.Filled.MoreVert, "More") { menuExpanded = true }
@@ -244,6 +255,27 @@ fun TabsScreen(
                 }
             }
         } else {
+            if (listView) {
+                LazyColumn(
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    lazyItems(visible, key = { it.id }) { tab ->
+                        TabRow(
+                            modifier = Modifier.animateItem(),
+                            tab = tab,
+                            isSelected = tab.id == tabState.selectedTabId,
+                            onClick = {
+                                vm.selectTab(tab.id)
+                                if (vm.isHomeUrl(tab.url)) onOpenHome() else onOpenTab()
+                            },
+                            onClose = { vm.closeTab(tab.id) },
+                            onLongPress = { contextTab = tab }
+                        )
+                    }
+                }
+            } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 contentPadding = PaddingValues(12.dp),
@@ -266,6 +298,7 @@ fun TabsScreen(
                         onLongPress = { contextTab = tab }
                     )
                 }
+            }
             }
         }
     }
@@ -402,6 +435,56 @@ private fun DialogAction(label: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/** Compact list-style tab row (Firefox tab tray list view). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TabRow(
+    tab: BrowserTab,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onClose: () -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongPress),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+        ),
+        border = if (isSelected) {
+            androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        } else null
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FaviconImage(tab.url, size = 40.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tab.displayTitle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    UrlUtils.displayHost(tab.url),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            KimiaIconButton(Icons.Filled.Close, stringResource(R.string.close)) { onClose() }
+        }
     }
 }
 

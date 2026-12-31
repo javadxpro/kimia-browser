@@ -64,6 +64,10 @@
     <string name="secure_connection">Secure connection</string>
     <string name="insecure_connection">Not secure</string>
     <string name="private_browsing_note">Private tabs are not saved to history, bookmarks or the tab session. Temporary website data is discarded when the private tab closes.</string>
+    <string name="jump_back_in">Jump back in</string>
+    <string name="discover_title">Discover</string>
+    <string name="tabs_view_list">List view</string>
+    <string name="tabs_view_grid">Grid view</string>
     <string name="site_trust_prompt_title">Allow this site?</string>
     <string name="site_trust_ask_msg">KIMIA loads well-known sites directly and asks you about the rest, so scam pages and sudden popups cannot appear uninvited. %1$s is not trusted yet — what should KIMIA do?</string>
     <string name="site_trust_allow_once">Allow once</string>
