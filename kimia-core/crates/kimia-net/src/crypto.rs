@@ -186,50 +186,61 @@ impl Fe {
         }
         out
     }
-    /// Fully reduces modulo 2^255 - 19 (value must be < 2^257).
+    /// Fully reduces modulo 2^255 - 19. The input limbs may be
+    /// unreduced (each up to 2^64 - 1, value < 2^260).
     fn reduce(&self) -> Fe {
-        let mut v = [0u64; 5];
-        v[..4].copy_from_slice(&self.0);
-        // fold the top bit: 2^255 == 19 (mod p)
-        let carry = v[4];
-        let mut acc: u128 = (v[3] & 0x7fff_ffff_ffff_ffff) as u128 + carry as u128 * 19;
-        v[3] = acc as u64;
-        let mut c = (acc >> 64) as u64;
-        for i in 0..3 {
-            let a = v[i] as u128 + c as u128;
-            v[i] = a as u64;
-            c = (a >> 64) as u64;
-        }
-        let a = v[3] as u128 + c as u128;
-        v[3] = a as u64;
-        c = (a >> 64) as u64;
-        // v[3] may now hold bit 255 again if c != 0
-        let mut top: u128 = c as u128 * 19;
-        let a0 = v[0] as u128 + top;
-        v[0] = a0 as u64;
-        let mut c2 = (a0 >> 64) as u64;
-        for i in 1..4 {
-            let a = v[i] as u128 + c2 as u128;
-            v[i] = a as u64;
-            c2 = (a >> 64) as u64;
-        }
-        top = c2 as u128 * 19;
-        let a0 = v[0] as u128 + top;
-        v[0] = a0 as u64;
-        let mut result = Fe([v[0], v[1], v[2], v[3] & 0x7fff_ffff_ffff_ffff]);
-        // Conditional subtraction of p (twice covers bounded input).
-        let p = Fe([
-            0xffff_ffff_ffff_ffed,
-            0xffff_ffff_ffff_ffff,
-            0xffff_ffff_ffff_ffff,
-            0x7fff_ffff_ffff_ffff,
-        ]);
-        for _ in 0..2 {
-            let (diff, borrow) = result.sub_raw(&p);
-            if borrow == 0 {
-                result = diff;
-            } else {
+        let mut v: [u128; 4] = [
+            self.0[0] as u128,
+            self.0[1] as u128,
+            self.0[2] as u128,
+            self.0[3] as u128,
+        ];
+        // Fold bits at or above 2^255: 2^255 == 19 (mod p), so the
+        // excess of limb 3 above 63 bits re-enters scaled by 19.
+        for _ in 0..4 {
+            let excess = v[3] >> 63;
+            if excess == 0 {
                 break;
+            }
+            v[3] &= 0x7fff_ffff_ffff_ffff;
+            v[3] += excess * 19;
+        }
+        // Propagate carries between limbs.
+        let mut limbs = [0u64; 4];
+        let mut carry: u128 = 0;
+        for i in 0..4 {
+            let a = v[i] + carry;
+            limbs[i] = a as u64;
+            carry = a >> 64;
+        }
+        let mut result = Fe(limbs);
+        if carry > 0 {
+            // 2^256 == 38 (mod p).
+            let mut l2 = result.0;
+            let a = l2[0] as u128 + carry * 38;
+            l2[0] = a as u64;
+            let mut c2 = a >> 64;
+            for limb in l2.iter_mut().skip(1) {
+                let a = *limb as u128 + c2;
+                *limb = a as u64;
+                c2 = a >> 64;
+            }
+            result = Fe(l2).reduce();
+        } else {
+            // Conditional subtraction of p until below p.
+            let p = Fe([
+                0xffff_ffff_ffff_ffed,
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_ffff,
+                0x7fff_ffff_ffff_ffff,
+            ]);
+            loop {
+                let (diff, borrow) = result.sub_raw(&p);
+                if borrow == 0 {
+                    result = diff;
+                } else {
+                    break;
+                }
             }
         }
         result
@@ -535,7 +546,8 @@ fn poly1305_mac(key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
         h1 += c;
     }
 
-    // Fully carry h, then select h or h - p by checking borrows.
+    // Fully carry h, then conditionally subtract p = 2^130 - 5
+    // (limbs: 2^26 - 5, then 2^26 - 1 four times).
     let mut c = h1 >> 26;
     h1 &= 0x3ff_ffff;
     h2 += c;
@@ -552,34 +564,30 @@ fn poly1305_mac(key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
     h0 &= 0x3ff_ffff;
     h1 += c;
 
-    // g = h + 5 - 2^130  (computed limbs)
-    let mut g = [0u64; 5];
-    let (v, b) = h0.overflowing_add(5);
-    g[0] = v;
-    let mut borrow = b as u64;
+    let p_limbs: [u64; 5] = [0x3ff_ffff - 4, 0x3ff_ffff, 0x3ff_ffff, 0x3ff_ffff, 0x3ff_ffff];
     let hs = [h0, h1, h2, h3, h4];
-    for i in 1..5 {
-        let (v1, b1) = hs[i].overflowing_sub(borrow);
-        g[i] = v1;
-        borrow = b1 as u64;
+    let mut g = [0u64; 5];
+    let mut borrow: u64 = 0;
+    for i in 0..5 {
+        let (v1, b1) = hs[i].overflowing_sub(p_limbs[i]);
+        let (v2, b2) = v1.overflowing_sub(borrow);
+        g[i] = v2;
+        borrow = (b1 || b2) as u64;
     }
-    // if h >= p then borrow == 0... compute mask = (g4 >> 63) - 1 style:
-    // g4 has bit 26 set iff we did not borrow past the top limb.
-    let mask = ((g[4] >> 26).wrapping_neg()) & 1; // 1 iff h >= p
-    let nmask = mask ^ 1;
+    // borrow == 0 iff h >= p, in which case keep g, else keep h.
+    let mask: u64 = if borrow == 0 { u64::MAX } else { 0 };
     let keep = [
-        (h0 & nmask) | (g[0] & mask),
-        (h1 & nmask) | (g[1] & mask),
-        (h2 & nmask) | (g[2] & mask),
-        (h3 & nmask) | (g[3] & mask),
-        (h4 & nmask) | (g[4] & mask),
+        (hs[0] & !mask) | (g[0] & mask),
+        (hs[1] & !mask) | (g[1] & mask),
+        (hs[2] & !mask) | (g[2] & mask),
+        (hs[3] & !mask) | (g[3] & mask),
+        (hs[4] & !mask) | (g[4] & mask),
     ];
-    // h += s (second half of key), h[0..3] are 32-bit words worth of limbs
+    // h += s (second half of key), with carry propagation.
     let s0 = u32::from_le_bytes([key[16], key[17], key[18], key[19]]) as u64;
     let s1k = u32::from_le_bytes([key[20], key[21], key[22], key[23]]) as u64;
     let s2k = u32::from_le_bytes([key[24], key[25], key[26], key[27]]) as u64;
     let s3k = u32::from_le_bytes([key[28], key[29], key[30], key[31]]) as u64;
-    let mut h = keep;
     let sadd = [
         s0,
         (s0 >> 26) | (s1k << 6),
@@ -587,6 +595,7 @@ fn poly1305_mac(key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
         (s2k >> 14) | (s3k << 18),
         s3k >> 8,
     ];
+    let mut h = keep;
     let mut carry: u64 = 0;
     for i in 0..5 {
         let v = h[i] + sadd[i] + carry;

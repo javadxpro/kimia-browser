@@ -1207,18 +1207,18 @@ mod cert_tests {
     fn verifies_generated_chain() {
         let presented = vec![unhex(LEAF_DER_HEX), unhex(INT_DER_HEX)];
         let anchors = vec![unhex(ROOT_DER_HEX)];
-        // 2026-01-01T00:00:00Z — inside the generated certs' validity.
-        let leaf = verify_certificate_chain(&presented, &anchors, "example.test", 1767225600)
+        // 2027-01-01T00:00:00Z — inside the generated certs' validity.
+        let leaf = verify_certificate_chain(&presented, &anchors, "example.test", 1798761600)
             .expect("chain verifies");
         assert_eq!(leaf.common_name.as_deref(), Some("example.test"));
-        verify_certificate_chain(&presented, &anchors, "www.example.test", 1767225600).unwrap();
-        assert_eq!(verify_certificate_chain(&presented, &anchors, "evil.test", 1767225600).err(), Some(CertError::HostnameMismatch));
-        assert_eq!(verify_certificate_chain(&presented, &[], "example.test", 1767225600).err(), Some(CertError::UntrustedChain));
+        verify_certificate_chain(&presented, &anchors, "www.example.test", 1798761600).unwrap();
+        assert_eq!(verify_certificate_chain(&presented, &anchors, "evil.test", 1798761600).err(), Some(CertError::HostnameMismatch));
+        assert_eq!(verify_certificate_chain(&presented, &[], "example.test", 1798761600).err(), Some(CertError::UntrustedChain));
         let mut bad = unhex(LEAF_DER_HEX);
         let last = bad.len() - 1;
         bad[last] ^= 1;
         let presented_bad = vec![bad, unhex(INT_DER_HEX)];
-        assert_eq!(verify_certificate_chain(&presented_bad, &anchors, "example.test", 1767225600).err(), Some(CertError::BadSignature));
+        assert_eq!(verify_certificate_chain(&presented_bad, &anchors, "example.test", 1798761600).err(), Some(CertError::BadSignature));
     }
 
     #[test]
@@ -1256,7 +1256,7 @@ mod cert_tests {
         assert_eq!(
             a.modmul(&b, &BigUint::from_be_bytes(&[0x01, 0x00, 0x01]))
                 .to_be_bytes(3),
-            vec![0x02, 0xff, 0xfd]
+            vec![0x00, 0xff, 0xfb]
         );
         let r = BigUint::from_u64(2).modpow(&BigUint::from_u64(10), &BigUint::from_u64(1000));
         assert_eq!(r.to_be_bytes(2), vec![0, 24]);
