@@ -21,6 +21,9 @@
 //! cells stretched to match, `colspan` is honored (`rowspan` is
 //! treated as 1), and a caption sits above the grid. Border
 //! spacing/collapsing models are not simulated (spacing 0).
+//! Percentage heights resolve against definite containing-block
+//! heights (an explicit height chain); against an auto height
+//! they compute to auto, per CSS.
 //! Replaced elements (`img`, `input`, `button`, `select`,
 //! `textarea`, `iframe`, `canvas`, `video`, `embed`, `object`) are
 //! sized from CSS, then HTML attributes, then UA defaults.
@@ -143,7 +146,7 @@ pub fn layout_document(doc: &Document, viewport_width: f64) -> LayoutBox {
     let initial = ComputedStyle::initial();
     let root = doc.document_element().unwrap_or(doc.root);
     let root_style = ctx.style_of(root, &initial);
-    let mut root_box = ctx.layout_block(root, &root_style, 0.0, viewport_width, 0.0, true, &[]);
+    let mut root_box = ctx.layout_block(root, &root_style, 0.0, viewport_width, 0.0, true, &[], None);
     // Out-of-flow boxes that never found a positioned ancestor
     // (and all `fixed` boxes) are placed against the initial
     // containing block: the viewport-width rectangle whose height
@@ -371,10 +374,16 @@ impl<'a> Ctx<'a> {
 
     /// Intrinsic size (width, height) of a replaced element: CSS,
     /// then HTML attributes, then UA defaults.
-    fn atomic_size(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> (f64, f64) {
+    fn atomic_size(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        cb_width: f64,
+        cb_height: Option<f64>,
+    ) -> (f64, f64) {
         let tag = self.tag_of(node).to_string();
         let css_w = style.width.resolve(style.font_size, Some(cb_width));
-        let css_h = style.height.resolve(style.font_size, None);
+        let css_h = style.height.resolve(style.font_size, cb_height);
         let (w, h) = match tag.as_str() {
             "img" | "iframe" | "canvas" | "video" | "embed" | "object" => (
                 css_w
@@ -424,7 +433,7 @@ impl<'a> Ctx<'a> {
         let border = style.border_width;
         let tag = self.tag_of(node).to_string();
         if is_atomic_tag(&tag) {
-            return self.atomic_size(node, style, cb_width).0;
+            return self.atomic_size(node, style, cb_width, None).0;
         }
         if let Some(w) = style.width.resolve(font, Some(cb_width)) {
             return w.max(0.0);
@@ -513,7 +522,13 @@ impl<'a> Ctx<'a> {
     /// its own margin collapsed with the first in-flow child's
     /// (recursively) when nothing (border/padding/BFC) separates
     /// them. Floated children are out of flow and skipped.
-    fn eff_top_margin(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> f64 {
+    fn eff_top_margin(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        cb_width: f64,
+        cb_height: Option<f64>,
+    ) -> f64 {
         if style.display == Display::Table {
             // Cell margins never collapse out of a table.
             return style
@@ -535,13 +550,20 @@ impl<'a> Ctx<'a> {
         match self.first_inflow_block(node, style) {
             Some((child, cs)) => {
                 let cw = self.content_width_of(node, style, cb_width);
-                collapse_margins(mt, self.eff_top_margin(child, &cs, cw))
+                let child_cb_h = style.height.resolve(style.font_size, cb_height);
+                collapse_margins(mt, self.eff_top_margin(child, &cs, cw, child_cb_h))
             }
             None => mt,
         }
     }
 
-    fn eff_bottom_margin(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> f64 {
+    fn eff_bottom_margin(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        cb_width: f64,
+        cb_height: Option<f64>,
+    ) -> f64 {
         if style.display == Display::Table {
             return style
                 .margin[2]
@@ -559,13 +581,14 @@ impl<'a> Ctx<'a> {
         if pad[2] > 0.0 || style.border_width > 0.0 {
             return mb;
         }
-        if style.height.resolve(style.font_size, None).is_some() {
+        if style.height.resolve(style.font_size, cb_height).is_some() {
             return mb;
         }
         match self.last_inflow_block(node, style) {
             Some((child, cs)) => {
                 let cw = self.content_width_of(node, style, cb_width);
-                collapse_margins(mb, self.eff_bottom_margin(child, &cs, cw))
+                let child_cb_h = style.height.resolve(style.font_size, cb_height);
+                collapse_margins(mb, self.eff_bottom_margin(child, &cs, cw, child_cb_h))
             }
             None => mb,
         }
@@ -584,7 +607,7 @@ impl<'a> Ctx<'a> {
         let extras = ml + mr + pad[1] + pad[3] + 2.0 * border;
         let tag = self.tag_of(node).to_string();
         let content = if is_atomic_tag(&tag) {
-            self.atomic_size(node, style, avail).0
+            self.atomic_size(node, style, avail, None).0
         } else if let Some(w) = style.width.resolve(font, None) {
             w.max(0.0)
         } else {
@@ -634,6 +657,7 @@ impl<'a> Ctx<'a> {
         border_top: f64,
         is_root: bool,
         ambient_floats: &[FloatRect],
+        cb_height: Option<f64>,
     ) -> LayoutBox {
         let font = style.font_size;
         let pad = resolve_edges(style.padding, font, Some(cb_width));
@@ -643,7 +667,7 @@ impl<'a> Ctx<'a> {
 
         let tag = self.tag_of(node).to_string();
         let atomic = if is_atomic_tag(&tag) {
-            Some(self.atomic_size(node, style, cb_width))
+            Some(self.atomic_size(node, style, cb_width, cb_height))
         } else {
             None
         };
@@ -727,7 +751,12 @@ impl<'a> Ctx<'a> {
         // margins never collapse with its children).
         let separated_top = pad[0] > 0.0 || border > 0.0;
         let separated_bottom = pad[2] > 0.0 || border > 0.0;
-        let height_auto = atomic.is_none() && style.height.resolve(font, None).is_none();
+        let definite_h = match atomic {
+            Some((_, h)) => Some(h),
+            None => style.height.resolve(font, cb_height),
+        }
+        .map(|h| h.max(0.0));
+        let height_auto = definite_h.is_none();
         let collapse_top = !is_root
             && !separated_top
             && !establishes_bfc(style)
@@ -753,12 +782,10 @@ impl<'a> Ctx<'a> {
                 collapse_bottom,
                 establishes_bfc(style) || style.display == Display::TableCell,
                 ambient_floats,
+                definite_h,
             )
         };
-        let content_h = match atomic {
-            Some((_, h)) => h,
-            None => style.height.resolve(font, None).unwrap_or(auto_h).max(0.0),
-        };
+        let content_h = definite_h.unwrap_or(auto_h).max(0.0);
 
         let mut bx = LayoutBox {
             node,
@@ -879,7 +906,7 @@ impl<'a> Ctx<'a> {
 
         let tent_x = cb.x + left.unwrap_or(0.0);
         let tent_y_edge = cb.y + top.unwrap_or(0.0);
-        let probe = self.layout_block(node, &fs, tent_x, cb.width, tent_y_edge + mt, false, &[]);
+        let probe = self.layout_block(node, &fs, tent_x, cb.width, tent_y_edge + mt, false, &[], Some(cb.height));
         let mb_w = ml + probe.rect.width + mr;
         let mb_h = mt + probe.rect.height + mb;
         let final_x_edge = if left.is_some() {
@@ -901,7 +928,7 @@ impl<'a> Ctx<'a> {
         {
             probe
         } else {
-            self.layout_block(node, &fs, final_x_edge, cb.width, final_y_edge + mt, false, &[])
+            self.layout_block(node, &fs, final_x_edge, cb.width, final_y_edge + mt, false, &[], Some(cb.height))
         };
         out.push(placed);
     }
@@ -1021,7 +1048,7 @@ impl<'a> Ctx<'a> {
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut y = content_y;
         if let Some((cnode, cs)) = &grid.caption {
-            let b = self.layout_block(*cnode, cs, content_x, content_w, y, false, &[]);
+            let b = self.layout_block(*cnode, cs, content_x, content_w, y, false, &[], None);
             y += b.rect.height;
             boxes.push(b);
         }
@@ -1035,7 +1062,7 @@ impl<'a> Ctx<'a> {
                     .iter()
                     .sum();
                 let b =
-                    self.layout_block(cell.node, &cell.style, col_x, cw, y, false, &[]);
+                    self.layout_block(cell.node, &cell.style, col_x, cw, y, false, &[], None);
                 row_h = row_h.max(b.rect.height);
                 row_boxes.push(b);
                 col_x += cw;
@@ -1068,6 +1095,7 @@ impl<'a> Ctx<'a> {
         collapse_bottom: bool,
         include_floats: bool,
         ambient_floats: &[FloatRect],
+        cb_height: Option<f64>,
     ) -> (Vec<LayoutBox>, f64) {
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut cursor = content_top;
@@ -1094,6 +1122,7 @@ impl<'a> Ctx<'a> {
                         content_w,
                         cursor,
                         &floats,
+                        cb_height,
                     );
                     cursor += h;
                     boxes.append(&mut inline_boxes);
@@ -1127,6 +1156,7 @@ impl<'a> Ctx<'a> {
                             cursor + prev_bottom,
                             &mut boxes,
                             &mut floats,
+                            cb_height,
                         );
                         continue;
                     }
@@ -1146,7 +1176,7 @@ impl<'a> Ctx<'a> {
                         | Display::TableRowGroup
                         | Display::TableCell => {
                             flush_run!();
-                            let eff_mt = self.eff_top_margin(child, &cs, content_w);
+                            let eff_mt = self.eff_top_margin(child, &cs, content_w, cb_height);
                             let cleared = cs.clear != ClearSide::None;
                             let gap = if first && collapse_top && !cleared {
                                 // Margins collapse with the parent's:
@@ -1181,9 +1211,11 @@ impl<'a> Ctx<'a> {
                                 child_top,
                                 false,
                                 &floats,
+                                cb_height,
                             );
                             cursor = child_top + b.rect.height;
-                            prev_bottom = self.eff_bottom_margin(child, &cs, content_w);
+                            prev_bottom =
+                                self.eff_bottom_margin(child, &cs, content_w, cb_height);
                             first = false;
                             boxes.push(b);
                         }
@@ -1221,6 +1253,7 @@ impl<'a> Ctx<'a> {
         base_y: f64,
         boxes: &mut Vec<LayoutBox>,
         floats: &mut Vec<FloatRect>,
+        cb_height: Option<f64>,
     ) {
         // Floats placed before this one (ancestors' ambient floats
         // included) constrain placement; this float is appended
@@ -1255,7 +1288,7 @@ impl<'a> Ctx<'a> {
         // is discarded, its abs registrations roll back too.
         let snap = self.abs_snapshot();
         let probe =
-            self.layout_block(node, &fs, content_x, content_w, base_y + mt, false, &floats[..existing_len]);
+            self.layout_block(node, &fs, content_x, content_w, base_y + mt, false, &floats[..existing_len], cb_height);
         let mb_h = mt + probe.rect.height + mb;
         let mb_w = ml + probe.rect.width + mr;
 
@@ -1321,7 +1354,7 @@ impl<'a> Ctx<'a> {
             probe
         } else {
             self.abs_rollback(&snap);
-            self.layout_block(node, &fs, x_edge, content_w, border_top, false, &floats[..existing_len])
+            self.layout_block(node, &fs, x_edge, content_w, border_top, false, &floats[..existing_len], cb_height)
         };
         floats.push(FloatRect {
             left: left_side,
@@ -1342,6 +1375,7 @@ impl<'a> Ctx<'a> {
         width: f64,
         top: f64,
         floats: &[FloatRect],
+        cb_height: Option<f64>,
     ) -> (Vec<LayoutBox>, f64) {
         let mut atoms: Vec<Atom> = Vec::new();
         let mut pending_space = false;
@@ -1351,6 +1385,7 @@ impl<'a> Ctx<'a> {
                 parent_style,
                 None,
                 width,
+                cb_height,
                 &mut atoms,
                 &mut pending_space,
             );
@@ -1427,6 +1462,7 @@ impl<'a> Ctx<'a> {
         parent_style: &ComputedStyle,
         owner: Option<NodeId>,
         cb_width: f64,
+        cb_height: Option<f64>,
         out: &mut Vec<Atom>,
         space_pending: &mut bool,
     ) {
@@ -1494,7 +1530,7 @@ impl<'a> Ctx<'a> {
                         });
                         *space_pending = false;
                     }
-                    let (w, h) = self.atomic_size(node, &st, cb_width);
+                    let (w, h) = self.atomic_size(node, &st, cb_width, cb_height);
                     out.push(Atom::Atomic {
                         node,
                         width: w,
@@ -1505,7 +1541,7 @@ impl<'a> Ctx<'a> {
                 }
                 let child_ids: Vec<NodeId> = self.doc.node(node).children.clone();
                 for child in child_ids {
-                    self.flatten(child, &st, Some(node), cb_width, out, space_pending);
+                    self.flatten(child, &st, Some(node), cb_width, cb_height, out, space_pending);
                 }
             }
             _ => {}
@@ -2250,6 +2286,46 @@ mod tests {
             "wide {},{} w {}", tds[0].rect.x, tds[0].rect.y, tds[0].rect.width);
         assert!(close(tds[1].rect.width, 100.0) && close(tds[2].rect.x, 108.0),
             "row2 {} {}", tds[1].rect.width, tds[2].rect.x);
+    }
+
+    #[test]
+    fn percent_height_against_definite_parent() {
+        let (doc, root) = lay(
+            "<div style=\"height: 100px\"><div style=\"height: 50%\">x</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.height, 50.0), "h50 h {}", divs[1].rect.height);
+
+        // Percentage chains through definite ancestors.
+        let (doc, root) = lay(
+            "<div style=\"height: 200px\"><div style=\"height: 50%\"><div style=\"height: 50%\">x</div></div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[2].rect.height, 50.0), "chain h {}", divs[2].rect.height);
+    }
+
+    #[test]
+    fn percent_height_against_auto_parent_is_auto() {
+        let (doc, root) = lay(
+            "<div><div style=\"height: 50%\">x</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // Parent height is indefinite: percentage computes to auto
+        // (one text line).
+        assert!(close(divs[1].rect.height, 19.2), "auto h {}", divs[1].rect.height);
+    }
+
+    #[test]
+    fn percent_height_on_replaced_element() {
+        let (doc, root) = lay(
+            "<div style=\"height: 80px\"><img style=\"height: 25%\" src=\"x\"></div>",
+            800.0,
+        );
+        let img = named(&doc, &root, "img")[0];
+        assert!(close(img.rect.height, 20.0), "img h {}", img.rect.height);
     }
 
     #[test]
