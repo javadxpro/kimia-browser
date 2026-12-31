@@ -101,7 +101,7 @@ dependencies {
     // (:flutter_debug etc.) come from the Flutter SDK's local repository.
     // See flutter_ui/README.md.
     implementation(project(":flutter"))
-    debugImplementation(":flutter_debug:1.0")
-    profileImplementation(":flutter_profile:1.0")
-    releaseImplementation(":flutter_release:1.0")
+    debugImplementation(project(":flutter_debug"))
+    profileImplementation(project(":flutter_profile"))
+    releaseImplementation(project(":flutter_release"))
 }

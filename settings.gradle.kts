@@ -26,6 +26,12 @@ pluginManagement {
         gradlePluginPortal()
     }
 }
+plugins {
+    // Loads Flutter plugins (and the :flutter_debug/:flutter_profile/
+    // :flutter_release engine projects) from the Flutter SDK composite
+    // build declared above.
+    id("dev.flutter.flutter-plugin-loader") version "1.0.0"
+}
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
