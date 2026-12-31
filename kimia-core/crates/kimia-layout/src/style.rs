@@ -71,6 +71,7 @@ pub enum Display {
     None,
     Table,
     Flex,
+    Grid,
     TableRow,
     TableRowGroup,
     TableCell,
@@ -111,6 +112,14 @@ pub enum AlignItems {
     FlexStart,
     FlexEnd,
     Center,
+    Auto,
+}
+
+/// One track size in a grid template (subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TrackSize {
+    Length(Length),
+    Fr(f64),
     Auto,
 }
 
@@ -175,6 +184,15 @@ pub struct ComputedStyle {
     pub flex_basis: Length,
     /// [row-gap, column-gap]
     pub gap: [Length; 2],
+    pub grid_template_columns: Vec<TrackSize>,
+    pub grid_template_rows: Vec<TrackSize>,
+    pub grid_col_start: Option<i32>,
+    pub grid_col_span: i32,
+    pub grid_row_start: Option<i32>,
+    pub grid_row_span: i32,
+    pub justify_items: AlignItems,
+    pub justify_self: AlignItems,
+    pub align_content: JustifyContent,
     pub min_width: Length,
     pub max_width: Length,
     pub min_height: Length,
@@ -214,6 +232,15 @@ impl ComputedStyle {
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
             gap: [Length::Px(0.0); 2],
+            grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_col_start: None,
+            grid_col_span: 1,
+            grid_row_start: None,
+            grid_row_span: 1,
+            justify_items: AlignItems::Stretch,
+            justify_self: AlignItems::Auto,
+            align_content: JustifyContent::FlexStart,
             min_width: Length::Auto,
             max_width: Length::Auto,
             min_height: Length::Auto,
@@ -264,6 +291,15 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         flex_shrink: 1.0,
         flex_basis: Length::Auto,
         gap: [Length::Px(0.0); 2],
+        grid_template_columns: Vec::new(),
+        grid_template_rows: Vec::new(),
+        grid_col_start: None,
+        grid_col_span: 1,
+        grid_row_start: None,
+        grid_row_span: 1,
+        justify_items: AlignItems::Stretch,
+        justify_self: AlignItems::Auto,
+        align_content: JustifyContent::FlexStart,
         min_width: Length::Auto,
         max_width: Length::Auto,
         min_height: Length::Auto,
@@ -1007,6 +1043,69 @@ fn selector_matches(doc: &Document, node: NodeId, selector: &Selector) -> bool {
 // ---------------------------------------------------------------------
 // Value parsing
 
+fn parse_track_list(value: &str) -> Vec<TrackSize> {
+    let mut out = Vec::new();
+    for tok in value.split_whitespace() {
+        let t = tok.to_ascii_lowercase();
+        if t == "auto" {
+            out.push(TrackSize::Auto);
+        } else if let Some(num) = t.strip_suffix("fr") {
+            if let Ok(f) = num.trim().parse::<f64>() {
+                if f >= 0.0 {
+                    out.push(TrackSize::Fr(f));
+                }
+            }
+        } else if let Some(l) = parse_length(&t) {
+            out.push(TrackSize::Length(l));
+        }
+        // repeat() and minmax() are unsupported: tokens skipped.
+    }
+    out
+}
+
+/// Parses a `grid-column`/`grid-row` line placement value into
+/// (start line, span). Negative lines become auto (unsupported).
+fn parse_grid_line(value: &str) -> (Option<i32>, i32) {
+    fn tok(t: &str) -> (Option<i32>, Option<i32>) {
+        // (line, span)
+        let t = t.trim().to_ascii_lowercase();
+        if let Some(rest) = t.strip_prefix("span") {
+            let n = rest.trim().parse::<i32>().ok().filter(|&n| n > 0);
+            (None, Some(n.unwrap_or(1)))
+        } else if let Ok(n) = t.parse::<i32>() {
+            (Some(n), None)
+        } else {
+            (None, None)
+        }
+    }
+    let parts: Vec<&str> = value.split('/').collect();
+    let first = tok(parts.first().copied().unwrap_or(""));
+    match parts.get(1) {
+        None => (first.0.filter(|&n| n >= 1), first.1.unwrap_or(1)),
+        Some(second) => {
+            let second = tok(second);
+            let span = match (first.1, second.1, first.0, second.0) {
+                (Some(s), _, _, _) => s,
+                (_, Some(s), _, _) => s,
+                (_, _, Some(a), Some(b)) if b > a => b - a,
+                _ => 1,
+            };
+            (first.0.filter(|&n| n >= 1), span.max(1))
+        }
+    }
+}
+
+fn parse_align(value: &str) -> Option<AlignItems> {
+    Some(match value.trim().to_ascii_lowercase().as_str() {
+        "stretch" => AlignItems::Stretch,
+        "flex-start" | "start" => AlignItems::FlexStart,
+        "flex-end" | "end" => AlignItems::FlexEnd,
+        "center" => AlignItems::Center,
+        "auto" | "normal" => AlignItems::Auto,
+        _ => return None,
+    })
+}
+
 fn parse_length(value: &str) -> Option<Length> {
     let v = value.trim().to_ascii_lowercase();
     if v == "auto" {
@@ -1117,6 +1216,7 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             "none" => style.display = Display::None,
             "table" => style.display = Display::Table,
             "flex" => style.display = Display::Flex,
+            "grid" => style.display = Display::Grid,
             "table-row" => style.display = Display::TableRow,
             "table-row-group" => style.display = Display::TableRowGroup,
             "table-cell" => style.display = Display::TableCell,
@@ -1260,6 +1360,76 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
             }
         }
+        "grid-template-columns" => {
+            style.grid_template_columns = parse_track_list(value);
+        }
+        "grid-template-rows" => {
+            style.grid_template_rows = parse_track_list(value);
+        }
+        "grid-column" => {
+            let (start, span) = parse_grid_line(value);
+            style.grid_col_start = start;
+            style.grid_col_span = span;
+        }
+        "grid-row" => {
+            let (start, span) = parse_grid_line(value);
+            style.grid_row_start = start;
+            style.grid_row_span = span;
+        }
+        "grid-column-start" | "grid-row-start" => {
+            let (line, _) = parse_grid_line(value);
+            if name == "grid-column-start" {
+                style.grid_col_start = line;
+            } else {
+                style.grid_row_start = line;
+            }
+        }
+        "grid-column-end" | "grid-row-end" => {
+            let is_col = name == "grid-column-end";
+            let start = if is_col {
+                style.grid_col_start
+            } else {
+                style.grid_row_start
+            };
+            let v = value.trim().to_ascii_lowercase();
+            let span = if let Some(rest) = v.strip_prefix("span") {
+                rest.trim().parse::<i32>().ok().filter(|&n| n > 0).unwrap_or(1)
+            } else if let Ok(end) = v.parse::<i32>() {
+                match start {
+                    Some(a) if end > a => end - a,
+                    _ => 1,
+                }
+            } else {
+                1
+            };
+            if is_col {
+                style.grid_col_span = span.max(1);
+            } else {
+                style.grid_row_span = span.max(1);
+            }
+        }
+        "justify-items" => {
+            if let Some(a) = parse_align(value) {
+                style.justify_items = if a == AlignItems::Auto {
+                    AlignItems::Stretch
+                } else {
+                    a
+                };
+            }
+        }
+        "justify-self" => {
+            if let Some(a) = parse_align(value) {
+                style.justify_self = a;
+            }
+        }
+        "align-content" => match value.trim().to_ascii_lowercase().as_str() {
+            "flex-end" | "end" => style.align_content = JustifyContent::FlexEnd,
+            "center" => style.align_content = JustifyContent::Center,
+            "space-between" => style.align_content = JustifyContent::SpaceBetween,
+            "space-around" => style.align_content = JustifyContent::SpaceAround,
+            "space-evenly" => style.align_content = JustifyContent::SpaceEvenly,
+            _ => style.align_content = JustifyContent::FlexStart,
+        },
         "flex-direction" => match value.trim().to_ascii_lowercase().as_str() {
             "row" => style.flex_direction = FlexDirection::Row,
             "row-reverse" => style.flex_direction = FlexDirection::RowReverse,

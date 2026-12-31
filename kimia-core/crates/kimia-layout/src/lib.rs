@@ -28,6 +28,11 @@
 //! grow/shrink/basis) and min/max width/height clamping are
 //! supported as a subset (auto margins on items compute to 0,
 //! column wrap behaves as nowrap, anonymous items do not flex).
+//! Grid containers support length/fr/auto track templates,
+//! definite and auto placement with spans, gap, and
+//! justify/align distribution (subset: no repeat()/minmax(),
+//! negative lines are auto, row spans in auto-row sizing are
+//! approximated by deficit distribution).
 //! Replaced elements (`img`, `input`, `button`, `select`,
 //! `textarea`, `iframe`, `canvas`, `video`, `embed`, `object`) are
 //! sized from CSS, then HTML attributes, then UA defaults.
@@ -36,7 +41,7 @@ pub mod style;
 
 pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
-    FloatSide, JustifyContent, Length, Position,
+    FloatSide, JustifyContent, Length, Position, TrackSize,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -589,6 +594,7 @@ impl<'a> Ctx<'a> {
                         Display::None => continue,
                         Display::Block
                         | Display::Flex
+                        | Display::Grid
                         | Display::Table
                         | Display::TableRow
                         | Display::TableRowGroup
@@ -626,6 +632,7 @@ impl<'a> Ctx<'a> {
                         Display::None => continue,
                         Display::Block
                         | Display::Flex
+                        | Display::Grid
                         | Display::Table
                         | Display::TableRow
                         | Display::TableRowGroup
@@ -650,7 +657,10 @@ impl<'a> Ctx<'a> {
         cb_width: f64,
         cb_height: Option<f64>,
     ) -> f64 {
-        if style.display == Display::Table || style.display == Display::Flex {
+        if matches!(
+            style.display,
+            Display::Table | Display::Flex | Display::Grid
+        ) {
             // Cell/item margins never collapse out of a table or
             // flex container.
             return style
@@ -686,7 +696,10 @@ impl<'a> Ctx<'a> {
         cb_width: f64,
         cb_height: Option<f64>,
     ) -> f64 {
-        if style.display == Display::Table || style.display == Display::Flex {
+        if matches!(
+            style.display,
+            Display::Table | Display::Flex | Display::Grid
+        ) {
             return style
                 .margin[2]
                 .resolve(style.font_size, Some(cb_width))
@@ -747,7 +760,7 @@ impl<'a> Ctx<'a> {
                         }
                         if matches!(
                             cs.display,
-                            Display::Block | Display::Table | Display::Flex
+                            Display::Block | Display::Table | Display::Flex | Display::Grid
                         ) && cs.float == FloatSide::None
                         {
                             block_max =
@@ -910,6 +923,16 @@ impl<'a> Ctx<'a> {
         }
         let (children, auto_h) = if let Some(grid) = &table_grid {
             self.layout_table_rows(content_x, content_y, content_w, grid)
+        } else if style.display == Display::Grid {
+            self.layout_grid(
+                node,
+                style,
+                content_x,
+                content_y,
+                content_w,
+                definite_h,
+                ambient_floats,
+            )
         } else if style.display == Display::Flex {
             self.layout_flex(
                 node,
@@ -1767,6 +1790,541 @@ impl<'a> Ctx<'a> {
         total
     }
 
+    /// Lays out a grid container (subset): track templates with
+    /// length/fr/auto sizes, auto placement (sparse, row-major)
+    /// plus definite line placement, spans on both axes,
+    /// justify/align distribution of leftover space, and
+    /// justify/align self positioning with stretch defaults.
+    /// Items are blockified; floats are ignored;
+    /// absolutely-positioned children use the usual
+    /// containing-block machinery; consecutive inline content
+    /// forms anonymous items.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_grid(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        content_x: f64,
+        content_y: f64,
+        content_w: f64,
+        definite_h: Option<f64>,
+        ambient_floats: &[FloatRect],
+    ) -> (Vec<LayoutBox>, f64) {
+        #[derive(Clone)]
+        struct GItem {
+            node: Option<NodeId>,
+            style: Option<ComputedStyle>,
+            run: Vec<NodeId>,
+            ml: f64,
+            mr: f64,
+            mt: f64,
+            mb: f64,
+            pad_h: f64,
+            pad_v: f64,
+            border: f64,
+            col_start: Option<usize>,
+            col_span: usize,
+            row_start: Option<usize>,
+            row_span: usize,
+            justify_self: AlignItems,
+            align_self: AlignItems,
+            // resolved during layout
+            col: usize,
+            row: usize,
+            width: f64,
+            height_auto: bool,
+        }
+        let eff = |self_a: AlignItems, container_a: AlignItems| {
+            if self_a == AlignItems::Auto {
+                container_a
+            } else {
+                self_a
+            }
+        };
+
+        // ---- collect items (mirrors flex collection) ----
+        let mut items: Vec<GItem> = Vec::new();
+        let mut run: Vec<NodeId> = Vec::new();
+        macro_rules! flush_run {
+            () => {
+                if !run.is_empty() && !self.run_is_whitespace_only(&run) {
+                    items.push(GItem {
+                        node: None,
+                        style: None,
+                        run: std::mem::take(&mut run),
+                        ml: 0.0, mr: 0.0, mt: 0.0, mb: 0.0,
+                        pad_h: 0.0, pad_v: 0.0, border: 0.0,
+                        col_start: None, col_span: 1,
+                        row_start: None, row_span: 1,
+                        justify_self: AlignItems::Auto,
+                        align_self: AlignItems::Auto,
+                        col: 0, row: 0, width: 0.0, height_auto: true,
+                    });
+                } else {
+                    run.clear();
+                }
+            };
+        }
+        for child in self.doc.node(node).children.clone() {
+            match self.doc.node(child).kind.clone() {
+                NodeKind::Text(_) => run.push(child),
+                NodeKind::Element { .. } => {
+                    let cs = self.style_of(child, style);
+                    if cs.display == Display::None {
+                        continue;
+                    }
+                    if matches!(cs.position, Position::Absolute | Position::Fixed) {
+                        self.abs_register(child, &cs);
+                        continue;
+                    }
+                    if cs.display == Display::Inline {
+                        run.push(child);
+                        continue;
+                    }
+                    flush_run!();
+                    let mut fs = cs.clone();
+                    for m in 0..4 {
+                        if fs.margin[m] == Length::Auto {
+                            fs.margin[m] = Length::Px(0.0);
+                        }
+                    }
+                    let f = fs.font_size;
+                    let pad = resolve_edges(fs.padding, f, Some(content_w));
+                    items.push(GItem {
+                        node: Some(child),
+                        ml: fs.margin[3].resolve(f, Some(content_w)).unwrap_or(0.0),
+                        mr: fs.margin[1].resolve(f, Some(content_w)).unwrap_or(0.0),
+                        mt: fs.margin[0].resolve(f, Some(content_w)).unwrap_or(0.0),
+                        mb: fs.margin[2].resolve(f, Some(content_w)).unwrap_or(0.0),
+                        pad_h: pad[1] + pad[3],
+                        pad_v: pad[0] + pad[2],
+                        border: fs.border_width,
+                        col_start: fs.grid_col_start.filter(|&n| n >= 1).map(|n| (n - 1) as usize),
+                        col_span: fs.grid_col_span.max(1) as usize,
+                        row_start: fs.grid_row_start.filter(|&n| n >= 1).map(|n| (n - 1) as usize),
+                        row_span: fs.grid_row_span.max(1) as usize,
+                        justify_self: fs.justify_self,
+                        align_self: fs.align_self,
+                        style: Some(fs),
+                        run: Vec::new(),
+                        col: 0, row: 0, width: 0.0, height_auto: true,
+                    });
+                }
+                _ => {}
+            }
+        }
+        flush_run!();
+        if items.is_empty() {
+            return (Vec::new(), 0.0);
+        }
+
+        let gap_col = style.gap[1].resolve(style.font_size, Some(content_w)).unwrap_or(0.0);
+        let gap_row = style.gap[0].resolve(style.font_size, definite_h).unwrap_or(0.0);
+
+        // ---- placement ----
+        let explicit_cols = style.grid_template_columns.len();
+        let mut occupied: Vec<Vec<bool>> = Vec::new();
+        let mut put = |occupied: &mut Vec<Vec<bool>>, r: usize, c: usize, rs: usize, cs: usize| {
+            while occupied.len() < r + rs {
+                occupied.push(Vec::new());
+            }
+            for row in occupied.iter_mut().skip(r).take(rs) {
+                if row.len() < c + cs {
+                    row.resize(c + cs, false);
+                }
+            }
+            for rr in r..r + rs {
+                for cc in c..c + cs {
+                    occupied[rr][cc] = true;
+                }
+            }
+        };
+        let free = |occupied: &Vec<Vec<bool>>, r: usize, c: usize, rs: usize, cs: usize| {
+            for rr in r..r + rs {
+                for cc in c..c + cs {
+                    if occupied.get(rr).and_then(|row| row.get(cc)) == Some(&true) {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        let mut extent_cols = explicit_cols.max(1);
+        let mut extent_rows = 0usize;
+        // Phase A: definite row+col.
+        for (i, it) in items.iter().enumerate() {
+            if let (Some(r), Some(c)) = (it.row_start, it.col_start) {
+                items[i].row = r;
+                items[i].col = c;
+                put(&mut occupied, r, c, it.row_span, it.col_span);
+                extent_cols = extent_cols.max(c + it.col_span);
+                extent_rows = extent_rows.max(r + it.row_span);
+            }
+        }
+        // Phase B: definite col, auto row (scan from row 0).
+        // Phase C: definite row, auto col (scan current extent).
+        // Phase D: fully auto with a sparse row-major cursor.
+        let mut cursor = (0usize, 0usize);
+        for i in 0..items.len() {
+            if items[i].row_start.is_some() && items[i].col_start.is_some() {
+                continue;
+            }
+            let (rs, cs) = (items[i].row_span, items[i].col_span);
+            let (r, c) = if let Some(c0) = items[i].col_start {
+                let mut r = 0;
+                while !free(&occupied, r, c0, rs, cs) {
+                    r += 1;
+                }
+                (r, c0)
+            } else if let Some(r0) = items[i].row_start {
+                let limit = extent_cols.max(cs);
+                let mut c = 0;
+                loop {
+                    if c + cs > limit {
+                        // No free slot: extend the grid.
+                        extent_cols = c + cs;
+                        break;
+                    }
+                    if free(&occupied, r0, c, rs, cs) {
+                        break;
+                    }
+                    c += 1;
+                }
+                (r0, c)
+            } else {
+                extent_cols = extent_cols.max(cs);
+                let (mut r, mut c) = cursor;
+                loop {
+                    if c + cs > extent_cols {
+                        r += 1;
+                        c = 0;
+                        continue;
+                    }
+                    if free(&occupied, r, c, rs, cs) {
+                        break;
+                    }
+                    c += 1;
+                }
+                cursor = (r, c + cs);
+                (r, c)
+            };
+            items[i].row = r;
+            items[i].col = c;
+            put(&mut occupied, r, c, rs, cs);
+            extent_cols = extent_cols.max(c + cs);
+            extent_rows = extent_rows.max(r + rs);
+        }
+        let ncols = extent_cols.max(1);
+        let nrows = extent_rows.max(1);
+
+        // ---- track sizing: columns ----
+        let col_size = |idx: usize, tracks: &[TrackSize]| -> TrackSize {
+            tracks.get(idx).copied().unwrap_or(TrackSize::Auto)
+        };
+        let mut col_w: Vec<f64> = vec![0.0; ncols];
+        let mut col_fr: Vec<f64> = vec![0.0; ncols];
+        for c in 0..ncols {
+            match col_size(c, &style.grid_template_columns) {
+                TrackSize::Length(l) => {
+                    col_w[c] = l.resolve(style.font_size, Some(content_w)).unwrap_or(0.0).max(0.0)
+                }
+                TrackSize::Fr(f) => col_fr[c] = f,
+                TrackSize::Auto => {}
+            }
+        }
+        // Auto columns from single-span items' preferred widths.
+        for it in &items {
+            if it.col_span == 1 && col_size(it.col, &style.grid_template_columns) == TrackSize::Auto {
+                let pref = match (&it.node, &it.style) {
+                    (Some(n), Some(fs)) => self.preferred_width(*n, fs, content_w),
+                    _ => self.run_preferred_width(&it.run, style, content_w),
+                };
+                col_w[it.col] = col_w[it.col].max(pref);
+            }
+        }
+        // Spanning items: distribute deficits over auto tracks.
+        for it in &items {
+            if it.col_span > 1 {
+                let pref = match (&it.node, &it.style) {
+                    (Some(n), Some(fs)) => self.preferred_width(*n, fs, content_w),
+                    _ => self.run_preferred_width(&it.run, style, content_w),
+                };
+                let have: f64 = col_w[it.col..it.col + it.col_span].iter().sum::<f64>()
+                    + gap_col * (it.col_span - 1) as f64;
+                if pref > have {
+                    let add = (pref - have) / it.col_span as f64;
+                    for c in it.col..it.col + it.col_span {
+                        if col_size(c, &style.grid_template_columns) == TrackSize::Auto {
+                            col_w[c] += add;
+                        }
+                    }
+                }
+            }
+        }
+        // fr columns share the leftover (container width is definite).
+        let used: f64 = col_w.iter().sum::<f64>() + gap_col * (ncols - 1) as f64;
+        let fr_total: f64 = col_fr.iter().sum();
+        if fr_total > 0.0 {
+            let leftover = (content_w - used).max(0.0);
+            for c in 0..ncols {
+                if col_fr[c] > 0.0 {
+                    col_w[c] = leftover * col_fr[c] / fr_total;
+                }
+            }
+        }
+        let total_cols: f64 = col_w.iter().sum::<f64>() + gap_col * (ncols - 1) as f64;
+        let (col_start, col_between) =
+            justify_offsets(style.justify_content, content_w - total_cols, ncols);
+        let mut col_x: Vec<f64> = Vec::with_capacity(ncols);
+        {
+            let mut x = content_x + col_start;
+            for &w in &col_w {
+                col_x.push(x);
+                x += w + gap_col + col_between;
+            }
+        }
+
+        // ---- item widths (content width inside its cell) ----
+        let cell_w = |it: &GItem| -> f64 {
+            col_w[it.col..it.col + it.col_span].iter().sum::<f64>()
+                + gap_col * (it.col_span - 1) as f64
+        };
+        for it in items.iter_mut() {
+            if let Some(fs) = &it.style {
+                it.height_auto = fs.height.resolve(fs.font_size, definite_h).is_none();
+            }
+            it.width = match (&it.node, &it.style) {
+                (Some(_), Some(fs)) => {
+                    if let Some(w) = fs.width.resolve(fs.font_size, Some(content_w)) {
+                        w.max(0.0)
+                    } else if eff(it.justify_self, style.justify_items) == AlignItems::Stretch {
+                        (cell_w(it) - it.ml - it.mr - it.pad_h - 2.0 * it.border).max(0.0)
+                    } else {
+                        (self.preferred_width(it.node.unwrap(), fs, content_w)
+                            - it.ml - it.mr - it.pad_h - 2.0 * it.border)
+                            .clamp(0.0, cell_w(it).max(0.0))
+                    }
+                }
+                _ => {
+                    if eff(it.justify_self, style.justify_items) == AlignItems::Stretch {
+                        cell_w(it)
+                    } else {
+                        self.run_preferred_width(&it.run, style, content_w)
+                            .min(cell_w(it).max(0.0))
+                    }
+                }
+            };
+        }
+
+        // ---- track sizing: rows ----
+        let mut row_h: Vec<f64> = vec![0.0; nrows];
+        let mut row_fr: Vec<f64> = vec![0.0; nrows];
+        let row_fixed = |idx: usize, tracks: &[TrackSize]| -> Option<f64> {
+            // None = auto (content-sized).
+            match tracks.get(idx).copied().unwrap_or(TrackSize::Auto) {
+                TrackSize::Length(l) => match l {
+                    Length::Percent(_) if definite_h.is_none() => None,
+                    _ => Some(
+                        l.resolve(style.font_size, definite_h).unwrap_or(0.0).max(0.0),
+                    ),
+                },
+                TrackSize::Fr(_) => None,
+                TrackSize::Auto => None,
+            }
+        };
+        for r in 0..nrows {
+            match style.grid_template_rows.get(r).copied().unwrap_or(TrackSize::Auto) {
+                TrackSize::Length(_) => {
+                    if let Some(v) = row_fixed(r, &style.grid_template_rows) {
+                        row_h[r] = v;
+                    }
+                }
+                TrackSize::Fr(f) if definite_h.is_some() => row_fr[r] = f,
+                _ => {}
+            }
+        }
+        // Measure items (outer heights at final widths).
+        let mut item_outer_h: Vec<f64> = Vec::with_capacity(items.len());
+        for it in &items {
+            let oh = match (&it.node, &it.style) {
+                (Some(n), Some(fs)) => {
+                    if let Some(h) = fs.height.resolve(fs.font_size, definite_h) {
+                        it.mt + it.mb + it.pad_v + 2.0 * it.border + h.max(0.0)
+                    } else {
+                        let snap = self.abs_snapshot();
+                        let mut fs2 = fs.clone();
+                        fs2.width = Length::Px(it.width);
+                        let probe = self.layout_block(
+                            *n,
+                            &fs2,
+                            content_x,
+                            content_w,
+                            content_y,
+                            false,
+                            ambient_floats,
+                            definite_h,
+                        );
+                        self.abs_rollback(&snap);
+                        it.mt + probe.rect.height + it.mb
+                    }
+                }
+                _ => {
+                    let snap = self.abs_snapshot();
+                    let (_, h) = self.layout_inline_run(
+                        &it.run,
+                        node,
+                        style,
+                        content_x,
+                        it.width,
+                        content_y,
+                        ambient_floats,
+                        definite_h,
+                    );
+                    self.abs_rollback(&snap);
+                    h
+                }
+            };
+            item_outer_h.push(oh);
+        }
+        let row_is_auto = |r: usize| match style
+            .grid_template_rows
+            .get(r)
+            .copied()
+            .unwrap_or(TrackSize::Auto)
+        {
+            TrackSize::Auto => true,
+            TrackSize::Fr(_) => definite_h.is_none(),
+            TrackSize::Length(Length::Percent(_)) => definite_h.is_none(),
+            TrackSize::Length(_) => false,
+        };
+        for (idx, it) in items.iter().enumerate() {
+            if it.row_span == 1 && row_is_auto(it.row) {
+                row_h[it.row] = row_h[it.row].max(item_outer_h[idx]);
+            }
+        }
+        for (idx, it) in items.iter().enumerate() {
+            if it.row_span > 1 {
+                let have: f64 = row_h[it.row..it.row + it.row_span].iter().sum::<f64>()
+                    + gap_row * (it.row_span - 1) as f64;
+                if item_outer_h[idx] > have {
+                    let add = (item_outer_h[idx] - have) / it.row_span as f64;
+                    for r in it.row..it.row + it.row_span {
+                        if row_is_auto(r) {
+                            row_h[r] += add;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(dh) = definite_h {
+            let used: f64 = row_h.iter().sum::<f64>() + gap_row * (nrows - 1) as f64;
+            let fr_total: f64 = row_fr.iter().sum();
+            if fr_total > 0.0 {
+                let leftover = (dh - used).max(0.0);
+                for r in 0..nrows {
+                    if row_fr[r] > 0.0 {
+                        row_h[r] = leftover * row_fr[r] / fr_total;
+                    }
+                }
+            }
+        }
+        let total_rows: f64 = row_h.iter().sum::<f64>() + gap_row * (nrows - 1) as f64;
+        let (row_start, row_between) = match definite_h {
+            Some(dh) => justify_offsets(style.align_content, dh - total_rows, nrows),
+            None => (0.0, 0.0),
+        };
+        let mut row_y: Vec<f64> = Vec::with_capacity(nrows);
+        {
+            let mut y = content_y + row_start;
+            for &h in &row_h {
+                row_y.push(y);
+                y += h + gap_row + row_between;
+            }
+        }
+
+        // ---- final item layout ----
+        let mut boxes: Vec<LayoutBox> = Vec::with_capacity(items.len());
+        for (idx, it) in items.iter().enumerate() {
+            let cw_cell = cell_w(it);
+            let ch_cell: f64 = row_h[it.row..it.row + it.row_span].iter().sum::<f64>()
+                + gap_row * (it.row_span - 1) as f64;
+            let outer_w = it.ml + it.mr + it.pad_h + 2.0 * it.border + it.width;
+            let outer_h = item_outer_h[idx];
+            let jalign = eff(it.justify_self, style.justify_items);
+            let dx = match jalign {
+                AlignItems::Center => (cw_cell - outer_w) / 2.0,
+                AlignItems::FlexEnd => cw_cell - outer_w,
+                _ => 0.0,
+            };
+            let aalign = eff(it.align_self, style.align_items);
+            let dy = match aalign {
+                AlignItems::Center => (ch_cell - outer_h) / 2.0,
+                AlignItems::FlexEnd => ch_cell - outer_h,
+                _ => 0.0,
+            };
+            let mx = col_x[it.col] + dx;
+            let my = row_y[it.row] + dy;
+            let mut bx = match (&it.node, &it.style) {
+                (Some(n), Some(fs)) => {
+                    let mut fs = fs.clone();
+                    fs.width = Length::Px(it.width);
+                    self.layout_block(
+                        *n,
+                        &fs,
+                        mx,
+                        content_w,
+                        my + it.mt,
+                        false,
+                        ambient_floats,
+                        definite_h,
+                    )
+                }
+                _ => {
+                    let (children, h) = self.layout_inline_run(
+                        &it.run,
+                        node,
+                        style,
+                        mx + it.ml,
+                        it.width,
+                        my + it.mt,
+                        ambient_floats,
+                        definite_h,
+                    );
+                    LayoutBox {
+                        node,
+                        kind: BoxKind::Block,
+                        rect: Rect {
+                            x: mx + it.ml,
+                            y: my + it.mt,
+                            width: it.width,
+                            height: h,
+                        },
+                        margin: [it.mt, it.mr, it.mb, it.ml],
+                        padding: [0.0; 4],
+                        border_width: 0.0,
+                        border_color: Color::BLACK,
+                        background: None,
+                        color: style.color,
+                        font_size: style.font_size,
+                        text: None,
+                        children,
+                    }
+                }
+            };
+            if aalign == AlignItems::Stretch && it.height_auto {
+                bx.rect.height = (ch_cell - it.mt - it.mb).max(0.0);
+            }
+            boxes.push(bx);
+        }
+        let auto_h = total_rows
+            + if nrows > 1 {
+                row_between * (nrows - 1) as f64
+            } else {
+                0.0
+            };
+        (boxes, auto_h)
+    }
+
     fn run_is_whitespace_only(&self, run: &[NodeId]) -> bool {
         run.iter().all(|&id| match &self.doc.node(id).kind {
             NodeKind::Text(text) => text.chars().all(is_collapsible_space),
@@ -1862,6 +2420,7 @@ impl<'a> Ctx<'a> {
                         Display::Inline | Display::InlineBlock => run.push(child),
                         Display::Block
                         | Display::Flex
+                        | Display::Grid
                         | Display::Table
                         | Display::TableRow
                         | Display::TableRowGroup
@@ -3239,6 +3798,66 @@ mod tests {
         // definite-height column: free 80 split evenly -> 50px each.
         assert!(close(divs[4].rect.height, 50.0) && close(divs[5].rect.height, 50.0),
             "grown heights {} {}", divs[4].rect.height, divs[5].rect.height);
+    }
+
+    #[test]
+    fn grid_template_fr_tracks() {
+        let (doc, root) = lay(
+            "<div style=\"display: grid; grid-template-columns: 50px 1fr 2fr; width: 350px\">
+               <div style=\"height: 10px\"></div>
+               <div style=\"height: 10px\"></div>
+               <div style=\"height: 10px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // Leftover 300 split 1fr:2fr over the fixed 50px track.
+        assert!(close(divs[1].rect.width, 50.0) && close(divs[2].rect.width, 100.0)
+            && close(divs[3].rect.width, 200.0),
+            "widths {} {} {}", divs[1].rect.width, divs[2].rect.width, divs[3].rect.width);
+        assert!(close(divs[1].rect.x, 8.0) && close(divs[2].rect.x, 58.0)
+            && close(divs[3].rect.x, 158.0),
+            "xs {} {} {}", divs[1].rect.x, divs[2].rect.x, divs[3].rect.x);
+        assert!(close(divs[0].rect.height, 10.0), "grid h {}", divs[0].rect.height);
+    }
+
+    #[test]
+    fn grid_auto_placement_and_spans() {
+        let (doc, root) = lay(
+            "<div style=\"display: grid; grid-template-columns: 100px 100px; width: 200px\">
+               <div style=\"height: 10px\"></div>
+               <div style=\"height: 10px; grid-column: 2\"></div>
+               <div style=\"height: 10px; grid-column: span 2\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // Definite-column item lands in column 2 of row 1; the
+        // auto item takes the free (row 1, col 1) cell; the
+        // span-2 item wraps to row 2 covering both columns.
+        assert!(close(divs[1].rect.x, 8.0) && close(divs[1].rect.y, 8.0),
+            "auto {},{}", divs[1].rect.x, divs[1].rect.y);
+        assert!(close(divs[2].rect.x, 108.0) && close(divs[2].rect.y, 8.0),
+            "placed {},{}", divs[2].rect.x, divs[2].rect.y);
+        assert!(close(divs[3].rect.width, 200.0) && close(divs[3].rect.y, 18.0),
+            "span {}@{}", divs[3].rect.width, divs[3].rect.y);
+    }
+
+    #[test]
+    fn grid_auto_rows_stretch_and_gap() {
+        let (doc, root) = lay(
+            "<div style=\"display: grid; grid-template-columns: 100px 100px; gap: 10px; width: 210px\">
+               <div>a<br>b</div>
+               <div>c</div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // Row height from the two-line item; the other stretches.
+        assert!(close(divs[1].rect.height, 38.4) && close(divs[2].rect.height, 38.4),
+            "heights {} {}", divs[1].rect.height, divs[2].rect.height);
+        // Column gap: second column starts at 8 + 100 + 10.
+        assert!(close(divs[2].rect.x, 118.0), "second x {}", divs[2].rect.x);
     }
 
     #[test]
