@@ -7,4 +7,5 @@ members = [
     "crates/kimia-security",
     "crates/kimia-net",
     "crates/kimia-layout",
+    "crates/kimia-ffi",
 ]

@@ -1,0 +1,14 @@
+[package]
+name = "kimia-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "KIMIA core C ABI surface for the Android JNI bridge (Phase 1: pure URL/DOM/trust functions)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kimia-url = { path = "../kimia-url" }
+kimia-dom = { path = "../kimia-dom" }
+kimia-security = { path = "../kimia-security" }
