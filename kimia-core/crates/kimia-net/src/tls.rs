@@ -125,15 +125,7 @@ pub struct TlsStream<S: Read + Write> {
     read_key: Key32,
     read_iv: Iv12,
     read_seq: u64,
-    hs_read_key: Key32,
-    hs_read_iv: Iv12,
-    hs_read_seq: u64,
-    hs_fallback: bool,
-    hs_consumed: u64,
-    alt_read_key: Key32,
-    alt_read_iv: Iv12,
-    dbg_final_hash: [u8; 32],
-    dbg_transcript_len: usize,
+
     write_key: Key32,
     write_iv: Iv12,
     write_seq: u64,
@@ -153,15 +145,7 @@ impl<S: Read + Write> TlsStream<S> {
             read_key: [0; 32],
             read_iv: [0; 12],
             read_seq: 0,
-            hs_read_key: [0; 32],
-            hs_read_iv: [0; 12],
-            hs_read_seq: 0,
-            hs_fallback: false,
-            hs_consumed: 0,
-            alt_read_key: [0; 32],
-            alt_read_iv: [0; 12],
-            dbg_final_hash: [0; 32],
-            dbg_transcript_len: 0,
+
             write_key: [0; 32],
             write_iv: [0; 12],
             write_seq: 0,
@@ -280,7 +264,10 @@ impl<S: Read + Write> TlsStream<S> {
         let mut finished_body = vec![20u8];
         finished_body.extend_from_slice(&32u32.to_be_bytes()[1..]);
         finished_body.extend_from_slice(&verify_data);
-        let pre_cfin_hash = sha256(&transcript);
+        // Application secrets use the transcript-hash through the
+        // server Finished (RFC 8446 section 7.3), so this hash is
+        // taken before our own Finished is appended.
+        let app_transcript_hash = sha256(&transcript);
         self.send_record(CT_HANDSHAKE, &finished_body, Some((self.write_key, self.write_iv)))?;
         transcript.extend_from_slice(&finished_body);
 
@@ -289,30 +276,13 @@ impl<S: Read + Write> TlsStream<S> {
         let mut derived2_arr = [0u8; 32];
         derived2_arr.copy_from_slice(&derived2);
         let master_secret = hkdf_extract(&derived2_arr, &[0u8; 32]);
-        let final_hash = sha256(&transcript);
-        self.dbg_final_hash = final_hash;
-        self.dbg_transcript_len = transcript.len();
-        // TEMP diagnostic keys: app secrets over pre-Finished transcript.
-        let alt_server_app = hkdf_expand_label(&master_secret, "s ap traffic", &pre_cfin_hash, 32);
-        let mut alt_arr = [0u8; 32];
-        alt_arr.copy_from_slice(&alt_server_app);
-        let (ak, aiv) = traffic_keys(&alt_arr);
-        self.alt_read_key = ak;
-        self.alt_read_iv = aiv;
+        let final_hash = app_transcript_hash;
         let server_app = hkdf_expand_label(&master_secret, "s ap traffic", &final_hash, 32);
         let client_app = hkdf_expand_label(&master_secret, "c ap traffic", &final_hash, 32);
         let mut server_app_arr = [0u8; 32];
         server_app_arr.copy_from_slice(&server_app);
         let mut client_app_arr = [0u8; 32];
         client_app_arr.copy_from_slice(&client_app);
-        // Keep the handshake read keys: servers may pipeline
-        // NewSessionTicket records right after their Finished,
-        // still protected by handshake keys (application secrets
-        // need the full transcript incl. our Finished).
-        self.hs_read_key = self.read_key;
-        self.hs_read_iv = self.read_iv;
-        self.hs_read_seq = self.read_seq;
-        self.hs_fallback = true;
         let (rk, riv) = traffic_keys(&server_app_arr);
         self.read_key = rk;
         self.read_iv = riv;
@@ -516,72 +486,7 @@ impl<S: Read + Write> TlsStream<S> {
         if content_type != CT_APPLICATION {
             return Err(TlsError::Protocol("expected application record"));
         }
-        let (plain, inner_type) = match Self::try_decrypt(
-            &self.read_key,
-            &self.read_iv,
-            self.read_seq,
-            &header,
-            &body,
-        ) {
-            Some(v) => {
-                self.read_seq += 1;
-                self.hs_fallback = false;
-                v
-            }
-            None if self.hs_fallback => {
-                match Self::try_decrypt(
-                    &self.hs_read_key,
-                    &self.hs_read_iv,
-                    self.hs_read_seq,
-                    &header,
-                    &body,
-                ) {
-                    Some(v) => {
-                        self.hs_read_seq += 1;
-                        self.hs_consumed += 1;
-                        v
-                    }
-                    None => {
-                        // TEMP diagnostic: search nearby seq/key combos.
-                        for (name, k, iv) in [
-                            ("appR", &self.read_key, &self.read_iv),
-                            ("appW", &self.write_key, &self.write_iv),
-                            ("hsR", &self.hs_read_key, &self.hs_read_iv),
-                            ("altApp", &self.alt_read_key, &self.alt_read_iv),
-                        ] {
-                            for seq in 0..16u64 {
-                                if let Some((plain, inner)) = Self::try_decrypt(k, iv, seq, &header, &body) {
-                                    return Err(TlsError::ProtocolDetail(format!(
-                                        "mac search hit key={name} seq={seq} inner={inner} first={}",
-                                        plain.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>()
-                                    )));
-                                }
-                            }
-                        }
-                        return Err(TlsError::ProtocolDetail(format!(
-                            "app mac fail len={} seq={} hs_seq={} fb={} hs_used={} thash={} tlen={}",
-                            body.len(),
-                            self.read_seq,
-                            self.hs_read_seq,
-                            self.hs_fallback,
-                            self.hs_consumed,
-                            self.dbg_final_hash.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>(),
-                            self.dbg_transcript_len
-                        )));
-                    }
-                }
-            }
-            None => {
-                return Err(TlsError::ProtocolDetail(format!(
-                    "app mac fail len={} seq={} hs_seq={} fb={} hs_used={}",
-                    body.len(),
-                    self.read_seq,
-                    self.hs_read_seq,
-                    self.hs_fallback,
-                    self.hs_consumed
-                )));
-            }
-        };
+        let (plain, inner_type) = self.decrypt_record(&header, &body)?;
         match inner_type {
             CT_APPLICATION => self.plain_buf.extend_from_slice(&plain),
             CT_HANDSHAKE => {
@@ -931,15 +836,7 @@ mod tests {
             read_key: key,
             read_iv: iv,
             read_seq: 0,
-            hs_read_key: [0; 32],
-            hs_read_iv: [0; 12],
-            hs_read_seq: 0,
-            hs_fallback: false,
-            hs_consumed: 0,
-            alt_read_key: [0; 32],
-            alt_read_iv: [0; 12],
-            dbg_final_hash: [0; 32],
-            dbg_transcript_len: 0,
+
             write_key: [0; 32],
             write_iv: [0; 12],
             write_seq: 0,
