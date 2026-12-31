@@ -203,7 +203,8 @@ impl Fe {
                 break;
             }
             v[3] &= 0x7fff_ffff_ffff_ffff;
-            v[3] += excess * 19;
+            // 2^255 == 19 (mod p): the excess re-enters at limb 0.
+            v[0] += excess * 19;
         }
         // Propagate carries between limbs.
         let mut limbs = [0u64; 4];
@@ -313,7 +314,24 @@ impl Fe {
             diff[i] = v2;
             borrow = (b1 || b2) as u64;
         }
-        Fe(diff).reduce()
+        // The addition may have produced a bit-256 carry and the
+        // subtraction a final borrow; both are multiples of
+        // 2^256 == 38 (mod p) and must be folded back in.
+        let adj: i128 = (carry as i128 - borrow as i128) * 38;
+        if adj > 0 {
+            Fe(diff).reduce_wide(adj as u128)
+        } else if adj < 0 {
+            let mut d = diff;
+            let mut rest: i128 = -adj;
+            for limb in d.iter_mut() {
+                let cur = *limb as i128 - rest;
+                *limb = cur as u64;
+                rest = if cur < 0 { 1 } else { 0 };
+            }
+            Fe(d).reduce()
+        } else {
+            Fe(diff).reduce()
+        }
     }
     fn mul(&self, other: &Fe) -> Fe {
         // Schoolbook into 8 limbs.
@@ -335,7 +353,7 @@ impl Fe {
             limbs[i] = a as u64;
             carry = a >> 64;
         }
-        let mut fe = Fe(limbs).reduce_wide(carry);
+        let mut fe = Fe(limbs).reduce_wide(carry * 38);
         fe = fe.reduce();
         fe
     }
@@ -589,11 +607,11 @@ fn poly1305_mac(key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
     let s2k = u32::from_le_bytes([key[24], key[25], key[26], key[27]]) as u64;
     let s3k = u32::from_le_bytes([key[28], key[29], key[30], key[31]]) as u64;
     let sadd = [
-        s0,
-        (s0 >> 26) | (s1k << 6),
-        (s1k >> 20) | (s2k << 12),
-        (s2k >> 14) | (s3k << 18),
-        s3k >> 8,
+        s0 & 0x3ff_ffff,
+        ((s0 >> 26) | (s1k << 6)) & 0x3ff_ffff,
+        ((s1k >> 20) | (s2k << 12)) & 0x3ff_ffff,
+        ((s2k >> 14) | (s3k << 18)) & 0x3ff_ffff,
+        (s3k >> 8) & 0x3ff_ffff,
     ];
     let mut h = keep;
     let mut carry: u64 = 0;
