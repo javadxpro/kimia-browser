@@ -642,7 +642,7 @@ fn parse_server_hello(body: &[u8]) -> Result<([u8; 32], [u8; 32]), TlsError> {
     let sid_len = take(&mut pos, 1)?[0] as usize;
     let _ = take(&mut pos, sid_len)?;
     let suite = take(&mut pos, 2)?;
-    if suite != [0x13, 0x03] {
+    if suite != [0x13u8, 0x03u8] {
         return Err(TlsError::Protocol("unsupported cipher suite"));
     }
     let _compression = take(&mut pos, 1)?;
@@ -808,7 +808,7 @@ mod tests {
         let (ctype, rheader, body) = tls.read_raw_record().unwrap();
         assert_eq!(ctype, CT_APPLICATION);
         let (plain, inner_type) = tls.decrypt_record(&rheader, &body).unwrap();
-        assert_eq!(plain, b"hello tls");
+        assert_eq!(plain, b"hello tls".to_vec());
         assert_eq!(inner_type, CT_APPLICATION);
     }
 
@@ -823,7 +823,7 @@ mod tests {
         assert_eq!(ch[0], 1);
         let declared = ((ch[1] as usize) << 16) | ((ch[2] as usize) << 8) | ch[3] as usize;
         assert_eq!(declared, ch.len() - 4);
-        assert_eq!(&ch[4..6], &[0x03, 0x03]);
+        assert_eq!(&ch[4..6], &[0x03u8, 0x03u8][..]);
     }
 
     /// Live end-to-end check against github.com. Skipped silently

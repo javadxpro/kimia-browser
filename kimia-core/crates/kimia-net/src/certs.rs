@@ -653,7 +653,7 @@ pub fn ec_on_curve(curve: CurveId, x: &BigUint, y: &BigUint) -> bool {
 
 fn parse_der_ecdsa_sig(sig: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     // SEQUENCE { INTEGER r, INTEGER s }
-    let (_, body) = read_tlv(sig, 0)?;
+    let (_, body, _) = read_tlv(sig, 0)?;
     let (r_tag, r_body, next) = read_tlv(body, 0)?;
     if r_tag != 0x02 {
         return None;
@@ -787,7 +787,7 @@ fn parse_time(tag: u8, content: &[u8]) -> Option<i64> {
     } else {
         0
     };
-    Some(unix_from_civil(year, month, day) + hour * 3600 + minute * 60 + second)
+    Some(unix_from_civil(year, month as u64, day as u64) + hour * 3600 + minute * 60 + second)
 }
 
 /// Days-from-civil algorithm (Howard Hinnant's public-domain math).
@@ -1133,7 +1133,7 @@ pub fn verify_certificate_chain(
         .filter_map(|der| parse_certificate(der))
         .collect();
 
-    let mut current = leaf;
+    let mut current = leaf.clone();
     for _ in 0..16 {
         // Find the issuer among presented intermediates, then anchors.
         let issuer_from_chain = chain
