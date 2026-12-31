@@ -32,7 +32,7 @@ data class BrowserSettings(
 
     // ---- 2. Appearance
     var themeMode: String = THEME_SYSTEM, // SYSTEM | LIGHT | DARK
-    var accentColorArgb: Long = 0xFF5B6ABFL,
+    var accentColorArgb: Long = 0xFF1FA8A0L,
     var toolbarPosition: String = TOOLBAR_TOP, // TOP | BOTTOM
     var showHomeButton: Boolean = true,
     var showBookmarksButton: Boolean = true,

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- API 31+ splash: deep-navy background with the KIMIA artwork icon. -->
+    <style name="Theme.KIMIA" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/kimia_bg</item>
+        <item name="android:statusBarColor">@color/kimia_bg</item>
+        <item name="android:navigationBarColor">@color/kimia_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowSplashScreenBackground">@color/kimia_icon_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+    </style>
+</resources>

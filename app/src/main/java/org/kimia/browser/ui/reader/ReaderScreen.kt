@@ -258,7 +258,7 @@ private fun ReaderBlock(block: ReaderExtractor.Block, fontSizeSp: Int, spacing: 
             Modifier.fillMaxWidth().border(0.dp, Color.Transparent).background(foreground.copy(alpha = 0.07f), RoundedCornerShape(4.dp)).padding(4.dp)
         ) {
             Row {
-                Box(Modifier.size(width = 3.dp, height = 48.dp).background(Color(0xFF5B6ABF)))
+                Box(Modifier.size(width = 3.dp, height = 48.dp).background(MaterialTheme.colorScheme.primary))
                 Spacer(Modifier.padding(start = 10.dp))
                 Text(
                     block.text,
@@ -302,7 +302,7 @@ private fun ReaderControls(
                         label,
                         fontSize = 13.sp,
                         fontWeight = if (settings.readerTheme == value) FontWeight.Bold else FontWeight.Normal,
-                        color = if (settings.readerTheme == value) Color(0xFF5B6ABF) else foreground,
+                        color = if (settings.readerTheme == value) MaterialTheme.colorScheme.primary else foreground,
                         modifier = Modifier.clickable { onUpdate { it.copy(readerTheme = value) } }.padding(8.dp)
                     )
                 }

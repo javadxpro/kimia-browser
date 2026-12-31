@@ -59,6 +59,7 @@ import org.kimia.browser.ui.tabs.TabsScreen
 import org.kimia.browser.ui.theme.KimiaTheme
 import org.kimia.browser.ui.translate.TranslateScreen
 import org.kimia.browser.web.WebHost
+import org.kimia.browser.ui.components.KimiaBackground
 
 private enum class Dest {
     BROWSER, TABS, BOOKMARKS, HISTORY, DOWNLOADS, SETTINGS, PRIVACY,
@@ -177,6 +178,7 @@ fun KimiaApp(vm: BrowserViewModel) {
             color = MaterialTheme.colorScheme.background
         ) {
             Box(Modifier.fillMaxSize()) {
+                KimiaBackground(Modifier.fillMaxSize())
                 when (dest) {
                     Dest.BROWSER -> BrowserScreen(
                         vm = vm,

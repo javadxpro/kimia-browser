@@ -254,6 +254,7 @@ fun TabsScreen(
                 // Pinned strip is sorted first by the ordering above; cards follow.
                 items(visible, key = { it.id }) { tab ->
                     TabCard(
+                        modifier = Modifier.animateItem(),
                         tab = tab,
                         isSelected = tab.id == tabState.selectedTabId,
                         thumbnail = if (settings.showTabPreviews) thumbnails[tab.id] else null,
@@ -412,10 +413,11 @@ private fun TabCard(
     thumbnail: Bitmap?,
     onClick: () -> Unit,
     onClose: () -> Unit,
-    onLongPress: () -> Unit
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongPress),
         shape = RoundedCornerShape(16.dp),

@@ -58,7 +58,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.LinearProgressIndicator
+import org.kimia.browser.ui.theme.LocalReduceAnimations
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -265,7 +269,9 @@ fun BrowserScreen(
                     if (progress in 1..99) {
                         LinearProgressIndicator(
                             progress = { progress / 100f },
-                            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                         )
                     }
                     if (tab.isPrivate) {
@@ -637,20 +643,28 @@ private fun BrowserToolbar(
                 KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), enabled = canGoBack && !isHome) { vm.goBack() }
                 KimiaIconButton(Icons.AutoMirrored.Filled.ArrowForward, stringResource(R.string.forward), enabled = canGoForward && !isHome) { vm.goForward() }
                 if (settings.showBookmarksButton) {
-                    KimiaIconButton(
-                        if (toolbarBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                        stringResource(R.string.menu_bookmarks)
-                    ) {
-                        scope.launch {
-                            val t = tab
-                            if (t != null && !vm.isHomeUrl(t.url)) {
-                                val existing = vm.app.bookmarks.findForUrl(t.url)
-                                if (existing == null) {
-                                    vm.app.bookmarks.add(t.title.ifBlank { t.url }, t.url)
-                                    toolbarBookmarked = true
-                                } else {
-                                    vm.app.bookmarks.delete(existing)
-                                    toolbarBookmarked = false
+                    val reduceAnim = LocalReduceAnimations.current
+                    Crossfade(
+                        targetState = toolbarBookmarked,
+                        animationSpec = if (reduceAnim) snap() else tween(durationMillis = 180),
+                        label = "bookmarkStar"
+                    ) { filled ->
+                        KimiaIconButton(
+                            if (filled) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            stringResource(R.string.menu_bookmarks),
+                            tint = if (filled) MaterialTheme.colorScheme.primary else Color.Unspecified
+                        ) {
+                            scope.launch {
+                                val t = tab
+                                if (t != null && !vm.isHomeUrl(t.url)) {
+                                    val existing = vm.app.bookmarks.findForUrl(t.url)
+                                    if (existing == null) {
+                                        vm.app.bookmarks.add(t.title.ifBlank { t.url }, t.url)
+                                        toolbarBookmarked = true
+                                    } else {
+                                        vm.app.bookmarks.delete(existing)
+                                        toolbarBookmarked = false
+                                    }
                                 }
                             }
                         }
