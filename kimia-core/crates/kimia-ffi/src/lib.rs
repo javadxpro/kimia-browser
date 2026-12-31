@@ -211,7 +211,7 @@ mod jni {
     #[export_name = "Java_org_kimia_browser_core_KimiaCore_coreVersionNative"]
     pub extern "C" fn core_version(env: JNIEnv, _this: JClass) -> JString {
         let run = AssertUnwindSafe(|| {
-            let v = CStr::from_ptr(kimia_core_version()).to_str().unwrap_or_default();
+            let v = unsafe { CStr::from_ptr(kimia_core_version()) }.to_str().unwrap_or_default();
             unsafe { new_string(env, v) }
         });
         catch_unwind(run).unwrap_or(std::ptr::null_mut())
