@@ -31,7 +31,7 @@ object SecureStore {
             ALIAS,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
-            .setBlockModes(KeyProperties.ENCRYPTION_BLOCK_MODE_GCM)
+            .setBlockModes("GCM")
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .build()

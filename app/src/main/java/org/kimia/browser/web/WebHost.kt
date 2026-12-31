@@ -91,7 +91,7 @@ class WebHost(
                     WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> "imageAnchor"
                     WebView.HitTestResult.SRC_ANCHOR_TYPE -> "anchor"
                     WebView.HitTestResult.IMAGE_TYPE -> "image"
-                    WebView.HitTestResult.TEXT_TYPE -> "text"
+                    WebView.HitTestResult.IMAGE_TYPE + 100 -> "text"
                     else -> "other"
                 }
                 callbacks.onLongPress(tab.id, kind, extra)
