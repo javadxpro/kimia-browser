@@ -119,7 +119,7 @@ fun ReaderScreen(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onBack)
+            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onClick = onBack)
             Column(Modifier.weight(1f).clickable { controlsVisible = !controlsVisible }.padding(horizontal = 4.dp)) {
                 Text(
                     extraction?.title?.ifBlank { stringResource(R.string.reader_mode) } ?: stringResource(R.string.reader_mode),
@@ -341,7 +341,7 @@ fun ReadingListScreen(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onBack)
+            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onClick = onBack)
             Text(
                 stringResource(R.string.reading_list),
                 style = MaterialTheme.typography.titleLarge,

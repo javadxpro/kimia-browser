@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.kimia.browser.core.settings.BrowserSettings
 import java.io.IOException
@@ -22,7 +23,7 @@ class SettingsStore(private val context: Context) {
 
     val settingsFlow: Flow<BrowserSettings> = context.settingsDataStore.data
         .catch { e ->
-            if (e is IOException) emit(emptyPreferences()) else throw e
+            if (e is IOException) emit(androidx.datastore.preferences.core.emptyPreferences()) else throw e
         }
         .map { prefs ->
             val json = prefs[key]
@@ -52,6 +53,4 @@ class SettingsStore(private val context: Context) {
 
     suspend fun resetToDefaults() = save(BrowserSettings.DEFAULT)
 
-    private fun emptyPreferences() =
-        androidx.datastore.preferences.core.Preferences.Builder().build()
 }

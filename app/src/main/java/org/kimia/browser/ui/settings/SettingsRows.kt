@@ -58,7 +58,7 @@ fun SettingsScaffold(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onBack)
+            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onClick = onBack)
             Text(
                 title,
                 style = MaterialTheme.typography.titleLarge,
@@ -297,7 +297,7 @@ fun ClearDataActions(vm: BrowserViewModel, scope: CoroutineScope = rememberCorou
                 scope.launch {
                     if (range == HistoryStats.ClearRange.ALL) vm.app.history.clearAll()
                     else vm.app.history.clearOlderThan(HistoryStats.cutoffFor(range))
-                    if (vm::webHost.isInitialized) vm.webHost.clearWebData(history = true, cookies = false, cache = false, formData = false)
+                    if (vm.isWebHostAttached) vm.webHost.clearWebData(history = true, cookies = false, cache = false, formData = false)
                 }
                 historyRange = null
             },
@@ -311,7 +311,7 @@ fun ClearDataActions(vm: BrowserViewModel, scope: CoroutineScope = rememberCorou
             confirmLabel = stringResource(R.string.clear_cookies),
             onConfirm = {
                 scope.launch {
-                    if (vm::webHost.isInitialized) vm.webHost.clearWebData(history = false, cookies = true, cache = false, formData = false)
+                    if (vm.isWebHostAttached) vm.webHost.clearWebData(history = false, cookies = true, cache = false, formData = false)
                 }
                 confirmCookies = false
             },
@@ -325,7 +325,7 @@ fun ClearDataActions(vm: BrowserViewModel, scope: CoroutineScope = rememberCorou
             confirmLabel = stringResource(R.string.clear_cache),
             onConfirm = {
                 scope.launch {
-                    if (vm::webHost.isInitialized) vm.webHost.clearWebData(history = false, cookies = false, cache = true, formData = false)
+                    if (vm.isWebHostAttached) vm.webHost.clearWebData(history = false, cookies = false, cache = true, formData = false)
                 }
                 confirmCache = false
             },
@@ -339,7 +339,7 @@ fun ClearDataActions(vm: BrowserViewModel, scope: CoroutineScope = rememberCorou
             confirmLabel = stringResource(R.string.clear_form_data),
             onConfirm = {
                 scope.launch {
-                    if (vm::webHost.isInitialized) vm.webHost.clearWebData(history = false, cookies = false, cache = false, formData = true)
+                    if (vm.isWebHostAttached) vm.webHost.clearWebData(history = false, cookies = false, cache = false, formData = true)
                 }
                 confirmForm = false
             },

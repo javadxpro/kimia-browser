@@ -136,7 +136,7 @@ fun TabsScreen(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onBack)
+            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onClick = onBack)
             if (showSearch) {
                 OutlinedTextField(
                     value = query,
@@ -510,7 +510,7 @@ private fun TabCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                KimiaIconButton(Icons.Filled.Close, stringResource(R.string.close_tab), onClose, modifier = Modifier.size(36.dp))
+                KimiaIconButton(Icons.Filled.Close, stringResource(R.string.close_tab), modifier = Modifier.size(36.dp), onClick = onClose)
             }
         }
     }

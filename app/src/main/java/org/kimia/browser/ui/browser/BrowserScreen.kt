@@ -602,7 +602,7 @@ private fun BrowserToolbar(
                 }
                 if (settings.showTabsButton) {
                     Box {
-                        KimiaIconButton(Icons.Filled.OpenInBrowser, stringResource(R.string.tabs), onOpenTabs)
+                        KimiaIconButton(Icons.Filled.OpenInBrowser, stringResource(R.string.tabs), onClick = onOpenTabs)
                         Surface(
                             color = MaterialTheme.colorScheme.primary,
                             shape = RoundedCornerShape(8.dp),
@@ -618,7 +618,7 @@ private fun BrowserToolbar(
                     }
                 }
                 if (settings.showMenuButton) {
-                    KimiaIconButton(Icons.Filled.MoreVert, "Menu", onOpenMenu)
+                    KimiaIconButton(Icons.Filled.MoreVert, "Menu", onClick = onOpenMenu)
                 }
             }
 

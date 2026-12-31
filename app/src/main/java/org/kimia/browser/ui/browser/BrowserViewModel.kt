@@ -190,6 +190,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         private set
     private var webHostAttached = false
 
+    val isWebHostAttached: Boolean get() = webHostAttached
+
     private var sessionRestoreDone = false
     private val pendingIntents = mutableListOf<Intent>()
 

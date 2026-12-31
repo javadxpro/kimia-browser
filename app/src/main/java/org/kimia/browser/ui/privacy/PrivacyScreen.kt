@@ -77,7 +77,7 @@ fun PrivacyScreen(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onBack)
+            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onClick = onBack)
             Text(
                 stringResource(R.string.privacy_center),
                 style = MaterialTheme.typography.titleLarge,
@@ -283,7 +283,7 @@ fun PrivacyScreen(
                         vm.app.translations.clearAll()
                         vm.app.tabs.clearClosedTabs()
                         vm.downloadEngine.clearHistory()
-                        if (vm::webHost.isInitialized) {
+                        if (vm.isWebHostAttached) {
                             vm.webHost.clearWebData(history = true, cookies = true, cache = true, formData = true)
                         }
                     }

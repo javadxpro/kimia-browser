@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
         app.appScope.launch {
             runCatching {
                 if (s.clearHistoryOnExit) app.history.clearAll()
-                if (vm::webHost.isInitialized) {
+                if (vm.isWebHostAttached) {
                     vm.webHost.clearWebData(
                         history = false,
                         cookies = s.clearCookiesOnExit,

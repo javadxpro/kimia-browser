@@ -36,9 +36,9 @@ import org.kimia.browser.ui.theme.LocalLargeTouchTargets
 fun KimiaIconButton(
     icon: ImageVector,
     description: String,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    onClick: () -> Unit
 ) {
     val large = LocalLargeTouchTargets.current
     IconButton(
@@ -65,7 +65,7 @@ fun TopBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
-            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onBack)
+            KimiaIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onClick = onBack)
         }
         Text(
             text = title,
