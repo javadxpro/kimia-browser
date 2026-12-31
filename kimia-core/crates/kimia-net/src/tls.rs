@@ -419,6 +419,11 @@ impl<S: Read + Write> TlsStream<S> {
             self.hs_buf.extend_from_slice(&body);
             return Ok(());
         }
+        if content_type == CT_CHANGE_CIPHER {
+            // Compat-mode CCS may arrive at any point (RFC 8446
+            // section 5); it carries no meaning in TLS 1.3.
+            return Ok(());
+        }
         if content_type != CT_APPLICATION {
             return Err(TlsError::Protocol("expected protected record"));
         }
