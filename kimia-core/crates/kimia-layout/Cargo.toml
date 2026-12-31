@@ -1,0 +1,9 @@
+[package]
+name = "kimia-layout"
+version = "0.1.0"
+edition = "2021"
+description = "KIMIA block layout engine: CSS subset resolution, block/inline layout, paint list"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+kimia-dom = { path = "../kimia-dom" }

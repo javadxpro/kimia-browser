@@ -6,4 +6,5 @@ members = [
     "crates/kimia-dom",
     "crates/kimia-security",
     "crates/kimia-net",
+    "crates/kimia-layout",
 ]
