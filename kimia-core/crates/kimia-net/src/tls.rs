@@ -1717,8 +1717,8 @@ mod tests {
         sh_body.extend_from_slice(&[0x13, 0x01, 0x00]);
         let mut exts: Vec<u8> = Vec::new();
         exts.extend_from_slice(&43u16.to_be_bytes());
-        exts.extend_from_slice(&3u16.to_be_bytes());
-        exts.extend_from_slice(&[0x02, 0x03, 0x04]);
+        exts.extend_from_slice(&2u16.to_be_bytes());
+        exts.extend_from_slice(&[0x03, 0x04]);
         exts.extend_from_slice(&51u16.to_be_bytes());
         exts.extend_from_slice(&36u16.to_be_bytes());
         exts.extend_from_slice(&0x001du16.to_be_bytes());
