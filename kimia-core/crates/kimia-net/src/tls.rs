@@ -524,6 +524,21 @@ impl<S: Read + Write> TlsStream<S> {
                         v
                     }
                     None => {
+                        // TEMP diagnostic: search nearby seq/key combos.
+                        for (name, k, iv, base) in [
+                            ("app", &self.read_key, &self.read_iv, self.read_seq),
+                            ("hs", &self.hs_read_key, &self.hs_read_iv, self.hs_read_seq),
+                        ] {
+                            for off in 0..4u64 {
+                                if let Some((plain, inner)) = Self::try_decrypt(k, iv, base + off, &header, &body) {
+                                    return Err(TlsError::ProtocolDetail(format!(
+                                        "mac search hit key={name} seq={} inner={inner} first={}",
+                                        base + off,
+                                        plain.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>()
+                                    )));
+                                }
+                            }
+                        }
                         return Err(TlsError::ProtocolDetail(format!(
                             "app mac fail len={} seq={} hs_seq={} fb={} hs_used={}",
                             body.len(),
