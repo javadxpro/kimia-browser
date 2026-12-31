@@ -1481,10 +1481,9 @@ impl<'a> Ctx<'a> {
                         self.abs_register(child, &cs);
                         continue;
                     }
-                    if cs.display == Display::Inline {
-                        run.push(child);
-                        continue;
-                    }
+                    // Direct element children are blockified into
+                    // items (per spec); only bare text runs form
+                    // anonymous items.
                     flush_run!();
                     let mut fs = cs.clone();
                     for m in 0..4 {
@@ -2030,10 +2029,9 @@ impl<'a> Ctx<'a> {
                         self.abs_register(child, &cs);
                         continue;
                     }
-                    if cs.display == Display::Inline {
-                        run.push(child);
-                        continue;
-                    }
+                    // Direct element children are blockified into
+                    // items (per spec); only bare text runs form
+                    // anonymous items.
                     flush_run!();
                     let mut fs = cs.clone();
                     for m in 0..4 {
