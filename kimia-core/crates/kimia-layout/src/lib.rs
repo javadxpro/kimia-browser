@@ -65,7 +65,7 @@ pub enum BoxKind {
 
 /// A laid-out box. Rectangles are border boxes in viewport
 /// coordinates.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LayoutBox {
     /// DOM node this box was generated for.
     pub node: NodeId,
@@ -473,7 +473,7 @@ impl<'a> Ctx<'a> {
                         | Display::TableRow
                         | Display::TableRowGroup
                         | Display::TableCell => return Some((child, cs)),
-                        Display::Inline => return None,
+                        Display::Inline | Display::InlineBlock => return None,
                     }
                 }
                 _ => continue,
@@ -509,7 +509,7 @@ impl<'a> Ctx<'a> {
                         | Display::TableRow
                         | Display::TableRowGroup
                         | Display::TableCell => return Some((child, cs)),
-                        Display::Inline => return None,
+                        Display::Inline | Display::InlineBlock => return None,
                     }
                 }
                 _ => continue,
@@ -629,7 +629,7 @@ impl<'a> Ctx<'a> {
                             block_max =
                                 block_max.max(self.preferred_width(child, &cs, avail));
                             inline_sum = 0.0;
-                        } else if cs.display == Display::Inline
+                        } else if matches!(cs.display, Display::Inline | Display::InlineBlock)
                             && cs.float == FloatSide::None
                         {
                             inline_sum += self.preferred_width(child, &cs, avail);
@@ -1169,7 +1169,7 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     match cs.display {
-                        Display::Inline => run.push(child),
+                        Display::Inline | Display::InlineBlock => run.push(child),
                         Display::Block
                         | Display::Table
                         | Display::TableRow
@@ -1436,7 +1436,7 @@ impl<'a> Ctx<'a> {
                         last_solid = false;
                     }
                 }
-                solid @ (Atom::Word { .. } | Atom::Atomic { .. }) => {
+                solid @ (Atom::Word { .. } | Atom::Atomic { .. } | Atom::InlineBlock { .. }) => {
                     let aw = solid.width();
                     if !line.is_empty() && pen + aw > lx + lw {
                         emit_line(&line, &mut boxes, &mut line_top, container_lh, container_node);
@@ -1539,6 +1539,50 @@ impl<'a> Ctx<'a> {
                     });
                     return;
                 }
+                if st.display == Display::InlineBlock {
+                    if *space_pending {
+                        out.push(Atom::Space {
+                            width: parent_style.char_width(),
+                            owner,
+                        });
+                        *space_pending = false;
+                    }
+                    // Shrink-to-fit: definite width or preferred
+                    // width capped by the containing block; auto
+                    // margins compute to 0. The subtree is laid
+                    // out at a tentative origin and shifted into
+                    // its line position at emit time.
+                    let mut fs = st.clone();
+                    for m in 0..4 {
+                        if fs.margin[m] == Length::Auto {
+                            fs.margin[m] = Length::Px(0.0);
+                        }
+                    }
+                    if fs.width == Length::Auto {
+                        let pref = self.preferred_width(node, &fs, cb_width);
+                        let pad = resolve_edges(fs.padding, fs.font_size, Some(cb_width));
+                        let extras = pad[1] + pad[3] + 2.0 * fs.border_width;
+                        let ml = fs.margin[3].resolve(fs.font_size, Some(cb_width)).unwrap_or(0.0);
+                        let mr = fs.margin[1].resolve(fs.font_size, Some(cb_width)).unwrap_or(0.0);
+                        let shrink =
+                            (pref - extras - ml - mr).clamp(0.0, cb_width.max(0.0));
+                        fs.width = Length::Px(shrink);
+                    }
+                    let bx = self.layout_block(node, &fs, 0.0, cb_width, 0.0, false, &[], cb_height);
+                    let margin = bx.margin;
+                    let (w, h) = (
+                        bx.rect.width + margin[1] + margin[3],
+                        bx.rect.height + margin[0] + margin[2],
+                    );
+                    out.push(Atom::InlineBlock {
+                        width: w,
+                        height: h,
+                        margin,
+                        owner,
+                        bx,
+                    });
+                    return;
+                }
                 let child_ids: Vec<NodeId> = self.doc.node(node).children.clone();
                 for child in child_ids {
                     self.flatten(child, &st, Some(node), cb_width, cb_height, out, space_pending);
@@ -1568,6 +1612,16 @@ enum Atom {
         height: f64,
         owner: Option<NodeId>,
     },
+    /// A fully laid-out inline-block subtree (laid out at a
+    /// tentative origin, shifted into place at emit time).
+    /// width/height are margin-box dimensions.
+    InlineBlock {
+        width: f64,
+        height: f64,
+        margin: [f64; 4],
+        owner: Option<NodeId>,
+        bx: LayoutBox,
+    },
     Break {
         line_height: f64,
     },
@@ -1579,6 +1633,7 @@ impl Atom {
             Atom::Word { width, .. } => *width,
             Atom::Space { width, .. } => *width,
             Atom::Atomic { width, .. } => *width,
+            Atom::InlineBlock { width, .. } => *width,
             Atom::Break { .. } => 0.0,
         }
     }
@@ -1587,6 +1642,7 @@ impl Atom {
         match self {
             Atom::Word { line_height, .. } => *line_height,
             Atom::Atomic { height, .. } => *height,
+            Atom::InlineBlock { height, .. } => *height,
             _ => 0.0,
         }
     }
@@ -1596,6 +1652,7 @@ impl Atom {
             Atom::Word { owner, .. } => *owner,
             Atom::Space { owner, .. } => *owner,
             Atom::Atomic { owner, .. } => *owner,
+            Atom::InlineBlock { owner, .. } => *owner,
             Atom::Break { .. } => None,
         }
     }
@@ -1674,6 +1731,18 @@ fn emit_line(
                         text: None,
                         children: Vec::new(),
                     });
+                }
+                Atom::InlineBlock {
+                    bx,
+                    margin,
+                    height: ah,
+                    ..
+                } => {
+                    let mut b = bx.clone();
+                    let dx = *ax + margin[3] - b.rect.x;
+                    let dy = *line_top + height - ah + margin[0] - b.rect.y;
+                    shift_subtree(&mut b, dx, dy);
+                    fragments.push(b);
                 }
                 _ => {}
             }
@@ -2326,6 +2395,54 @@ mod tests {
         );
         let img = named(&doc, &root, "img")[0];
         assert!(close(img.rect.height, 20.0), "img h {}", img.rect.height);
+    }
+
+    #[test]
+    fn inline_block_shrink_to_fit_in_line() {
+        let (doc, root) = lay(
+            "<div style=\"width: 200px\"><span style=\"display: inline-block\">hello</span> world</div>",
+            800.0,
+        );
+        let spans = named(&doc, &root, "span");
+        assert_eq!(spans.len(), 1);
+        let ib = spans[0];
+        // Shrink-to-fit: 5 chars * 9.6 = 48 wide, one line tall.
+        assert!(close(ib.rect.width, 48.0) && close(ib.rect.height, 19.2),
+            "ib {}x{}", ib.rect.width, ib.rect.height);
+        assert!(close(ib.rect.x, 8.0) && close(ib.rect.y, 8.0),
+            "ib {},{}", ib.rect.x, ib.rect.y);
+        // Following text flows after it on the same line.
+        let div = named(&doc, &root, "div")[0];
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        let world = frags.iter().find(|f| f.text.as_deref() == Some("world"))
+            .expect("world fragment");
+        assert!(close(world.rect.x, 65.6), "world x {}", world.rect.x);
+    }
+
+    #[test]
+    fn inline_block_wraps_and_stacks_children() {
+        let (doc, root) = lay(
+            "<div style=\"width: 100px\">
+               <span style=\"display: inline-block; width: 60px\">a</span>
+               <span style=\"display: inline-block; width: 60px\">b</span>
+             </div>
+             <div>
+               <span style=\"display: inline-block\"><span style=\"display: block\">aa</span><span style=\"display: block\">b</span></span>
+             </div>",
+            800.0,
+        );
+        let spans = named(&doc, &root, "span");
+        // Outer wrappers' inline boxes group fragments; the
+        // inline-block boxes themselves carry node ids too.
+        let blocks: Vec<_> = spans.iter().filter(|b| b.kind == BoxKind::Block).collect();
+        assert_eq!(blocks.len(), 3, "inline-block boxes: {blocks:?}");
+        // Second 60px box wraps below the first in the 100px div.
+        assert!(close(blocks[1].rect.y, blocks[0].rect.y + 19.2),
+            "wrap {} -> {}", blocks[0].rect.y, blocks[1].rect.y);
+        // Third: block children stack; width = widest child.
+        assert!(close(blocks[2].rect.height, 38.4) && close(blocks[2].rect.width, 19.2),
+            "stacked {}x{}", blocks[2].rect.width, blocks[2].rect.height);
     }
 
     #[test]

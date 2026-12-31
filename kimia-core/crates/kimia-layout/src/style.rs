@@ -67,6 +67,7 @@ impl Length {
 pub enum Display {
     Block,
     Inline,
+    InlineBlock,
     None,
     Table,
     TableRow,
@@ -1033,6 +1034,7 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
         "display" => match value.trim().to_ascii_lowercase().as_str() {
             "block" | "table-caption" => style.display = Display::Block,
             "inline" => style.display = Display::Inline,
+            "inline-block" => style.display = Display::InlineBlock,
             "none" => style.display = Display::None,
             "table" => style.display = Display::Table,
             "table-row" => style.display = Display::TableRow,
