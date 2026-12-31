@@ -45,10 +45,9 @@ time comes, and no runtime on the parsing hot paths.
    (HTTP/1.1 keep-alive pooling, the AES-GCM TLS suites and Brotli
    decoding are done.)
 2. `kimia-url`: full UTS-46 mapping tables.
-3. `kimia-html`: CDATA in foreign content.
-4. `kimia-layout`: parent/child margin collapsing, floats, positioning,
+3. `kimia-layout`: parent/child margin collapsing, floats, positioning,
    table formatting, at-rules and combinators in CSS.
-5. JNI bridge into the Kotlin shell behind the existing `BrowserEngine`
+4. JNI bridge into the Kotlin shell behind the existing `BrowserEngine`
    seam, as an optional engine next to WebView. (Phases 1-2 done:
    `kimia-ffi` C ABI + Android `.so` builds in CI + host-verified JNI
    marshaling; next is adopting core calls in app paths.)

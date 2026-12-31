@@ -2915,6 +2915,42 @@ mod tests {
     }
 
     #[test]
+    fn cdata_text_in_svg_and_math() {
+        let doc =
+            Document::parse("<svg><![CDATA[a<b&c]]><circle/></svg><math><![CDATA[x]]></math>");
+        let svg = doc.elements_named("svg")[0];
+        assert_eq!(doc.text_content(svg), "a<b&c");
+        assert_eq!(child_elements(&doc, svg), vec!["circle"]);
+        assert_eq!(doc.text_content(doc.elements_named("math")[0]), "x");
+    }
+
+    #[test]
+    fn cdata_bogus_comment_in_html_content() {
+        let doc = Document::parse("<div><![CDATA[x]]></div>");
+        let div = doc.elements_named("div")[0];
+        assert_eq!(doc.text_content(div), "");
+        let has_comment = doc.node(div).children.iter().any(|&id| {
+            matches!(doc.node(id).kind, NodeKind::Comment(ref data) if data == "[CDATA[x]]")
+        });
+        assert!(has_comment);
+    }
+
+    #[test]
+    fn cdata_unterminated_at_eof_in_svg() {
+        let doc = Document::parse("<svg><![CDATA[x");
+        assert_eq!(doc.text_content(doc.elements_named("svg")[0]), "x");
+    }
+
+    #[test]
+    fn cdata_directly_in_foreign_object() {
+        let doc = Document::parse("<svg><foreignObject><![CDATA[x]]></foreignObject></svg>");
+        assert_eq!(
+            doc.text_content(doc.elements_named("foreignObject")[0]),
+            "x"
+        );
+    }
+
+    #[test]
     fn svg_breakout_closes_foreign_elements() {
         let doc = Document::parse("<svg><p>text</p></svg><p>after</p>");
         let ps = doc.elements_named("p");

@@ -11,10 +11,11 @@
 //! (`decode_document`) first; it sniffs the encoding like the spec
 //! (BOM, then the meta prescan) and decodes to text for tokenizing.
 //!
-//! Deliberate gap (see kimia-core/README.md): CDATA sections in
-//! foreign content (treated as bogus comments, which is correct for
-//! HTML content). Script-data escaped states are implemented.
-//! Tree construction lives in `kimia-dom`.
+//! CDATA sections are supported in foreign content (decided from
+//! a tokenizer-local open-element stack that mirrors the tree
+//! builder's namespace/integration-point rules; in HTML content
+//! `<![CDATA[` is a bogus comment, per spec). Script-data escaped
+//! states are implemented. Tree construction lives in `kimia-dom`.
 
 pub mod encoding;
 
@@ -65,9 +66,119 @@ enum State {
     DoctypeName,
     DoctypeAfterName,
     BogusComment,
+    CdataSection,
+    CdataBracket,
+    CdataEnd,
     Rawtext,
     Rcdata,
     Plaintext,
+}
+
+/// Namespace kind of an open element on the tokenizer-local
+/// stack (foreign-content determination for CDATA sections only;
+/// the real stack lives in the tree builder).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ElemKind {
+    Html,
+    Svg,
+    Math,
+}
+
+#[derive(Debug, Clone)]
+struct OpenElement {
+    name: String,
+    kind: ElemKind,
+    html_integration: bool,
+    math_text_integration: bool,
+}
+
+/// Start tags that break out of foreign content (mirrors the
+/// WHATWG "in foreign content" breakout list).
+const FOREIGN_BREAKOUT: &[&str] = &[
+    "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em",
+    "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing",
+    "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike",
+    "sub", "sup", "table", "tt", "u", "ul", "var",
+];
+
+const VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+    "source", "track", "wbr",
+];
+
+fn html_context_kind(name: &str) -> ElemKind {
+    match name {
+        "svg" => ElemKind::Svg,
+        "math" => ElemKind::Math,
+        _ => ElemKind::Html,
+    }
+}
+
+/// The foreign namespace of the adjusted current node, unless the
+/// current node is an HTML element or an integration point (in
+/// which case new elements are HTML content).
+fn foreign_context_kind(stack: &[OpenElement]) -> Option<ElemKind> {
+    let top = stack.last()?;
+    if top.kind == ElemKind::Html || top.html_integration || top.math_text_integration {
+        None
+    } else {
+        Some(top.kind)
+    }
+}
+
+/// Computes the open-element entry for a start tag, applying
+/// breakout truncation to `stack` when needed. Returns `None`
+/// when the element does not stay open (void HTML elements, and
+/// self-closing foreign elements).
+fn compute_open_element(
+    stack: &mut Vec<OpenElement>,
+    name: &str,
+    attrs: &[(String, String)],
+    self_closing: bool,
+) -> Option<OpenElement> {
+    let kind = match foreign_context_kind(stack) {
+        Some(fk) => {
+            let breakout = FOREIGN_BREAKOUT.contains(&name)
+                || (name == "font"
+                    && attrs
+                        .iter()
+                        .any(|(n, _)| matches!(n.as_str(), "color" | "face" | "size")));
+            if breakout {
+                while foreign_context_kind(stack).is_some() {
+                    stack.pop();
+                }
+                html_context_kind(name)
+            } else {
+                fk
+            }
+        }
+        None => html_context_kind(name),
+    };
+    let stays_open = if kind == ElemKind::Html {
+        !VOID_ELEMENTS.contains(&name)
+    } else {
+        !self_closing && !VOID_ELEMENTS.contains(&name)
+    };
+    if !stays_open {
+        return None;
+    }
+    Some(OpenElement {
+        name: name.to_string(),
+        kind,
+        html_integration: (kind == ElemKind::Svg
+            && matches!(name, "foreignobject" | "desc" | "title"))
+            || (kind == ElemKind::Math
+                && name == "annotation-xml"
+                && attrs.iter().any(|(n, v)| {
+                    n == "encoding"
+                        && matches!(
+                            v.to_ascii_lowercase().as_str(),
+                            "text/html" | "application/xhtml+xml"
+                        )
+                })),
+        math_text_integration: kind == ElemKind::Math
+            && matches!(name, "mi" | "mo" | "mn" | "ms" | "mtext"),
+    })
 }
 
 /// WHATWG HTML tokenizer (subset). Feed it a whole document string.
@@ -93,6 +204,12 @@ pub struct Tokenizer {
     /// Script-data escape level: 0 = plain script data, 1 = escaped
     /// (after `<!--`), 2 = double-escaped (after a nested `<script`).
     script_escape: u8,
+    /// Tokenizer-local open-element stack, used only to decide
+    /// whether the adjusted current node is in foreign content
+    /// (for CDATA sections). Tree construction maintains the real
+    /// stack; this mirrors its namespace and integration-point
+    /// rules approximately.
+    open_elements: Vec<OpenElement>,
 }
 
 impl Tokenizer {
@@ -114,6 +231,7 @@ impl Tokenizer {
             pending_raw: None,
             raw_tag: String::new(),
             script_escape: 0,
+            open_elements: Vec::new(),
         }
     }
 
@@ -180,6 +298,13 @@ impl Tokenizer {
         self.finalize_attr();
         self.flush_text();
         if self.tag_is_end {
+            if let Some(pos) = self
+                .open_elements
+                .iter()
+                .rposition(|e| e.name == self.tag_name)
+            {
+                self.open_elements.truncate(pos);
+            }
             self.tokens.push(Token::EndTag {
                 name: std::mem::take(&mut self.tag_name),
             });
@@ -199,11 +324,20 @@ impl Tokenizer {
             {
                 self.pending_raw = Some((name.clone(), rcdata));
             }
+            let open = compute_open_element(
+                &mut self.open_elements,
+                &name,
+                &self.attrs,
+                self.self_closing,
+            );
             self.tokens.push(Token::StartTag {
                 name,
                 attributes: std::mem::take(&mut self.attrs),
                 self_closing: self.self_closing,
             });
+            if let Some(entry) = open {
+                self.open_elements.push(entry);
+            }
         }
         self.self_closing = false;
         self.tag_is_end = false;
@@ -242,6 +376,8 @@ impl Tokenizer {
                 self.tokens.push(Token::Eof);
                 return;
             }
+            State::CdataBracket => self.text.push(']'),
+            State::CdataEnd => self.text.push_str("]]"),
             _ => {}
         }
         self.flush_text();
@@ -623,6 +759,11 @@ impl Tokenizer {
                         }
                         self.doctype_name = String::new();
                         state = State::DoctypeBeforeName;
+                    } else if self.matches_cdata_open() && self.in_foreign_content() {
+                        for _ in 0..7 {
+                            self.bump();
+                        }
+                        state = State::CdataSection;
                     } else {
                         self.comment = String::new();
                         state = State::BogusComment; // reconsume
@@ -746,6 +887,44 @@ impl Tokenizer {
                     }
                     _ => {
                         self.bump(); // skip the rest (public/system ids)
+                    }
+                },
+                State::CdataSection => match c {
+                    ']' => {
+                        self.bump();
+                        state = State::CdataBracket;
+                    }
+                    '\0' => {
+                        self.bump();
+                        self.text.push('\u{FFFD}');
+                    }
+                    _ => {
+                        self.bump();
+                        self.text.push(c);
+                    }
+                },
+                State::CdataBracket => match c {
+                    ']' => {
+                        self.bump();
+                        state = State::CdataEnd;
+                    }
+                    _ => {
+                        self.text.push(']');
+                        state = State::CdataSection; // reconsume
+                    }
+                },
+                State::CdataEnd => match c {
+                    '>' => {
+                        self.bump();
+                        state = State::Data;
+                    }
+                    ']' => {
+                        self.bump();
+                        self.text.push(']');
+                    }
+                    _ => {
+                        self.text.push_str("]]");
+                        state = State::CdataSection; // reconsume
                     }
                 },
                 State::Rawtext | State::Rcdata => {
@@ -874,6 +1053,20 @@ impl Tokenizer {
             None => true,
             Some(c) => matches!(c, '\t' | '\n' | '\x0C' | ' ' | '/' | '>'),
         }
+    }
+
+    /// True when the adjusted current node (top of the
+    /// open-element stack) is not an HTML-namespace element,
+    /// which is the spec condition for entering a CDATA section.
+    fn in_foreign_content(&self) -> bool {
+        matches!(self.open_elements.last(), Some(e) if e.kind != ElemKind::Html)
+    }
+
+    fn matches_cdata_open(&self) -> bool {
+        let kw = ['[', 'C', 'D', 'A', 'T', 'A', '['];
+        kw.iter()
+            .enumerate()
+            .all(|(i, k)| self.peek_at(i) == Some(*k))
     }
 
     fn matches_doctype_keyword(&self) -> bool {
@@ -1336,4 +1529,66 @@ mod tests {
     }
 
     }
+    fn comment_token(data: &str) -> Token {
+        Token::Comment(data.to_string())
+    }
+
+    #[test]
+    fn cdata_in_foreign_content() {
+        let tokens = Tokenizer::tokenize("<svg><![CDATA[a<b&c]]></svg>done");
+        assert!(tokens.contains(&Token::Character("a<b&c".to_string())), "{tokens:?}");
+        assert!(tokens.contains(&Token::Character("done".to_string())));
+        let math = Tokenizer::tokenize("<math><![CDATA[x]]></math>");
+        assert!(math.contains(&Token::Character("x".to_string())), "{math:?}");
+    }
+
+    #[test]
+    fn cdata_bogus_comment_in_html_content() {
+        let tokens = Tokenizer::tokenize("<div><![CDATA[x]]></div>");
+        assert!(tokens.contains(&comment_token("[CDATA[x]]")), "{tokens:?}");
+    }
+
+    #[test]
+    fn cdata_bracket_states() {
+        let t = Tokenizer::tokenize("<svg><![CDATA[]]]]></svg>");
+        assert!(t.contains(&Token::Character("]]".to_string())), "{t:?}");
+        let t = Tokenizer::tokenize("<svg><![CDATA[a]]b]]></svg>");
+        assert!(t.contains(&Token::Character("a]]b".to_string())), "{t:?}");
+    }
+
+    #[test]
+    fn cdata_eof_states() {
+        let t = Tokenizer::tokenize("<svg><![CDATA[x");
+        assert!(t.contains(&Token::Character("x".to_string())), "{t:?}");
+        assert_eq!(t.last(), Some(&Token::Eof));
+        let t = Tokenizer::tokenize("<svg><![CDATA[x]");
+        assert!(t.contains(&Token::Character("x]".to_string())), "{t:?}");
+        let t = Tokenizer::tokenize("<svg><![CDATA[x]]");
+        assert!(t.contains(&Token::Character("x]]".to_string())), "{t:?}");
+    }
+
+    #[test]
+    fn cdata_after_breakout_is_bogus_comment() {
+        // <p> breaks out of foreign content, so the CDATA section
+        // is parsed as a bogus comment in HTML content.
+        let t = Tokenizer::tokenize("<svg><p><![CDATA[x]]></p></svg>");
+        assert!(t.contains(&comment_token("[CDATA[x]]")), "{t:?}");
+    }
+
+    #[test]
+    fn cdata_integration_points() {
+        // Inside an HTML element within foreignObject: HTML content.
+        let t = Tokenizer::tokenize(
+            "<svg><foreignObject><div><![CDATA[x]]></div></foreignObject></svg>",
+        );
+        assert!(t.contains(&comment_token("[CDATA[x]]")), "{t:?}");
+        // Directly inside foreignObject the adjusted current node
+        // is the SVG element itself, so CDATA is character data.
+        let t = Tokenizer::tokenize("<svg><foreignObject><![CDATA[x]]></foreignObject></svg>");
+        assert!(t.contains(&Token::Character("x".to_string())), "{t:?}");
+        // A self-closing <svg/> does not open foreign content.
+        let t = Tokenizer::tokenize("<svg/><![CDATA[x]]>");
+        assert!(t.contains(&comment_token("[CDATA[x]]")), "{t:?}");
+    }
+
 }
