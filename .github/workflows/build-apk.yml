@@ -67,7 +67,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ./gradlew testDebugUnitTest --no-daemon 2>&1 | tee "$RUNNER_TEMP/gradle-test.log"
+          ./gradlew testDebugUnitTest --no-daemon 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
 
       - name: Build debug APK
         shell: bash
@@ -81,6 +81,7 @@ jobs:
         run: |
           set +e
           LOG="$RUNNER_TEMP/gradle-build.log"
+          [ -f "$LOG" ] || LOG="$RUNNER_TEMP/gradle-test.log"
           if [ -f "$LOG" ]; then
             {
               echo "## Gradle failure excerpt"
