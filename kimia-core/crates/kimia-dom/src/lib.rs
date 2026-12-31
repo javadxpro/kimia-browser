@@ -21,13 +21,18 @@
 //!    in caption, in column group, in table body, in row, in cell):
 //!    implied `<tbody>`/`<tr>` wrappers are generated, cells and rows
 //!    auto-close, and stray content inside a table is foster-parented
-//!    out before the table element.
+//!    out before the table element;
+//!  - `<template>` contents live in a DocumentFragment child and are
+//!    parsed with simplified template insertion modes; `<select>`
+//!    uses the in-select modes (with the in-table variant); a
+//!    `<frameset>` replaces an empty body and switches to
+//!    in-frameset; an `<image>` start tag becomes `<img>`.
 //!
 //! Deliberate subset gaps: the adoption-agency algorithm and
 //! active-formatting reconstruction (misnested formatting elements are
-//! closed early instead of being cloned/reparented), the `<template>`
-//! contents model, the frameset/select insertion modes, and foreign
-//! content (SVG/MathML integration points). See kimia-core/README.md.
+//! closed early instead of being cloned/reparented), exact
+//! template-insertion-mode stack fidelity, and foreign content
+//! (SVG/MathML integration points). See kimia-core/README.md.
 
 use kimia_html::{Token, Tokenizer};
 
@@ -44,6 +49,8 @@ pub enum NodeKind {
     },
     Text(String),
     Comment(String),
+    /// Contents of a `<template>` element (its sole child).
+    DocumentFragment,
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +197,9 @@ enum Mode {
     InTableBody,
     InRow,
     InCell,
+    InSelect,
+    InSelectInTable,
+    InFrameset,
     AfterBody,
 }
 
@@ -229,6 +239,10 @@ struct Builder {
     /// True while processing an "anything else" token in a table
     /// context, so insertions are foster-parented.
     foster_parenting: bool,
+    /// Modes to restore when a `<template>` end tag is processed.
+    template_modes: Vec<Mode>,
+    /// A frameset replaced the body; `finish()` must not add one back.
+    frameset_seen: bool,
 }
 
 impl Builder {
@@ -246,6 +260,8 @@ impl Builder {
             body: None,
             mode: Mode::BeforeHtml,
             foster_parenting: false,
+            template_modes: Vec::new(),
+            frameset_seen: false,
         }
     }
 
@@ -366,12 +382,108 @@ impl Builder {
                 // (rare) failure path we fall through and need the
                 // original attributes again.
                 if let Some(id) = self.insert_fostered(name, attributes.clone(), push) {
+                    if name == "template" {
+                        self.open_template(id);
+                    }
                     return id;
                 }
             }
         }
-        let parent = self.current();
-        self.insert_into(parent, name, attributes, push)
+        let parent = self.insertion_parent();
+        let id = self.insert_into(parent, name, attributes, push);
+        if name == "template" {
+            self.open_template(id);
+        }
+        id
+    }
+
+    /// The node new content is inserted into: the current node, or
+    /// a template element's contents fragment when the current node
+    /// is a `<template>`.
+    fn insertion_parent(&self) -> NodeId {
+        let current = self.current();
+        if self.element_name(current) == Some("template") {
+            if let Some(&frag) = self.nodes[current].children.first() {
+                return frag;
+            }
+        }
+        current
+    }
+
+    /// Sets up a just-inserted `<template>`: creates its contents
+    /// fragment and switches to a template insertion mode (subset:
+    /// in-table inside table contexts, in-body elsewhere), saving
+    /// the current mode for the matching end tag.
+    fn open_template(&mut self, id: NodeId) {
+        let frag = self.nodes.len();
+        self.nodes.push(Node {
+            kind: NodeKind::DocumentFragment,
+            parent: Some(id),
+            children: Vec::new(),
+        });
+        self.nodes[id].children.push(frag);
+        self.template_modes.push(self.mode);
+        self.mode = match self.mode {
+            Mode::InTable
+            | Mode::InCaption
+            | Mode::InTableBody
+            | Mode::InRow
+            | Mode::InCell
+            | Mode::InColumnGroup => Mode::InTable,
+            _ => Mode::InBody,
+        };
+    }
+
+    /// Handles `</template>`: pops through the template element and
+    /// restores the mode saved when it was opened.
+    fn close_template_element(&mut self) -> bool {
+        if self.stack_contains_element("template") {
+            self.pop_through_element("template");
+            if let Some(prev) = self.template_modes.pop() {
+                self.mode = prev;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn body_accepts_frameset(&self) -> bool {
+        let Some(body) = self.body else {
+            return false;
+        };
+        !self.frameset_seen
+            && self.nodes[body]
+                .children
+                .iter()
+                .all(|&id| match &self.nodes[id].kind {
+                    NodeKind::Text(text) => is_whitespace_only(text),
+                    NodeKind::Comment(_) => true,
+                    _ => false,
+                })
+    }
+
+    /// Replaces an empty `<body>` with a `<frameset>` (WHATWG
+    /// in-body frameset rule, subset) and enters in-frameset.
+    fn start_frameset(&mut self, attributes: Vec<(String, String)>) {
+        if !self.body_accepts_frameset() {
+            return;
+        }
+        let html = self.ensure_html(Vec::new());
+        if let Some(body) = self.body.take() {
+            if let Some(pos) = self.nodes[html]
+                .children
+                .iter()
+                .position(|&c| c == body)
+            {
+                self.nodes[html].children.remove(pos);
+            }
+            self.stack.retain(|&id| id != body);
+        }
+        let frameset = self.append_element(html, "frameset", attributes);
+        self.stack.push(frameset);
+        self.frameset_seen = true;
+        self.mode = Mode::InFrameset;
     }
 
     /// Foster parenting: inserts the new element immediately before
@@ -655,7 +767,7 @@ impl Builder {
             let head = self.append_element(html, "head", Vec::new());
             self.head = Some(head);
         }
-        if self.body.is_none() {
+        if self.body.is_none() && !self.frameset_seen {
             let body = self.append_element(html, "body", Vec::new());
             self.body = Some(body);
         }
@@ -686,6 +798,9 @@ impl Builder {
             Mode::InTableBody => self.step_in_table_body(token),
             Mode::InRow => self.step_in_row(token),
             Mode::InCell => self.step_in_cell(token),
+            Mode::InSelect => self.step_in_select(token, false),
+            Mode::InSelectInTable => self.step_in_select(token, true),
+            Mode::InFrameset => self.step_in_frameset(token),
             Mode::AfterBody => self.step_after_body(token),
         }
     }
@@ -890,12 +1005,12 @@ impl Builder {
     fn step_in_body(&mut self, token: &Token) -> bool {
         match token {
             Token::Character(text) => {
-                let parent = self.current();
+                let parent = self.insertion_parent();
                 self.append_text_to(parent, text);
                 false
             }
             Token::Comment(data) => {
-                let parent = self.current();
+                let parent = self.insertion_parent();
                 let data = data.clone();
                 self.append_node(parent, NodeKind::Comment(data));
                 false
@@ -914,6 +1029,15 @@ impl Builder {
 
     fn in_body_start_tag(&mut self, name: &str, attributes: Vec<(String, String)>) {
         if name == "html" || name == "body" {
+            return;
+        }
+        // Spec quirk: an `image` start tag is treated as `img`.
+        let name = if name == "image" { "img" } else { name };
+        if name == "frame" {
+            return; // frames only live inside a frameset
+        }
+        if name == "frameset" {
+            self.start_frameset(attributes);
             return;
         }
         if name == "form" && self.stack_contains_element("form") {
@@ -956,6 +1080,23 @@ impl Builder {
                 }
             }
         }
+        if name == "select" {
+            self.insert_element(name, attributes, true);
+            self.mode = if matches!(
+                self.mode,
+                Mode::InTable
+                    | Mode::InCaption
+                    | Mode::InTableBody
+                    | Mode::InRow
+                    | Mode::InCell
+                    | Mode::InColumnGroup
+            ) {
+                Mode::InSelectInTable
+            } else {
+                Mode::InSelect
+            };
+            return;
+        }
         if P_CLOSERS.contains(&name) {
             self.close_p();
         }
@@ -970,6 +1111,9 @@ impl Builder {
         match name {
             "body" | "html" => {
                 self.mode = Mode::AfterBody;
+            }
+            "template" => {
+                self.close_template_element();
             }
             "br" => {
                 // `</br>` is treated as a `<br>` start tag.
@@ -1006,7 +1150,8 @@ impl Builder {
                 self.foster_text(text);
             }
         } else {
-            self.append_text_to(current, text);
+            let parent = self.insertion_parent();
+            self.append_text_to(parent, text);
         }
     }
 
@@ -1014,6 +1159,12 @@ impl Builder {
     /// the in-body rules, foster-parenting insertions. Hidden inputs
     /// are the exception and stay inside the table, per spec.
     fn table_anything_else_start(&mut self, name: &str, attributes: Vec<(String, String)>) {
+        if name == "template" {
+            // Spec: templates in table contexts are inserted into
+            // the table (in-head rules), never foster-parented.
+            self.insert_element(name, attributes, true);
+            return;
+        }
         let hidden_input = name == "input"
             && attributes
                 .iter()
@@ -1112,6 +1263,10 @@ impl Builder {
                     self.pop_through_element("table");
                     self.reset_insertion_mode();
                 }
+                false
+            }
+            "template" => {
+                self.close_template_element();
                 false
             }
             "body" | "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td"
@@ -1286,6 +1441,10 @@ impl Builder {
                         false
                     }
                 }
+                "template" => {
+                    self.close_template_element();
+                    false
+                }
                 "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th" | "tr" => {
                     false
                 }
@@ -1352,6 +1511,10 @@ impl Builder {
                         false
                     }
                 }
+                "template" => {
+                    self.close_template_element();
+                    false
+                }
                 "tbody" | "tfoot" | "thead" => false,
                 "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th" => false,
                 _ => {
@@ -1412,6 +1575,169 @@ impl Builder {
                     self.in_body_end_tag(name);
                     false
                 }
+            },
+        }
+    }
+
+    fn end_select(&mut self) {
+        if self.stack_contains_element("select") {
+            self.pop_through_element("select");
+            self.reset_insertion_mode();
+        }
+    }
+
+    fn step_in_select(&mut self, token: &Token, in_table: bool) -> bool {
+        match token {
+            Token::Character(text) => {
+                let parent = self.current();
+                let text = text.clone();
+                self.append_text_to(parent, &text);
+                false
+            }
+            Token::Comment(data) => {
+                let parent = self.current();
+                let data = data.clone();
+                self.append_node(parent, NodeKind::Comment(data));
+                false
+            }
+            Token::Doctype { .. } | Token::Eof => false,
+            Token::StartTag { name, attributes, .. } => {
+                match name.as_str() {
+                    "option" => {
+                        if self.element_name(self.current()) == Some("option") {
+                            self.stack.pop();
+                        }
+                        self.insert_element(name, attributes.clone(), true);
+                        false
+                    }
+                    "optgroup" => {
+                        if self.element_name(self.current()) == Some("option") {
+                            self.stack.pop();
+                        }
+                        if self.element_name(self.current()) == Some("optgroup") {
+                            self.stack.pop();
+                        }
+                        self.insert_element(name, attributes.clone(), true);
+                        false
+                    }
+                    "hr" => {
+                        // Newer spec allows <hr> inside select; it
+                        // behaves like a void element here.
+                        self.insert_element(name, attributes.clone(), false);
+                        false
+                    }
+                    "input" | "textarea" => {
+                        // These terminate the select (spec).
+                        self.end_select();
+                        true
+                    }
+                    "script" | "template" => {
+                        self.insert_element(name, attributes.clone(), true);
+                        false
+                    }
+                    "select" => {
+                        self.end_select();
+                        false
+                    }
+                    "caption" | "table" | "tbody" | "tfoot" | "thead" | "tr" | "td"
+                    | "th" if in_table => {
+                        self.end_select();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Token::EndTag { name } => match name.as_str() {
+                "option" => {
+                    if self.element_name(self.current()) == Some("option") {
+                        self.stack.pop();
+                    }
+                    false
+                }
+                "optgroup" => {
+                    if self.element_name(self.current()) == Some("option")
+                        && self.stack.len() >= 2
+                        && self.element_name(self.stack[self.stack.len() - 2])
+                            == Some("optgroup")
+                    {
+                        self.stack.pop();
+                        self.stack.pop();
+                    } else if self.element_name(self.current()) == Some("optgroup") {
+                        self.stack.pop();
+                    }
+                    false
+                }
+                "select" => {
+                    self.end_select();
+                    false
+                }
+                "template" => {
+                    self.close_template_element();
+                    false
+                }
+                "caption" | "table" | "tbody" | "tfoot" | "thead" | "tr" | "td"
+                | "th" if in_table => {
+                    if self.stack_has_in_table_scope(&[name]) {
+                        self.end_select();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
+        }
+    }
+
+    fn step_in_frameset(&mut self, token: &Token) -> bool {
+        match token {
+            Token::Character(text) => {
+                let current = self.current();
+                if is_whitespace_only(text)
+                    || self.element_name(current) == Some("noframes")
+                {
+                    let text = text.clone();
+                    self.append_text_to(current, &text);
+                }
+                false
+            }
+            Token::Comment(data) => {
+                let parent = self.current();
+                let data = data.clone();
+                self.append_node(parent, NodeKind::Comment(data));
+                false
+            }
+            Token::Doctype { .. } | Token::Eof => false,
+            Token::StartTag { name, attributes, .. } => match name.as_str() {
+                "frame" => {
+                    self.insert_element(name, attributes.clone(), false);
+                    false
+                }
+                "frameset" | "noframes" | "template" => {
+                    self.insert_element(name, attributes.clone(), true);
+                    false
+                }
+                _ => false,
+            },
+            Token::EndTag { name } => match name.as_str() {
+                "frameset" => {
+                    if self.element_name(self.current()) == Some("frameset") {
+                        self.stack.pop();
+                    }
+                    if !self.stack_contains_element("frameset") {
+                        self.mode = Mode::InBody;
+                    }
+                    false
+                }
+                "noframes" => {
+                    self.pop_through_element(name);
+                    false
+                }
+                "template" => {
+                    self.close_template_element();
+                    false
+                }
+                _ => false,
             },
         }
     }
@@ -1704,6 +2030,135 @@ mod tests {
         assert_eq!(doc.text_content(tds[1]), "inner");
         // Outer cell contains the inner table.
         assert_eq!(doc.node(doc.elements_named("table")[1]).parent, Some(tds[0]));
+    }
+
+
+    #[test]
+    fn template_contents_fragment() {
+        let doc = Document::parse(
+            "<body><template><div>hi</div></template><p>after</p></body>",
+        );
+        let template = doc.elements_named("template")[0];
+        let frag = doc.node(template).children[0];
+        assert!(matches!(doc.node(frag).kind, NodeKind::DocumentFragment));
+        assert_eq!(doc.node(frag).parent, Some(template));
+        assert_eq!(child_elements(&doc, frag), vec!["div"]);
+        let div = doc.elements_named("div")[0];
+        assert_eq!(doc.node(div).parent, Some(frag));
+        assert_eq!(doc.text_content(div), "hi");
+        // Content after </template> lands back in the body.
+        let body = body(&doc);
+        assert_eq!(child_elements(&doc, body), vec!["template", "p"]);
+        assert_eq!(doc.text_content(doc.elements_named("p")[0]), "after");
+    }
+
+    #[test]
+    fn template_in_head_and_nested() {
+        let doc = Document::parse("<template><span>x</span></template><p>y</p>");
+        let head = doc.elements_named("head")[0];
+        assert_eq!(doc.node(doc.elements_named("template")[0]).parent, Some(head));
+        assert_eq!(doc.text_content(doc.elements_named("span")[0]), "x");
+        assert_eq!(doc.text_content(doc.elements_named("p")[0]), "y");
+
+        let doc = Document::parse("<template><template><b>deep</b></template></template>");
+        assert_eq!(doc.elements_named("template").len(), 2);
+        assert_eq!(doc.text_content(doc.elements_named("b")[0]), "deep");
+    }
+
+    #[test]
+    fn template_inside_table_gets_table_modes() {
+        let doc = Document::parse(
+            "<table><template><tr><td>cell</td></tr></template><tr><td>body</td></tr></table>",
+        );
+        // The template's <tr> got an implied <tbody> inside the fragment.
+        let template = doc.elements_named("template")[0];
+        let frag = doc.node(template).children[0];
+        assert!(child_elements(&doc, frag).contains(&"tbody".to_string()));
+        assert_eq!(doc.elements_named("td").len(), 2);
+        assert_eq!(doc.text_content(doc.elements_named("td")[0]), "cell");
+        assert_eq!(doc.text_content(doc.elements_named("td")[1]), "body");
+    }
+
+    #[test]
+    fn frameset_replaces_empty_body() {
+        let doc = Document::parse(
+            "<frameset cols=\"30%,70%\"><frame src=\"a.html\"><frame src=\"b.html\"><noframes>no frames</noframes></frameset>",
+        );
+        let html = doc.document_element().unwrap();
+        assert_eq!(child_elements(&doc, html), vec!["head", "frameset"]);
+        assert!(doc.elements_named("body").is_empty());
+        let frameset = doc.elements_named("frameset")[0];
+        assert_eq!(
+            child_elements(&doc, frameset),
+            vec!["frame", "frame", "noframes"]
+        );
+        assert_eq!(doc.text_content(doc.elements_named("noframes")[0]), "no frames");
+        let frames = doc.elements_named("frame");
+        assert_eq!(doc.get_attribute(frames[1], "src"), Some("b.html"));
+    }
+
+    #[test]
+    fn frameset_ignored_after_body_content() {
+        let doc = Document::parse("<p>text</p><frameset><frame></frameset>");
+        assert!(doc.elements_named("frameset").is_empty());
+        assert_eq!(doc.elements_named("body").len(), 1);
+        assert_eq!(doc.text_content(doc.elements_named("p")[0]), "text");
+    }
+
+    #[test]
+    fn select_structure_and_autoclose() {
+        let doc = Document::parse(
+            "<select name=\"s\"><option>a<option>b<optgroup label=\"g\"><option>c</optgroup><option>d</select>",
+        );
+        let select = doc.elements_named("select")[0];
+        assert_eq!(doc.get_attribute(select, "name"), Some("s"));
+        assert_eq!(
+            child_elements(&doc, select),
+            vec!["option", "option", "optgroup", "option"]
+        );
+        let options = doc.elements_named("option");
+        assert_eq!(options.len(), 4);
+        assert_eq!(doc.text_content(options[0]), "a");
+        assert_eq!(doc.text_content(options[1]), "b");
+        assert_eq!(doc.text_content(options[2]), "c");
+        assert_eq!(doc.text_content(options[3]), "d");
+        let optgroup = doc.elements_named("optgroup")[0];
+        assert_eq!(child_elements(&doc, optgroup), vec!["option"]);
+    }
+
+    #[test]
+    fn select_input_terminates_select() {
+        let doc = Document::parse("<select><option>a</select><input type=\"text\">");
+        assert_eq!(doc.elements_named("input").len(), 1);
+        assert_eq!(doc.text_content(doc.elements_named("option")[0]), "a");
+
+        let doc = Document::parse("<p>x</p><select><option>a<input>");
+        // <input> inside select pops the select and is reconsumed.
+        assert_eq!(doc.elements_named("input").len(), 1);
+        let select = doc.elements_named("select")[0];
+        assert_eq!(doc.node(doc.elements_named("input")[0]).parent, doc.node(select).parent);
+    }
+
+    #[test]
+    fn select_in_table() {
+        let doc = Document::parse(
+            "<table><select><option>x</option></select><tr><td>c</td></tr></table>",
+        );
+        let body = body(&doc);
+        assert_eq!(child_elements(&doc, body), vec!["select", "table"]);
+        assert_eq!(doc.text_content(doc.elements_named("td")[0]), "c");
+        assert_eq!(doc.text_content(doc.elements_named("option")[0]), "x");
+    }
+
+    #[test]
+    fn image_start_tag_becomes_img() {
+        let doc = Document::parse("<image src=\"a.png\" alt=\"pic\">");
+        assert_eq!(doc.elements_named("img").len(), 1);
+        assert!(doc.elements_named("image").is_empty());
+        assert_eq!(
+            doc.get_attribute(doc.elements_named("img")[0], "src"),
+            Some("a.png")
+        );
     }
 
     }
