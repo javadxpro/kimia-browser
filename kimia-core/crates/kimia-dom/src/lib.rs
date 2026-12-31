@@ -362,7 +362,10 @@ impl Builder {
         if self.foster_parenting {
             let current = self.current();
             if Self::is_table_context_name(self.element_name(current).unwrap_or("")) {
-                if let Some(id) = self.insert_fostered(name, attributes, push) {
+                // Clone for the speculative fostered insert: on the
+                // (rare) failure path we fall through and need the
+                // original attributes again.
+                if let Some(id) = self.insert_fostered(name, attributes.clone(), push) {
                     return id;
                 }
             }
