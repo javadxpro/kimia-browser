@@ -877,6 +877,62 @@ mod tests {
     }
 
     #[test]
+    fn fe_ops_debug() {
+        // a = P - 5 (all-ones-ish limbs), b = 7.
+        let a_bytes = unhex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+        let a = Fe::from_bytes(a_bytes.as_slice().try_into().unwrap());
+        let b = Fe::from_u64(7);
+        let case = |got: Fe, want_hex: &str| {
+            assert_eq!(got.to_bytes().to_vec(), unhex(want_hex));
+        };
+        case(
+            a.add(&b),
+            "0200000000000000000000000000000000000000000000000000000000000000",
+        );
+        case(
+            a.sub(&b),
+            "e1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        );
+        case(
+            a.mul(&b),
+            "caffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        );
+        case(
+            a.mul(&a),
+            "1900000000000000000000000000000000000000000000000000000000000000",
+        );
+        // x = bytes 1..32, y = bytes 50..81 (little-endian).
+        let x_bytes: [u8; 32] = unhex(
+            "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+        )
+        .try_into()
+        .unwrap();
+        let y_bytes: [u8; 32] = unhex(
+            "32333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f5051",
+        )
+        .try_into()
+        .unwrap();
+        let x = Fe::from_bytes(&x_bytes);
+        let y = Fe::from_bytes(&y_bytes);
+        case(
+            x.add(&y),
+            "333537393b3d3f41434547494b4d4f51535557595b5d5f61636567696b6d6f71",
+        );
+        case(
+            x.sub(&y),
+            "bccececececececececececececececececececececececececececececece4e",
+        );
+        case(
+            x.mul(&y),
+            "ba1a541842ac31adf9f170516ea2c8bb5674efa2691e9cbd5d5785c2e9d56168",
+        );
+        case(
+            x.inv(),
+            "e5faf5a435158b4cc68d583058fece071d8b8d20ed6abf17651a73c28fec414d",
+        );
+    }
+
+    #[test]
     fn x25519_vectors() {
         let scalar: [u8; 32] = unhex(
             "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4",
