@@ -26,6 +26,7 @@ import org.kimia.browser.core.blocker.BlockerEngine
 import org.kimia.browser.core.bookmarks.BookmarkTree
 import org.kimia.browser.core.download.DownloadCore
 import org.kimia.browser.core.json.Json
+import org.kimia.browser.core.json.JsonObject
 import org.kimia.browser.core.model.BlockRule
 import org.kimia.browser.core.model.BlockRuleType
 import org.kimia.browser.core.model.BlockedRequestRecord

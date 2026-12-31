@@ -169,8 +169,8 @@ fun BrowserScreen(
                 runCatching { omniboxFocus.requestFocus() }; true
             }
             event.isCtrlPressed && event.key == Key.R -> { vm.reload(); true }
-            event.isAltPressed && event.key == Key.Left -> { vm.goBack(); true }
-            event.isAltPressed && event.key == Key.Right -> { vm.goForward(); true }
+            event.isAltPressed && event.key == Key.DirectionLeft -> { vm.goBack(); true }
+            event.isAltPressed && event.key == Key.DirectionRight -> { vm.goForward(); true }
             else -> false
         }
     }

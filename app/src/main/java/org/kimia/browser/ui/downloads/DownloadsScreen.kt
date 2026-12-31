@@ -164,7 +164,7 @@ private fun DownloadCard(vm: BrowserViewModel, record: DownloadRecord, onRequest
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        icon = if (record.status == DownloadStatus.COMPLETED) Icons.Filled.CheckCircle else Icons.Filled.CloudDownload,
+                        imageVector = if (record.status == DownloadStatus.COMPLETED) Icons.Filled.CheckCircle else Icons.Filled.CloudDownload,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )

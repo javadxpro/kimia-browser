@@ -189,11 +189,11 @@ fun PrivacyScreen(
 
             item {
                 SectionCard(title = stringResource(R.string.sec_privacy)) {
-                    PrivacyToggleRow("Block pop-ups", settings.blockPopups) { vm.updateSettings { it.copy(blockPopups = it) } }
-                    PrivacyToggleRow("HTTPS-Only mode", settings.httpsOnly) { vm.updateSettings { it.copy(httpsOnly = it) } }
-                    PrivacyToggleRow("Sending Do Not Track", settings.doNotTrack) { vm.updateSettings { it.copy(doNotTrack = it) } }
-                    PrivacyToggleRow("Tracking protection", settings.trackingProtection) { vm.updateSettings { it.copy(trackingProtection = it) } }
-                    PrivacyToggleRow("Content blocking", settings.blockerEnabled) { vm.updateSettings { it.copy(blockerEnabled = it) } }
+                    PrivacyToggleRow("Block pop-ups", settings.blockPopups) { value -> vm.updateSettings { current -> current.copy(blockPopups = value) } }
+                    PrivacyToggleRow("HTTPS-Only mode", settings.httpsOnly) { value -> vm.updateSettings { current -> current.copy(httpsOnly = value) } }
+                    PrivacyToggleRow("Sending Do Not Track", settings.doNotTrack) { value -> vm.updateSettings { current -> current.copy(doNotTrack = value) } }
+                    PrivacyToggleRow("Tracking protection", settings.trackingProtection) { value -> vm.updateSettings { current -> current.copy(trackingProtection = value) } }
+                    PrivacyToggleRow("Content blocking", settings.blockerEnabled) { value -> vm.updateSettings { current -> current.copy(blockerEnabled = value) } }
                     Row(
                         Modifier.fillMaxWidth().clickable { onOpenSettings() }.padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
