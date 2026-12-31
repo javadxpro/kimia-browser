@@ -605,7 +605,7 @@ impl<'a> Ctx<'a> {
                         | Display::TableRow
                         | Display::TableRowGroup
                         | Display::TableCell => return Some((child, cs)),
-                        Display::Inline | Display::InlineBlock => return None,
+                        Display::Inline | Display::InlineBlock | Display::InlineFlex => return None,
                     }
                 }
                 _ => continue,
@@ -643,7 +643,7 @@ impl<'a> Ctx<'a> {
                         | Display::TableRow
                         | Display::TableRowGroup
                         | Display::TableCell => return Some((child, cs)),
-                        Display::Inline | Display::InlineBlock => return None,
+                        Display::Inline | Display::InlineBlock | Display::InlineFlex => return None,
                     }
                 }
                 _ => continue,
@@ -772,7 +772,10 @@ impl<'a> Ctx<'a> {
                             block_max =
                                 block_max.max(self.preferred_width(child, &cs, avail));
                             inline_sum = 0.0;
-                        } else if matches!(cs.display, Display::Inline | Display::InlineBlock)
+                        } else if matches!(
+                            cs.display,
+                            Display::Inline | Display::InlineBlock | Display::InlineFlex
+                        )
                             && cs.float == FloatSide::None
                         {
                             inline_sum += self.preferred_width(child, &cs, avail);
@@ -2573,7 +2576,9 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     match cs.display {
-                        Display::Inline | Display::InlineBlock => run.push(child),
+                        Display::Inline | Display::InlineBlock | Display::InlineFlex => {
+                            run.push(child)
+                        }
                         Display::Block
                         | Display::Flex
                         | Display::Grid
@@ -2945,7 +2950,7 @@ impl<'a> Ctx<'a> {
                     });
                     return;
                 }
-                if st.display == Display::InlineBlock {
+                if matches!(st.display, Display::InlineBlock | Display::InlineFlex) {
                     if *space_pending {
                         out.push(Atom::Space {
                             width: parent_style.char_width(),
@@ -4056,6 +4061,28 @@ mod tests {
         // Height: 5 + row 21.2 + 5.
         let table = named(&doc, &root, "table")[0];
         assert!(close(table.rect.height, 31.2), "table h {}", table.rect.height);
+    }
+
+    #[test]
+    fn inline_flex_shrink_to_fit() {
+        let (doc, root) = lay(
+            "<div style=\"width: 300px\"><span style=\"display: inline-flex\"><span style=\"width: 30px; height: 10px\"></span><span style=\"width: 20px; height: 14px\"></span></span> tail</div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        let tail = frags.iter().find(|f| f.text.as_deref() == Some("tail"))
+            .expect("tail fragment");
+        // inline-flex shrink-wraps its items (30 + 20 = 50), then
+        // a space, then "tail" at 8 + 50 + 9.6.
+        assert!(close(tail.rect.x, 67.6), "tail x {}", tail.rect.x);
+        let spans = named(&doc, &root, "span");
+        let container = spans
+            .iter()
+            .find(|b| b.kind == BoxKind::Block && close(b.rect.width, 50.0))
+            .expect("inline-flex container box");
+        assert!(close(container.rect.height, 14.0), "h {}", container.rect.height);
     }
 
     #[test]

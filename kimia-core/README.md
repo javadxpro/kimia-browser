@@ -41,10 +41,13 @@ time comes, and no runtime on the parsing hot paths.
 
 ## Current gaps (next milestones, in order)
 
-1. Deeper layout fidelity in `kimia-layout`: flex/grid containers,
-   inline-block and shrink-to-fit edge cases, `rowspan` and border
-   spacing in tables, percentage heights against definite parents.
-2. Grow the native surface adopted by the Kotlin app beyond URL
+1. Deeper layout fidelity in `kimia-layout`: border-collapse table
+   model, column-axis flex wrap, `repeat()`/`minmax()` track syntax,
+   sticky positioning.
+2. Render pages with the Rust engine behind the JNI bridge (layout
+   + paint lists to the Android canvas), as an optional engine next
+   to WebView.
+3. Grow the native surface adopted by the Kotlin app beyond URL
    normalization, site-trust decisions and reader titles (done):
    e.g. native-first host extraction (needs a Unicode host form for
    display), history/bookmark URL canonicalization consistency, and
