@@ -294,7 +294,7 @@ impl Fe {
     fn sub(&self, other: &Fe) -> Fe {
         // self + 2p - other, then reduce.
         let two_p = Fe([
-            0xffff_ffff_ffff_fda,
+            0xffff_ffff_ffff_ffda,
             0xffff_ffff_ffff_ffff,
             0xffff_ffff_ffff_ffff,
             0xffff_ffff_ffff_ffff,
