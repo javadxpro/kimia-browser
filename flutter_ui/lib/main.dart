@@ -95,7 +95,7 @@ class _KimiaFlutterAppState extends State<KimiaFlutterApp> {
 
   Future<void> _openUrl(String raw) async {
     var url = raw.trim();
-    if (url.isEmpty()) return;
+    if (url.isEmpty) return;
     if (!url.contains('://')) url = 'https://$url';
     await _channel.invokeMethod<void>('openUrl', {'url': url});
   }
