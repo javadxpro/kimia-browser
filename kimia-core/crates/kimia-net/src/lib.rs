@@ -27,17 +27,21 @@
 //! requests fail loudly with [`NetError::TlsUnavailable`] instead
 //! of falling back to cleartext.
 //!
-//! Deliberate gaps (see kimia-core/README.md): HTTP/2, connection
-//! reuse/keep-alive (`Connection: close` is always sent), and
-//! Brotli content coding. Cookies are handled by a built-in jar
+//! Deliberate gaps (see kimia-core/README.md): HTTP/2 and Brotli
+//! content coding. Plain HTTP/1.1 keep-alive connection reuse is
+//! built into [`TcpTransport`] (framed response reads, pooled
+//! connections per origin, one transparent retry on a stale
+//! pooled connection for safe methods). Cookies are handled by a built-in jar
 //! (RFC 6265 subset, see the `cookies` module). `gzip` and `deflate`
 //! response bodies are decompressed by the from-scratch decoder in
 //! the `inflate` module.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use kimia_security::{Decision, Reason, SiteTrustPolicy};
@@ -247,8 +251,8 @@ impl Policy {
 }
 
 /// Byte-level request/response exchange. Implementations perform one
-/// round-trip on a fresh connection (this client always sends
-/// `Connection: close`).
+/// round-trip; [`TcpTransport`] pools connections per origin and
+/// reuses them when the peer allows keep-alive.
 pub trait Transport {
     /// Sends `request` to `host`:`port` and returns the raw response
     /// bytes. `host` is the serialized host (IPv6 literals keep their
@@ -266,11 +270,233 @@ pub trait Transport {
 /// client for HTTPS when trust anchors are supplied. Without
 /// anchors, TLS requests fail with [`NetError::TlsUnavailable`] —
 /// loudly, never by silently falling back to cleartext.
+trait ReadWrite: Read + Write + Send {}
+impl<T: Read + Write + Send> ReadWrite for T {}
+
+type ConnKey = (String, u16, bool);
+const POOL_PER_ORIGIN: usize = 4;
+const MAX_HEAD_BYTES: usize = 64 * 1024;
+
+/// A pooled connection plus its read buffer. Bytes past the end
+/// of one response stay buffered for the next response on the
+/// same connection — framed reads must never over-consume.
+struct BufferedConn {
+    stream: Box<dyn ReadWrite>,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+enum RoundtripFailure {
+    Transport(NetError),
+    /// EOF before any response byte: the signature of a pooled
+    /// connection the peer has already closed.
+    Stale,
+}
+
+struct HeadInfo {
+    status: u16,
+    http11_or_newer: bool,
+    connection_close: bool,
+    connection_keep_alive: bool,
+    content_length: Option<usize>,
+    chunked: bool,
+}
+
+fn analyze_head(head: &[u8]) -> HeadInfo {
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next().unwrap_or("");
+    let status = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut info = HeadInfo {
+        status,
+        http11_or_newer: !version.eq_ignore_ascii_case("HTTP/1.0"),
+        connection_close: false,
+        connection_keep_alive: false,
+        content_length: None,
+        chunked: false,
+    };
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            match name.as_str() {
+                "connection" => {
+                    for tok in value.split(',') {
+                        let tok = tok.trim().to_ascii_lowercase();
+                        if tok == "close" {
+                            info.connection_close = true;
+                        }
+                        if tok == "keep-alive" {
+                            info.connection_keep_alive = true;
+                        }
+                    }
+                }
+                "content-length" => info.content_length = value.parse().ok(),
+                "transfer-encoding" => {
+                    if value.to_ascii_lowercase().contains("chunked") {
+                        info.chunked = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    info
+}
+
+impl BufferedConn {
+    fn new(stream: Box<dyn ReadWrite>) -> BufferedConn {
+        BufferedConn {
+            stream,
+            buf: Vec::new(),
+            pos: 0,
+        }
+    }
+
+    /// Compacts consumed bytes and reads once more.
+    /// Ok(true) means EOF.
+    fn fill_more(&mut self) -> Result<bool, RoundtripFailure> {
+        if self.pos > 0 {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+        }
+        let mut chunk = [0u8; 16_384];
+        let n = self
+            .stream
+            .read(&mut chunk)
+            .map_err(|e| RoundtripFailure::Transport(NetError::Transport(e.to_string())))?;
+        if n == 0 {
+            return Ok(true);
+        }
+        self.buf.extend_from_slice(&chunk[..n]);
+        Ok(false)
+    }
+
+    fn take(&mut self, n: usize) -> Vec<u8> {
+        let out = self.buf[self.pos..self.pos + n].to_vec();
+        self.pos += n;
+        out
+    }
+
+    /// Reads through the header terminator. At EOF before the
+    /// terminator, whatever arrived is returned (the caller's
+    /// parser then reports the malformed response, as before).
+    fn read_headers(&mut self) -> Result<Vec<u8>, RoundtripFailure> {
+        loop {
+            if let Some(idx) = find_double_crlf(&self.buf[self.pos..]) {
+                return Ok(self.take(idx + 4));
+            }
+            if self.buf.len() - self.pos > MAX_HEAD_BYTES {
+                return Err(RoundtripFailure::Transport(NetError::MalformedResponse(
+                    "response headers too large".to_string(),
+                )));
+            }
+            if self.fill_more()? {
+                let n = self.buf.len() - self.pos;
+                return Ok(self.take(n));
+            }
+        }
+    }
+
+    fn read_exact(&mut self, n: usize) -> Result<(Vec<u8>, bool), RoundtripFailure> {
+        while self.buf.len() - self.pos < n {
+            if self.fill_more()? {
+                break;
+            }
+        }
+        let avail = (self.buf.len() - self.pos).min(n);
+        Ok((self.take(avail), avail == n))
+    }
+
+    fn read_line(&mut self) -> Result<Option<Vec<u8>>, RoundtripFailure> {
+        loop {
+            if let Some(idx) = self.buf[self.pos..]
+                .windows(2)
+                .position(|w| w == b"\r\n")
+            {
+                return Ok(Some(self.take(idx + 2)));
+            }
+            if self.fill_more()? {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Reads a chunked body as raw wire bytes (framing preserved
+    /// for the response parser). Second element: complete framing.
+    fn read_chunked_raw(&mut self) -> Result<(Vec<u8>, bool), RoundtripFailure> {
+        let mut raw = Vec::new();
+        loop {
+            let line = match self.read_line()? {
+                Some(l) => l,
+                None => return Ok((raw, false)),
+            };
+            raw.extend_from_slice(&line);
+            let text = String::from_utf8_lossy(&line);
+            let size_str = text.trim_end().split(';').next().unwrap_or("").trim();
+            let size = match usize::from_str_radix(size_str, 16) {
+                Ok(v) => v,
+                Err(_) => return Ok((raw, false)),
+            };
+            if size == 0 {
+                loop {
+                    match self.read_line()? {
+                        Some(l) => {
+                            let done = l == b"\r\n";
+                            raw.extend_from_slice(&l);
+                            if done {
+                                break;
+                            }
+                        }
+                        None => return Ok((raw, false)),
+                    }
+                }
+                return Ok((raw, true));
+            }
+            let (data, complete) = self.read_exact(size + 2)?;
+            raw.extend_from_slice(&data);
+            if !complete {
+                return Ok((raw, false));
+            }
+        }
+    }
+
+    fn read_to_eof(&mut self) -> Result<Vec<u8>, RoundtripFailure> {
+        let mut out = Vec::new();
+        loop {
+            if self.pos < self.buf.len() {
+                out.extend_from_slice(&self.buf[self.pos..]);
+                self.pos = self.buf.len();
+            }
+            if self.fill_more()? {
+                return Ok(out);
+            }
+        }
+    }
+}
+
+/// Plain-HTTP transport over `std` TCP, with the built-in TLS 1.3
+/// client for HTTPS when trust anchors are supplied. Without
+/// anchors, TLS requests fail with [`NetError::TlsUnavailable`] —
+/// loudly, never by silently falling back to cleartext.
+///
+/// Connections are pooled per origin and reused when the peer
+/// allows HTTP/1.1 keep-alive (`keep_alive`, on by default);
+/// responses are read by framing (Content-Length / chunked), so
+/// a reusable connection is returned to the pool after exactly
+/// one response. A pooled connection the peer already closed is
+/// detected (EOF before any response byte) and transparently
+/// retried once for safe methods (GET/HEAD/OPTIONS/TRACE).
 pub struct TcpTransport {
     pub timeout: Duration,
     /// DER-encoded trust anchors for TLS certificate validation.
     /// Empty (default) disables HTTPS entirely.
     pub tls_roots: Vec<Vec<u8>>,
+    /// Reuse connections across requests to the same origin.
+    pub keep_alive: bool,
+    pool: Mutex<HashMap<ConnKey, Vec<BufferedConn>>>,
 }
 
 impl Default for TcpTransport {
@@ -278,6 +504,8 @@ impl Default for TcpTransport {
         TcpTransport {
             timeout: Duration::from_secs(30),
             tls_roots: Vec::new(),
+            keep_alive: true,
+            pool: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -287,6 +515,108 @@ impl TcpTransport {
     pub fn with_tls_roots(mut self, roots: Vec<Vec<u8>>) -> Self {
         self.tls_roots = roots;
         self
+    }
+
+    /// Enables or disables keep-alive connection reuse.
+    pub fn with_keep_alive(mut self, enabled: bool) -> Self {
+        self.keep_alive = enabled;
+        self
+    }
+
+    fn connect_buffered(
+        &self,
+        host: &str,
+        port: u16,
+        use_tls: bool,
+    ) -> Result<BufferedConn, NetError> {
+        let stream = TcpStream::connect((host, port))
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        stream
+            .set_write_timeout(Some(self.timeout))
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        let boxed: Box<dyn ReadWrite> = if use_tls {
+            let config = TlsConfig {
+                roots: self.tls_roots.clone(),
+                server_name: host.to_string(),
+                now_unix: tls::now_unix(),
+            };
+            Box::new(
+                TlsStream::connect(stream, &config)
+                    .map_err(|e| NetError::Transport(e.to_string()))?,
+            )
+        } else {
+            Box::new(stream)
+        };
+        Ok(BufferedConn::new(boxed))
+    }
+
+    fn take_pooled(&self, key: &ConnKey) -> Option<BufferedConn> {
+        let mut pool = self.pool.lock().ok()?;
+        pool.get_mut(key).and_then(|v| v.pop())
+    }
+
+    fn return_pooled(&self, key: ConnKey, conn: BufferedConn) {
+        if let Ok(mut pool) = self.pool.lock() {
+            let entry = pool.entry(key).or_default();
+            if entry.len() < POOL_PER_ORIGIN {
+                entry.push(conn);
+            }
+        }
+    }
+
+    /// One request/response round-trip on `conn`. Returns the raw
+    /// response bytes (exactly as framed on the wire) and whether
+    /// the connection may be reused for another request.
+    fn roundtrip(
+        conn: &mut BufferedConn,
+        request: &[u8],
+        method: &str,
+    ) -> Result<(Vec<u8>, bool), RoundtripFailure> {
+        conn.stream
+            .write_all(request)
+            .map_err(|e| RoundtripFailure::Transport(NetError::Transport(e.to_string())))?;
+        let _ = conn.stream.flush();
+        loop {
+            let head = conn.read_headers()?;
+            if head.is_empty() {
+                return Err(RoundtripFailure::Stale);
+            }
+            if !head.ends_with(b"\r\n\r\n") {
+                // EOF mid-headers: return everything; the parser
+                // reports the malformed response as before.
+                let mut out = head;
+                let rest = conn.read_to_eof()?;
+                out.extend_from_slice(&rest);
+                return Ok((out, false));
+            }
+            let info = analyze_head(&head);
+            if (100..200).contains(&info.status) && info.status != 101 {
+                continue; // interim response; read the real one
+            }
+            let reusable_head =
+                !info.connection_close && (info.http11_or_newer || info.connection_keep_alive);
+            let no_body = method == "HEAD" || info.status == 204 || info.status == 304;
+            let mut out = head;
+            if no_body {
+                return Ok((out, reusable_head));
+            }
+            if info.chunked {
+                let (raw, complete) = conn.read_chunked_raw()?;
+                out.extend_from_slice(&raw);
+                return Ok((out, complete && reusable_head));
+            }
+            if let Some(len) = info.content_length {
+                let (bytes, complete) = conn.read_exact(len)?;
+                out.extend_from_slice(&bytes);
+                return Ok((out, complete && reusable_head));
+            }
+            let rest = conn.read_to_eof()?;
+            out.extend_from_slice(&rest);
+            return Ok((out, false));
+        }
     }
 }
 
@@ -302,40 +632,47 @@ impl Transport for TcpTransport {
         if use_tls && self.tls_roots.is_empty() {
             return Err(NetError::TlsUnavailable);
         }
-        let stream = TcpStream::connect((host, port))
-            .map_err(|e| NetError::Transport(e.to_string()))?;
-        stream
-            .set_read_timeout(Some(self.timeout))
-            .map_err(|e| NetError::Transport(e.to_string()))?;
-        stream
-            .set_write_timeout(Some(self.timeout))
-            .map_err(|e| NetError::Transport(e.to_string()))?;
-        if use_tls {
-            let config = TlsConfig {
-                roots: self.tls_roots.clone(),
-                server_name: host.to_string(),
-                now_unix: tls::now_unix(),
-            };
-            let mut tls_stream = TlsStream::connect(stream, &config)
-                .map_err(|e| NetError::Transport(e.to_string()))?;
-            tls_stream
-                .write_all(request)
-                .map_err(|e| NetError::Transport(e.to_string()))?;
-            let mut buf = Vec::new();
-            tls_stream
-                .read_to_end(&mut buf)
-                .map_err(|e| NetError::Transport(e.to_string()))?;
-            Ok(buf)
+        let key: ConnKey = (host.to_string(), port, use_tls);
+        let method = String::from_utf8_lossy(request)
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let safe_method = matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE");
+        let pooled = if self.keep_alive {
+            self.take_pooled(&key)
         } else {
-            let mut stream = stream;
-            stream
-                .write_all(request)
-                .map_err(|e| NetError::Transport(e.to_string()))?;
-            let mut buf = Vec::new();
-            stream
-                .read_to_end(&mut buf)
-                .map_err(|e| NetError::Transport(e.to_string()))?;
-            Ok(buf)
+            None
+        };
+        let was_pooled = pooled.is_some();
+        let mut conn = match pooled {
+            Some(c) => c,
+            None => self.connect_buffered(host, port, use_tls)?,
+        };
+        let mut retries = if was_pooled && safe_method { 1 } else { 0 };
+        loop {
+            match TcpTransport::roundtrip(&mut conn, request, &method) {
+                Ok((response, reusable)) => {
+                    if reusable && self.keep_alive {
+                        self.return_pooled(key.clone(), conn);
+                    }
+                    return Ok(response);
+                }
+                Err(RoundtripFailure::Stale) => {
+                    if retries == 0 {
+                        return Ok(Vec::new());
+                    }
+                    retries -= 1;
+                    conn = self.connect_buffered(host, port, use_tls)?;
+                }
+                Err(RoundtripFailure::Transport(e)) => {
+                    if retries == 0 {
+                        return Err(e);
+                    }
+                    retries -= 1;
+                    conn = self.connect_buffered(host, port, use_tls)?;
+                }
+            }
         }
     }
 }
@@ -550,7 +887,6 @@ fn build_request(
             out.extend_from_slice(format!("Cookie: {value}\r\n").as_bytes());
         }
     }
-    out.extend_from_slice(b"Connection: close\r\n");
     let has_body_method = matches!(method, "POST" | "PUT" | "PATCH");
     if !body.is_empty() || has_body_method {
         out.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
@@ -1279,6 +1615,171 @@ mod tests {
         let wire = String::from_utf8_lossy(&client.transport.requests()[0].3).into_owned();
         assert!(wire.contains("Cookie: manual=9\r\n"), "{wire}");
         assert!(!wire.contains("jar=1"), "{wire}");
+    }
+
+    /// Loopback HTTP server for keep-alive tests: accepts
+    /// connections sequentially and answers request heads via
+    /// `handler(conn_idx, request_line, request_idx_on_conn)`,
+    /// returning (response bytes, keep socket open).
+    fn spawn_test_server<F>(
+        handler: F,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    )
+    where
+        F: Fn(usize, &str, usize) -> Option<(Vec<u8>, bool)> + Send + Sync + 'static,
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let handler = std::sync::Arc::new(handler);
+        let (a2, s2) = (accepts.clone(), seen.clone());
+        std::thread::spawn(move || {
+            for conn_idx in 0.. {
+                let (mut sock, _) = match listener.accept() {
+                    Ok(v) => v,
+                    Err(_) => break,
+                };
+                a2.fetch_add(1, Ordering::SeqCst);
+                let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let mut buf: Vec<u8> = Vec::new();
+                let mut req_idx = 0usize;
+                loop {
+                    let head_end = loop {
+                        if let Some(i) = find_double_crlf(&buf) {
+                            break i + 4;
+                        }
+                        let mut chunk = [0u8; 4096];
+                        match sock.read(&mut chunk) {
+                            Ok(0) | Err(_) => break 0,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    };
+                    if head_end == 0 {
+                        break;
+                    }
+                    let req: Vec<u8> = buf.drain(..head_end).collect();
+                    let text = String::from_utf8_lossy(&req).into_owned();
+                    let line = text.lines().next().unwrap_or("").to_string();
+                    s2.lock().unwrap().push(line.clone());
+                    match handler(conn_idx, &line, req_idx) {
+                        Some((resp, keep)) => {
+                            if sock.write_all(&resp).is_err() {
+                                break;
+                            }
+                            req_idx += 1;
+                            if !keep {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
+        });
+        (port, accepts, seen)
+    }
+
+    fn loopback_get(client: &Client<TcpTransport>, port: u16, path: &str) -> Vec<u8> {
+        let req = Request::new("GET", url(&format!("http://127.0.0.1:{port}{path}")));
+        client.fetch(&req).unwrap().body
+    }
+
+    #[test]
+    fn keep_alive_reuses_one_connection() {
+        use std::sync::atomic::Ordering;
+        let (port, accepts, seen) = spawn_test_server(|_conn, line, idx| {
+            if line.contains("/a") && idx == 0 {
+                Some((raw("200 OK", &[("Content-Length", "3")], b"one"), true))
+            } else {
+                Some((
+                    raw(
+                        "200 OK",
+                        &[("Content-Length", "3"), ("Connection", "close")],
+                        b"two",
+                    ),
+                    false,
+                ))
+            }
+        });
+        let client = Client::new(
+            TcpTransport::default(),
+            Policy::new().with_allow_http(true),
+        );
+        assert_eq!(loopback_get(&client, port, "/a"), b"one");
+        assert_eq!(loopback_get(&client, port, "/b"), b"two");
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "second request must reuse the pooled connection"
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].contains("GET /a"), "{}", seen[0]);
+        assert!(seen[1].contains("GET /b"), "{}", seen[1]);
+    }
+
+    #[test]
+    fn keep_alive_disabled_uses_new_connections() {
+        use std::sync::atomic::Ordering;
+        let (port, accepts, _seen) = spawn_test_server(|_conn, _line, _idx| {
+            Some((raw("200 OK", &[("Content-Length", "2")], b"ok"), true))
+        });
+        let client = Client::new(
+            TcpTransport::default().with_keep_alive(false),
+            Policy::new().with_allow_http(true),
+        );
+        assert_eq!(loopback_get(&client, port, "/a"), b"ok");
+        assert_eq!(loopback_get(&client, port, "/b"), b"ok");
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn stale_pooled_connection_is_retried() {
+        use std::sync::atomic::Ordering;
+        let (port, accepts, _seen) = spawn_test_server(|conn, _line, idx| {
+            if conn == 0 && idx == 0 {
+                // Answer once, then close despite keep-alive: the
+                // pooled connection is stale by the next request.
+                Some((raw("200 OK", &[("Content-Length", "3")], b"one"), false))
+            } else {
+                Some((
+                    raw(
+                        "200 OK",
+                        &[("Content-Length", "3"), ("Connection", "close")],
+                        b"two",
+                    ),
+                    false,
+                ))
+            }
+        });
+        let client = Client::new(
+            TcpTransport::default(),
+            Policy::new().with_allow_http(true),
+        );
+        assert_eq!(loopback_get(&client, port, "/a"), b"one");
+        assert_eq!(loopback_get(&client, port, "/b"), b"two");
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            2,
+            "stale pooled connection must be replaced transparently"
+        );
+    }
+
+    #[test]
+    fn close_delimited_body_still_read() {
+        let (port, _accepts, _seen) = spawn_test_server(|_conn, _line, _idx| {
+            Some((b"HTTP/1.1 200 OK\r\n\r\nraw-body".to_vec(), false))
+        });
+        let client = Client::new(
+            TcpTransport::default(),
+            Policy::new().with_allow_http(true),
+        );
+        assert_eq!(loopback_get(&client, port, "/x"), b"raw-body");
     }
 
     }
