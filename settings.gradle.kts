@@ -33,10 +33,16 @@ plugins {
     id("dev.flutter.flutter-plugin-loader") version "1.0.0"
 }
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    // PREFER_SETTINGS (not FAIL_ON_PROJECT_REPOS): the Flutter Gradle
+    // plugin adds its engine maven repo to rootProject.allprojects when
+    // applied, which is a hard error under FAIL_ON_PROJECT_REPOS. The
+    // same repo is declared here so io.flutter:* artifacts resolve from
+    // settings; the plugin-added project repo is then ignored (warning).
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     repositories {
         google()
         mavenCentral()
+        maven("https://storage.googleapis.com/download.flutter.io")
     }
 }
 rootProject.name = "KIMIA-Browser"
