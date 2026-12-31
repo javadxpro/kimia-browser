@@ -1,6 +1,7 @@
 package org.kimia.browser.web
 
 import android.net.Uri
+import org.kimia.browser.core.KimiaCore
 import org.kimia.browser.core.url.UrlUtils
 
 /** Verdict for a main-frame http/https navigation under the site-trust policy. */
@@ -12,7 +13,8 @@ enum class TrustChoice { ALLOW_ONCE, ALLOW_ALWAYS, BLOCK }
 /**
  * Site-trust policy for main-frame navigations.
  *
- * Mirrors the KIMIA core `kimia-security` policy: well-known sites over
+ * Mirrors the KIMIA core `kimia-security` policy (and defers to it
+ * when the native library is loaded): well-known sites over
  * HTTPS and loopback origins load directly; previously approved hosts
  * load; everything else (unknown sites, cleartext, bare IP hosts,
  * punycode lookalikes, non-standard ports) asks the user first, and
@@ -51,6 +53,18 @@ object SiteTrust {
         // trusted or previously approved hosts.
         if (!uri.userInfo.isNullOrEmpty()) return TrustVerdict.DENY
         if (host in allowedHosts) return TrustVerdict.ALLOW
+        // Default policy (curated trust, loopback/IP/punycode/port
+        // shapes) is decided by the Rust `kimia-security` policy
+        // when the native core is loaded; the Kotlin rules below
+        // mirror it as the fallback for lib-less builds. User
+        // lists and the credentialed-URL denial above always win.
+        if (KimiaCore.isAvailable) {
+            return when (KimiaCore.trustDecision(url)) {
+                0 -> TrustVerdict.ALLOW
+                1 -> TrustVerdict.ASK
+                else -> TrustVerdict.DENY
+            }
+        }
         if (host == "localhost" || host == "127.0.0.1" || host == "::1") return TrustVerdict.ALLOW
         if (isIpLiteral(host)) return TrustVerdict.ASK
         if (host.split('.').any { it.startsWith("xn--") }) return TrustVerdict.ASK

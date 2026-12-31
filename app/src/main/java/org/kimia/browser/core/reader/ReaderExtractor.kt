@@ -1,5 +1,7 @@
 package org.kimia.browser.core.reader
 
+import org.kimia.browser.core.KimiaCore
+
 /**
  * Reader-mode article extraction.
  *
@@ -67,8 +69,17 @@ object ReaderExtractor {
             .find(html)?.groupValues?.get(1)
         val h1 = Regex("""<h1[^>]*>(.*?)</h1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(html)?.groupValues?.get(1)
-        val chosen = (h1 ?: titleTag ?: "").let { stripTags(it) }
-        return decodeEntities(chosen).trim().take(300)
+        // The native core parses the document properly (RCDATA
+        // title, entity decoding) — prefer it over the regex when
+        // loaded. It returns already-decoded text, so it must not
+        // go through decodeEntities again.
+        val nativeTitle = KimiaCore.htmlTitle(html)?.takeIf { it.isNotBlank() }
+        val chosen = when {
+            h1 != null -> decodeEntities(stripTags(h1)).trim()
+            nativeTitle != null -> nativeTitle.trim()
+            else -> decodeEntities(stripTags(titleTag ?: "")).trim()
+        }
+        return chosen.take(300)
     }
 
     private fun stripNonContent(html: String): String {

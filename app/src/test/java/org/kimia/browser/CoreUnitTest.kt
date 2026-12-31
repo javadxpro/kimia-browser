@@ -31,8 +31,11 @@ class CoreUnitTest {
         assertEquals("https://example.com",
             (UrlUtils.interpretInput("example.com") as UrlUtils.InputInterpretation.Url).url)
         assertTrue(UrlUtils.interpretInput("kotlin compose") is UrlUtils.InputInterpretation.Search)
-        assertEquals("https://example.com",
-            (UrlUtils.interpretInput("http://example.com", true) as UrlUtils.InputInterpretation.Url).url)
+        // With the native core loaded, normalize() canonicalizes
+        // via WHATWG serialization ("https://example.com/"); the
+        // Kotlin fallback keeps the bare form.
+        val upgraded = (UrlUtils.interpretInput("http://example.com", true) as UrlUtils.InputInterpretation.Url).url
+        assertTrue(upgraded == "https://example.com" || upgraded == "https://example.com/")
         assertTrue(UrlUtils.interpretInput("javascript:alert(1)") is UrlUtils.InputInterpretation.Unsafe)
     }
 

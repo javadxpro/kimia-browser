@@ -1,5 +1,7 @@
 package org.kimia.browser.core.url
 
+import org.kimia.browser.core.KimiaCore
+
 /**
  * URL parsing, normalization and safety helpers.
  *
@@ -95,8 +97,16 @@ object UrlUtils {
             IPV6_REGEX.matches(trimmed) || LOCALHOST_REGEX.matches(trimmed)
     }
 
-    /** Normalizes a URL: trims, lowercases scheme/host, encodes spaces in the path. */
+    /**
+     * Normalizes a URL. When the native KIMIA core is loaded, the
+     * full WHATWG parser in Rust (`kimia-url`) canonicalizes the
+     * URL (scheme/host casing, dot segments, percent-encoding,
+     * IDNA); any input it rejects — including scheme-less text —
+     * falls back to the lightweight Kotlin rules below.
+     */
     fun normalize(url: String): String {
+        val native = KimiaCore.urlNormalize(url.trim())
+        if (!native.isNullOrBlank()) return native
         var u = url.trim()
         val scheme = schemeOf(u)
         if (scheme != null) {

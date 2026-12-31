@@ -5,6 +5,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
+import org.kimia.browser.core.url.UrlUtils
+
 /**
  * Host JVM test for the JNI bridge. Runs only when the host
  * build of `libkimia_ffi.so` is present on java.library.path
@@ -36,6 +38,12 @@ class KimiaCoreTest {
         assertEquals(
             "My Page",
             KimiaCore.htmlTitle("<title>My Page</title><p>x</p>"),
+        )
+        // App-path adoption: UrlUtils.normalize prefers the native
+        // WHATWG parser when the library is loaded.
+        assertEquals(
+            "http://example.com/b",
+            UrlUtils.normalize("HTTP://Example.COM:80/a/../b"),
         )
     }
 }
