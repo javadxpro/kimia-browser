@@ -1097,7 +1097,7 @@ impl Builder {
 
     fn move_all_children(&mut self, from: NodeId, to: NodeId) {
         let children: Vec<NodeId> = std::mem::take(&mut self.nodes[from].children);
-        for child in children {
+        for &child in &children {
             self.nodes[child].parent = Some(to);
         }
         self.nodes[to].children.extend(children);
