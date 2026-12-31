@@ -385,7 +385,7 @@ impl BufferedConn {
     /// parser then reports the malformed response, as before).
     fn read_headers(&mut self) -> Result<Vec<u8>, RoundtripFailure> {
         loop {
-            if let Some(idx) = find_double_crlf(&self.buf[self.pos..]) {
+            if let Some((idx, _)) = find_double_crlf(&self.buf[self.pos..]) {
                 return Ok(self.take(idx + 4));
             }
             if self.buf.len() - self.pos > MAX_HEAD_BYTES {
@@ -1650,7 +1650,7 @@ mod tests {
                 let mut req_idx = 0usize;
                 loop {
                     let head_end = loop {
-                        if let Some(i) = find_double_crlf(&buf) {
+                        if let Some((i, _)) = find_double_crlf(&buf) {
                             break i + 4;
                         }
                         let mut chunk = [0u8; 4096];
