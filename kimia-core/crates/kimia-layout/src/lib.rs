@@ -7,15 +7,20 @@
 //! `pre`). Vertical margins collapse between siblings and through
 //! parent/child boundaries (CSS 2.1 §8.3.1, including negative
 //! margins; the root element's margins never collapse outward).
-//! Floats, positioning, and proper table/line-box alignment are
-//! deliberate subset gaps (see kimia-core/README.md).
+//! Left/right floats are placed at the containing block's edge,
+//! later floats stack beside or drop below earlier ones, and
+//! overlapping line boxes are shortened; `clear` pushes a box
+//! below earlier floats, and BFC-establishing boxes (floats,
+//! out-of-flow boxes) grow to contain their floats. Positioning
+//! and proper table layout are deliberate subset gaps (see
+//! kimia-core/README.md).
 //! Replaced elements (`img`, `input`, `button`, `select`,
 //! `textarea`, `iframe`, `canvas`, `video`, `embed`, `object`) are
 //! sized from CSS, then HTML attributes, then UA defaults.
 
 pub mod style;
 
-pub use style::{Color, ComputedStyle, Display, Length};
+pub use style::{ClearSide, Color, ComputedStyle, Display, FloatSide, Length, Position};
 
 use kimia_dom::{Document, NodeId, NodeKind};
 use style::{computed_style, parse_stylesheet, Rule};
@@ -70,6 +75,17 @@ pub struct LayoutBox {
     pub children: Vec<LayoutBox>,
 }
 
+/// Margin-edge rectangle of a placed float, used to shorten
+/// line boxes that overlap it.
+#[derive(Debug, Clone, Copy)]
+struct FloatRect {
+    left: bool,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
 /// A single paint operation, in painter's order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaintOp {
@@ -95,7 +111,7 @@ pub fn layout_document(doc: &Document, viewport_width: f64) -> LayoutBox {
     let initial = ComputedStyle::initial();
     let root = doc.document_element().unwrap_or(doc.root);
     let root_style = ctx.style_of(root, &initial);
-    ctx.layout_block(root, &root_style, 0.0, viewport_width, 0.0, true)
+    ctx.layout_block(root, &root_style, 0.0, viewport_width, 0.0, true, &[])
 }
 
 /// Flattens a box tree into paint operations (backgrounds, borders,
@@ -304,6 +320,9 @@ impl<'a> Ctx<'a> {
                 }
                 NodeKind::Element { .. } => {
                     let cs = self.style_of(child, parent_style);
+                    if cs.float != FloatSide::None {
+                        continue; // out of flow: margins never collapse
+                    }
                     match cs.display {
                         Display::None => continue,
                         Display::Block => return Some((child, cs)),
@@ -331,6 +350,9 @@ impl<'a> Ctx<'a> {
                 }
                 NodeKind::Element { .. } => {
                     let cs = self.style_of(child, parent_style);
+                    if cs.float != FloatSide::None {
+                        continue;
+                    }
                     match cs.display {
                         Display::None => continue,
                         Display::Block => return Some((child, cs)),
@@ -346,9 +368,7 @@ impl<'a> Ctx<'a> {
     /// The top margin that effectively faces this box's parent:
     /// its own margin collapsed with the first in-flow child's
     /// (recursively) when nothing (border/padding/BFC) separates
-    /// them. NOTE: floated/absolutely-positioned children are
-    /// still treated as plain blocks here until the float and
-    /// positioning layout passes land; revisit distinction then.
+    /// them. Floated children are out of flow and skipped.
     fn eff_top_margin(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> f64 {
         let mt = style
             .margin[0]
@@ -394,6 +414,58 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Preferred (max-content-ish) margin-box width of a subtree,
+    /// for shrink-to-fit sizing of floats. Inline content sums on
+    /// one line; block content takes the widest child. Percentages
+    /// are treated as auto (indefinite containing block).
+    fn preferred_width(&self, node: NodeId, style: &ComputedStyle, avail: f64) -> f64 {
+        let font = style.font_size;
+        let pad = resolve_edges(style.padding, font, Some(avail));
+        let border = style.border_width;
+        let ml = style.margin[3].resolve(font, Some(avail)).unwrap_or(0.0);
+        let mr = style.margin[1].resolve(font, Some(avail)).unwrap_or(0.0);
+        let extras = ml + mr + pad[1] + pad[3] + 2.0 * border;
+        let tag = self.tag_of(node).to_string();
+        let content = if is_atomic_tag(&tag) {
+            self.atomic_size(node, style, avail).0
+        } else if let Some(w) = style.width.resolve(font, None) {
+            w.max(0.0)
+        } else {
+            let mut block_max = 0.0f64;
+            let mut inline_sum = 0.0f64;
+            for child in self.doc.node(node).children.clone() {
+                match &self.doc.node(child).kind {
+                    NodeKind::Text(text) => {
+                        inline_sum += text.chars().count() as f64 * style.char_width();
+                    }
+                    NodeKind::Element { .. } => {
+                        let cs = self.style_of(child, style);
+                        if cs.display == Display::None {
+                            continue;
+                        }
+                        if cs.display == Display::Block && cs.float == FloatSide::None {
+                            block_max =
+                                block_max.max(self.preferred_width(child, &cs, avail));
+                            inline_sum = 0.0;
+                        } else if cs.display == Display::Inline
+                            && cs.float == FloatSide::None
+                        {
+                            inline_sum += self.preferred_width(child, &cs, avail);
+                        } else {
+                            // Floated descendant: contributes its margin box.
+                            block_max =
+                                block_max.max(self.preferred_width(child, &cs, avail));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            block_max.max(inline_sum)
+        };
+        (content + extras).max(0.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn layout_block(
         &self,
         node: NodeId,
@@ -402,6 +474,7 @@ impl<'a> Ctx<'a> {
         cb_width: f64,
         border_top: f64,
         is_root: bool,
+        ambient_floats: &[FloatRect],
     ) -> LayoutBox {
         let font = style.font_size;
         let pad = resolve_edges(style.padding, font, Some(cb_width));
@@ -469,6 +542,8 @@ impl<'a> Ctx<'a> {
             content_w,
             collapse_top,
             collapse_bottom,
+            establishes_bfc(style),
+            ambient_floats,
         );
         let content_h = match atomic {
             Some((_, h)) => h,
@@ -516,6 +591,8 @@ impl<'a> Ctx<'a> {
         content_w: f64,
         collapse_top: bool,
         collapse_bottom: bool,
+        include_floats: bool,
+        ambient_floats: &[FloatRect],
     ) -> (Vec<LayoutBox>, f64) {
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut cursor = content_top;
@@ -524,6 +601,32 @@ impl<'a> Ctx<'a> {
         let mut prev_bottom = 0.0f64;
         let mut first = true;
         let mut run: Vec<NodeId> = Vec::new();
+        // Floats already placed by ancestors in this BFC shorten
+        // line boxes here too; own floats are appended after them.
+        let mut floats: Vec<FloatRect> = ambient_floats.to_vec();
+        let own_start = floats.len();
+
+        macro_rules! flush_run {
+            () => {
+                if !run.is_empty() && !self.run_is_whitespace_only(&run) {
+                    cursor += prev_bottom;
+                    prev_bottom = 0.0;
+                    let (mut inline_boxes, h) = self.layout_inline_run(
+                        &run,
+                        node,
+                        style,
+                        content_x,
+                        content_w,
+                        cursor,
+                        &floats,
+                    );
+                    cursor += h;
+                    boxes.append(&mut inline_boxes);
+                    first = false;
+                }
+                run.clear();
+            };
+        }
 
         let child_ids: Vec<NodeId> = self.doc.node(node).children.clone();
         for child in child_ids {
@@ -531,39 +634,59 @@ impl<'a> Ctx<'a> {
                 NodeKind::Text(_) => run.push(child),
                 NodeKind::Element { .. } => {
                     let cs = self.style_of(child, style);
+                    if cs.display == Display::None {
+                        continue;
+                    }
+                    let floated = cs.float != FloatSide::None
+                        && !matches!(
+                            cs.position,
+                            Position::Absolute | Position::Fixed
+                        );
+                    if floated {
+                        flush_run!();
+                        self.layout_float(
+                            child,
+                            &cs,
+                            content_x,
+                            content_w,
+                            cursor + prev_bottom,
+                            &floats,
+                            &mut boxes,
+                            &mut floats,
+                        );
+                        continue;
+                    }
                     match cs.display {
-                        Display::None => {}
                         Display::Inline => run.push(child),
                         Display::Block => {
-                            // Flush the pending inline run.
-                            if !run.is_empty() && !self.run_is_whitespace_only(&run) {
-                                cursor += prev_bottom;
-                                prev_bottom = 0.0;
-                                let (mut inline_boxes, h) = self.layout_inline_run(
-                                    &run,
-                                    node,
-                                    style,
-                                    content_x,
-                                    content_w,
-                                    cursor,
-                                );
-                                cursor += h;
-                                boxes.append(&mut inline_boxes);
-                                first = false;
-                            }
-                            run.clear();
-                            let gap = if first && collapse_top {
+                            flush_run!();
+                            let eff_mt = self.eff_top_margin(child, &cs, content_w);
+                            let cleared = cs.clear != ClearSide::None;
+                            let gap = if first && collapse_top && !cleared {
                                 // Margins collapse with the parent's:
-                                // the child's border top coincides
-                                // with the parent's content top.
+                                // border tops coincide.
                                 0.0
                             } else {
-                                collapse_margins(
-                                    prev_bottom,
-                                    self.eff_top_margin(child, &cs, content_w),
-                                )
+                                collapse_margins(prev_bottom, eff_mt)
                             };
-                            let child_top = cursor + gap;
+                            let mut child_top = cursor + gap;
+                            if cleared {
+                                // Clearance: the top margin edge must
+                                // fall below the cleared floats.
+                                let floor = floats
+                                    .iter()
+                                    .filter(|f| match cs.clear {
+                                        ClearSide::Left => f.left,
+                                        ClearSide::Right => !f.left,
+                                        ClearSide::Both => true,
+                                        ClearSide::None => false,
+                                    })
+                                    .map(|f| f.y1)
+                                    .fold(f64::NEG_INFINITY, f64::max);
+                                if floor.is_finite() {
+                                    child_top = child_top.max(floor + eff_mt);
+                                }
+                            }
                             let b = self.layout_block(
                                 child,
                                 &cs,
@@ -571,28 +694,151 @@ impl<'a> Ctx<'a> {
                                 content_w,
                                 child_top,
                                 false,
+                                &floats,
                             );
                             cursor = child_top + b.rect.height;
                             prev_bottom = self.eff_bottom_margin(child, &cs, content_w);
                             first = false;
                             boxes.push(b);
                         }
+                        Display::None => unreachable!(),
                     }
                 }
                 _ => {}
             }
         }
-        if !run.is_empty() && !self.run_is_whitespace_only(&run) {
-            cursor += prev_bottom;
-            prev_bottom = 0.0;
-            let (mut inline_boxes, h) =
-                self.layout_inline_run(&run, node, style, content_x, content_w, cursor);
-            cursor += h;
-            boxes.append(&mut inline_boxes);
-        }
-        let content_h = cursor - content_top
+        flush_run!();
+        let mut content_h = cursor - content_top
             + if collapse_bottom { 0.0 } else { prev_bottom };
+        if include_floats {
+            // A BFC's height grows to contain its own floats
+            // (ambient ones belong to an ancestor's BFC).
+            for f in &floats[own_start..] {
+                content_h = content_h.max(f.y1 - content_top);
+            }
+        }
         (boxes, content_h)
+    }
+
+    /// Lays out a floated box: shrink-to-fit width (when auto),
+    /// placed against the containing block edge at the current
+    /// vertical position, stacking beside earlier floats on the
+    /// same side and dropping below them when it does not fit.
+    /// Pushes the box and registers its margin rect.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_float(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        content_x: f64,
+        content_w: f64,
+        base_y: f64,
+        existing: &[FloatRect],
+        boxes: &mut Vec<LayoutBox>,
+        floats: &mut Vec<FloatRect>,
+    ) {
+        let font = style.font_size;
+        let mut fs = style.clone();
+        // Auto side margins compute to 0 on floats.
+        if fs.margin[1] == Length::Auto {
+            fs.margin[1] = Length::Px(0.0);
+        }
+        if fs.margin[3] == Length::Auto {
+            fs.margin[3] = Length::Px(0.0);
+        }
+        if fs.width == Length::Auto {
+            let pref = self.preferred_width(node, &fs, content_w);
+            let pad = resolve_edges(fs.padding, font, Some(content_w));
+            let extras = pad[1] + pad[3] + 2.0 * fs.border_width;
+            let ml = fs.margin[3].resolve(font, Some(content_w)).unwrap_or(0.0);
+            let mr = fs.margin[1].resolve(font, Some(content_w)).unwrap_or(0.0);
+            let shrink = (pref - extras - ml - mr).clamp(0.0, content_w.max(0.0));
+            fs.width = Length::Px(shrink);
+        }
+        let mt = fs.margin[0].resolve(font, Some(content_w)).unwrap_or(0.0);
+        let mb = fs.margin[2].resolve(font, Some(content_w)).unwrap_or(0.0);
+        let ml = fs.margin[3].resolve(font, Some(content_w)).unwrap_or(0.0);
+        let mr = fs.margin[1].resolve(font, Some(content_w)).unwrap_or(0.0);
+        let left_side = fs.float == FloatSide::Left;
+
+        // A probe pass measures the margin-box height (width is
+        // independent of position in this engine).
+        let probe =
+            self.layout_block(node, &fs, content_x, content_w, base_y + mt, false, existing);
+        let mb_h = mt + probe.rect.height + mb;
+        let mb_w = ml + probe.rect.width + mr;
+
+        let mut y_edge = base_y;
+        if fs.clear != ClearSide::None {
+            let applies = |f: &FloatRect| match fs.clear {
+                ClearSide::Left => f.left,
+                ClearSide::Right => !f.left,
+                ClearSide::Both => true,
+                ClearSide::None => false,
+            };
+            for f in existing.iter().filter(|f| applies(f)) {
+                y_edge = y_edge.max(f.y1);
+            }
+        }
+        let (x_edge, border_top) = loop {
+            let y0 = y_edge;
+            let y1 = y_edge + mb_h;
+            let (mut l_inset, mut r_inset) = (0.0f64, 0.0f64);
+            for f in existing {
+                if f.y0 < y1 && y0 < f.y1 {
+                    if f.left {
+                        l_inset = l_inset.max(f.x1 - content_x);
+                    } else {
+                        r_inset = r_inset.max(content_x + content_w - f.x0);
+                    }
+                }
+            }
+            let avail = content_w - l_inset - r_inset;
+            if mb_w <= avail + 1e-9 {
+                let xe = if left_side {
+                    content_x + l_inset
+                } else {
+                    content_x + content_w - r_inset - mb_w
+                };
+                break (xe, y_edge + mt);
+            }
+            // Drop below the nearest conflicting float bottom.
+            let next = existing
+                .iter()
+                .filter(|f| f.y0 < y1 && y0 < f.y1 && f.y1 > y_edge + 1e-9)
+                .map(|f| f.y1)
+                .fold(f64::INFINITY, f64::min);
+            if !next.is_finite() {
+                // Wider than the container: place it anyway.
+                let xe = if left_side {
+                    content_x + l_inset
+                } else {
+                    content_x + content_w - r_inset - mb_w
+                };
+                break (xe, y_edge + mt);
+            }
+            y_edge = next;
+        };
+
+        // The probe was laid out at the containing block's left
+        // edge; re-lay at the final position unless it already
+        // sits there. (layout_block derives x from cb_x + ml, so
+        // cb_x = x_edge puts the margin-left edge at x_edge.)
+        let placed = if (x_edge - content_x).abs() < 1e-9
+            && (border_top - (base_y + mt)).abs() < 1e-9
+        {
+            probe
+        } else {
+            self.layout_block(node, &fs, x_edge, content_w, border_top, false, existing)
+        };
+        floats.push(FloatRect {
+            left: left_side,
+            x0: x_edge,
+            y0: y_edge,
+            x1: x_edge + mb_w,
+            y1: y_edge + mb_h,
+        });
+        boxes.push(placed);
     }
 
     fn layout_inline_run(
@@ -603,6 +849,7 @@ impl<'a> Ctx<'a> {
         x: f64,
         width: f64,
         top: f64,
+        floats: &[FloatRect],
     ) -> (Vec<LayoutBox>, f64) {
         let mut atoms: Vec<Atom> = Vec::new();
         let mut pending_space = false;
@@ -616,12 +863,29 @@ impl<'a> Ctx<'a> {
                 &mut pending_space,
             );
         }
+        // Horizontal bounds of a line whose band starts at `ty`
+        // with estimated height `th`, narrowed by overlapping
+        // floats.
+        let bounds = |ty: f64, th: f64| -> (f64, f64) {
+            let (mut l, mut r) = (x, x + width);
+            for f in floats {
+                if f.y0 < ty + th && ty < f.y1 {
+                    if f.left {
+                        l = l.max(f.x1);
+                    } else {
+                        r = r.min(f.x0);
+                    }
+                }
+            }
+            (l, (r - l).max(0.0))
+        };
+        let container_lh = parent_style.line_height_px();
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut line: Vec<(Atom, f64)> = Vec::new();
-        let mut pen = x;
         let mut line_top = top;
+        let (mut lx, mut lw) = bounds(line_top, container_lh);
+        let mut pen = lx;
         let mut last_solid = false;
-        let container_lh = parent_style.line_height_px();
         for atom in atoms {
             match atom {
                 Atom::Break { line_height: blh } => {
@@ -633,21 +897,27 @@ impl<'a> Ctx<'a> {
                         container_node,
                     );
                     line.clear();
-                    pen = x;
+                    let b = bounds(line_top, container_lh.max(blh));
+                    lx = b.0;
+                    lw = b.1;
+                    pen = lx;
                     last_solid = false;
                 }
                 Atom::Space { width: sw, .. } => {
-                    if last_solid && pen + sw <= x + width {
+                    if last_solid && pen + sw <= lx + lw {
                         pen += sw;
                         last_solid = false;
                     }
                 }
                 solid @ (Atom::Word { .. } | Atom::Atomic { .. }) => {
                     let aw = solid.width();
-                    if !line.is_empty() && pen + aw > x + width {
+                    if !line.is_empty() && pen + aw > lx + lw {
                         emit_line(&line, &mut boxes, &mut line_top, container_lh, container_node);
                         line.clear();
-                        pen = x;
+                        let b = bounds(line_top, container_lh);
+                        lx = b.0;
+                        lw = b.1;
+                        pen = lx;
                     }
                     line.push((solid, pen));
                     pen += aw;
@@ -1244,6 +1514,97 @@ mod tests {
         let ps = named(&doc, &root, "p");
         // p1 at 16 (collapse body 8 / p1 mt 16), gap = 25 + (-10) = 15.
         assert!(close(ps[1].rect.y, 16.0 + 19.2 + 15.0), "neg p2 y {}", ps[1].rect.y);
+    }
+
+    fn text_fragments<'a>(b: &'a LayoutBox, out: &mut Vec<&'a LayoutBox>) {
+        if b.kind == BoxKind::Text {
+            out.push(b);
+        }
+        for c in &b.children {
+            text_fragments(c, out);
+        }
+    }
+
+    #[test]
+    fn float_left_shortens_lines() {
+        let (doc, root) = lay(
+            "<div style=\"width: 200px\">
+               <div style=\"float: left; width: 60px; height: 38.4px\"></div>
+               <p>aaaa bbbb cccc dddd eeee ffff</p>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        let float_box = divs[1];
+        assert!(close(float_box.rect.x, 8.0) && close(float_box.rect.y, 16.0),
+            "float at {},{}", float_box.rect.x, float_box.rect.y);
+        let p = named(&doc, &root, "p")[0];
+        assert!(close(p.rect.height, 38.4), "p h {}", p.rect.height);
+        let mut frags = Vec::new();
+        text_fragments(p, &mut frags);
+        // Lines beside the float start at x = 8 + 60.
+        assert!(close(frags[0].rect.x, 68.0), "text x {}", frags[0].rect.x);
+        assert!(close(frags[0].rect.y, 16.0), "text y {}", frags[0].rect.y);
+    }
+
+    #[test]
+    fn float_right_and_clear() {
+        let (doc, root) = lay(
+            "<div style=\"width: 200px\">
+               <div style=\"float: right; width: 50px; height: 20px\"></div>
+               <p style=\"clear: right\">hello</p>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        let float_box = divs[1];
+        assert!(close(float_box.rect.x, 158.0) && close(float_box.rect.y, 16.0),
+            "float at {},{}", float_box.rect.x, float_box.rect.y);
+        let p = named(&doc, &root, "p")[0];
+        // Float bottom margin edge 36 + p margin-top 16 = 52.
+        assert!(close(p.rect.y, 52.0), "cleared p y {}", p.rect.y);
+    }
+
+    #[test]
+    fn floats_stack_and_drop() {
+        let (doc, root) = lay(
+            "<div style=\"width: 150px\">
+               <div style=\"float: left; width: 100px; height: 10px\"></div>
+               <div style=\"float: left; width: 100px; height: 10px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert_eq!(divs.len(), 3);
+        // Container height is 0 (floats overflow a non-BFC parent).
+        assert!(close(divs[0].rect.y, 8.0) && close(divs[0].rect.height, 0.0),
+            "outer y {} h {}", divs[0].rect.y, divs[0].rect.height);
+        assert!(close(divs[1].rect.y, 8.0), "f1 y {}", divs[1].rect.y);
+        // 100px float does not fit beside the first in 150px: drops.
+        assert!(close(divs[2].rect.x, 8.0) && close(divs[2].rect.y, 18.0),
+            "f2 at {},{}", divs[2].rect.x, divs[2].rect.y);
+    }
+
+    #[test]
+    fn bfc_contains_floats_and_float_margins_dont_collapse() {
+        let (doc, root) = lay(
+            "<div style=\"float: left; width: 300px\">
+               <div style=\"float: left; width: 50px; height: 44px\"></div>
+             </div>
+             <div>
+               <div style=\"float: left; margin-top: 20px; width: 10px; height: 10px\"></div>
+               <p>x</p>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert_eq!(divs.len(), 4);
+        // The floated (BFC) outer box grows to contain its float.
+        assert!(close(divs[0].rect.height, 44.0), "bfc h {}", divs[0].rect.height);
+        // Second container: only p's margin collapses with it (16),
+        // the float's 20px margin does not: float y = 16 + 20 = 36.
+        let floated = divs[3];
+        assert!(close(floated.rect.y, 36.0), "float y {}", floated.rect.y);
     }
 
     #[test]
