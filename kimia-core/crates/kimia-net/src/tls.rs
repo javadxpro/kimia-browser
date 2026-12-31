@@ -125,6 +125,10 @@ pub struct TlsStream<S: Read + Write> {
     read_key: Key32,
     read_iv: Iv12,
     read_seq: u64,
+    hs_read_key: Key32,
+    hs_read_iv: Iv12,
+    hs_read_seq: u64,
+    hs_fallback: bool,
     write_key: Key32,
     write_iv: Iv12,
     write_seq: u64,
@@ -144,6 +148,10 @@ impl<S: Read + Write> TlsStream<S> {
             read_key: [0; 32],
             read_iv: [0; 12],
             read_seq: 0,
+            hs_read_key: [0; 32],
+            hs_read_iv: [0; 12],
+            hs_read_seq: 0,
+            hs_fallback: false,
             write_key: [0; 32],
             write_iv: [0; 12],
             write_seq: 0,
@@ -277,6 +285,14 @@ impl<S: Read + Write> TlsStream<S> {
         server_app_arr.copy_from_slice(&server_app);
         let mut client_app_arr = [0u8; 32];
         client_app_arr.copy_from_slice(&client_app);
+        // Keep the handshake read keys: servers may pipeline
+        // NewSessionTicket records right after their Finished,
+        // still protected by handshake keys (application secrets
+        // need the full transcript incl. our Finished).
+        self.hs_read_key = self.read_key;
+        self.hs_read_iv = self.read_iv;
+        self.hs_read_seq = self.read_seq;
+        self.hs_fallback = true;
         let (rk, riv) = traffic_keys(&server_app_arr);
         self.read_key = rk;
         self.read_iv = riv;
@@ -389,21 +405,32 @@ impl<S: Read + Write> TlsStream<S> {
 
     /// Decrypts one protected record body with the read keys.
     /// Returns (inner_payload_without_type, inner_content_type).
-    fn decrypt_record(&mut self, header: &[u8; 5], body: &[u8]) -> Result<(Vec<u8>, u8), TlsError> {
-        let nonce = nonce_for(&self.read_iv, self.read_seq);
-        self.read_seq += 1;
-        let plain = chacha20_poly1305_decrypt(&self.read_key, &nonce, header, body)
-            .ok_or(TlsError::Protocol("record decrypt/MAC failure"))?;
+    fn try_decrypt(
+        key: &Key32,
+        iv: &Iv12,
+        seq: u64,
+        header: &[u8; 5],
+        body: &[u8],
+    ) -> Option<(Vec<u8>, u8)> {
+        let nonce = nonce_for(iv, seq);
+        let plain = chacha20_poly1305_decrypt(key, &nonce, header, body)?;
         // Strip padding zeros, then the inner content type.
         let mut end = plain.len();
         while end > 0 && plain[end - 1] == 0 {
             end -= 1;
         }
         if end == 0 {
-            return Err(TlsError::Protocol("empty protected record"));
+            return None;
         }
         let inner_type = plain[end - 1];
-        Ok((plain[..end - 1].to_vec(), inner_type))
+        Some((plain[..end - 1].to_vec(), inner_type))
+    }
+
+    fn decrypt_record(&mut self, header: &[u8; 5], body: &[u8]) -> Result<(Vec<u8>, u8), TlsError> {
+        let seq = self.read_seq;
+        self.read_seq += 1;
+        Self::try_decrypt(&self.read_key, &self.read_iv, seq, header, body)
+            .ok_or(TlsError::Protocol("record decrypt/MAC failure"))
     }
 
     /// Pulls more decrypted (or plaintext) handshake bytes into
@@ -469,7 +496,39 @@ impl<S: Read + Write> TlsStream<S> {
         if content_type != CT_APPLICATION {
             return Err(TlsError::Protocol("expected application record"));
         }
-        let (plain, inner_type) = self.decrypt_record(&header, &body)?;
+        let (plain, inner_type) = match Self::try_decrypt(
+            &self.read_key,
+            &self.read_iv,
+            self.read_seq,
+            &header,
+            &body,
+        ) {
+            Some(v) => {
+                self.read_seq += 1;
+                self.hs_fallback = false;
+                v
+            }
+            None if self.hs_fallback => {
+                match Self::try_decrypt(
+                    &self.hs_read_key,
+                    &self.hs_read_iv,
+                    self.hs_read_seq,
+                    &header,
+                    &body,
+                ) {
+                    Some(v) => {
+                        self.hs_read_seq += 1;
+                        v
+                    }
+                    None => {
+                        return Err(TlsError::Protocol("record decrypt/MAC failure"));
+                    }
+                }
+            }
+            None => {
+                return Err(TlsError::Protocol("record decrypt/MAC failure"));
+            }
+        };
         match inner_type {
             CT_APPLICATION => self.plain_buf.extend_from_slice(&plain),
             CT_HANDSHAKE => {
