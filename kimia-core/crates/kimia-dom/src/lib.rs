@@ -803,7 +803,7 @@ mod tests {
 
     #[test]
     fn html_attributes_kept() {
-        let doc = Document::parse("<html lang=\\"en\\"><body>x</body></html>");
+        let doc = Document::parse("<html lang=\"en\"><body>x</body></html>");
         let html = doc.document_element().unwrap();
         assert_eq!(doc.get_attribute(html, "lang"), Some("en"));
     }
@@ -841,7 +841,7 @@ mod tests {
 
     #[test]
     fn void_elements_never_open() {
-        let doc = Document::parse("<p>a<br>b<img src=\\"x\\">c</p>");
+        let doc = Document::parse("<p>a<br>b<img src=\"x\">c</p>");
         let p = doc.elements_named("p")[0];
         let kinds: Vec<String> = doc
             .node(p)
@@ -888,9 +888,9 @@ mod tests {
 
     #[test]
     fn script_content_is_raw_text() {
-        let doc = Document::parse("<script>if (a<b) c(\\"</p>\\");</script><p>hi</p>");
+        let doc = Document::parse("<script>if (a<b) c(\"</p>\");</script><p>hi</p>");
         let script = doc.elements_named("script")[0];
-        assert_eq!(doc.text_content(script), "if (a<b) c(\\"</p>\\");");
+        assert_eq!(doc.text_content(script), "if (a<b) c(\"</p>\");");
         // The "</p>" inside the script did not create or close anything.
         assert_eq!(doc.elements_named("p").len(), 1);
         assert_eq!(doc.text_content(doc.elements_named("p")[0]), "hi");
@@ -899,9 +899,9 @@ mod tests {
     #[test]
     fn doctype_comment_and_queries() {
         let doc = Document::parse(
-            "<!DOCTYPE html><!--note--><p id=\\"main\\">x \
-             <a href=\\"https://example.com/1\\">one</a> \
-             <a href=\\"/2\\">two</a></p>",
+            "<!DOCTYPE html><!--note--><p id=\"main\">x \
+             <a href=\"https://example.com/1\">one</a> \
+             <a href=\"/2\">two</a></p>",
         );
         let root_children = &doc.node(doc.root).children;
         assert!(matches!(
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn nested_anchor_closes_previous() {
-        let doc = Document::parse("<a href=\\"/1\\">x<a href=\\"/2\\">y</a>");
+        let doc = Document::parse("<a href=\"/1\">x<a href=\"/2\">y</a>");
         let anchors = doc.elements_named("a");
         assert_eq!(anchors.len(), 2);
         assert_eq!(doc.node(anchors[0]).parent, doc.node(anchors[1]).parent);
