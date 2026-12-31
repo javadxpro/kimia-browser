@@ -133,13 +133,12 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
     out
 }
 
-fn starts_with_ascii_case_insensitive(bytes: &[u8], prefix: &str) -> bool {
-    !bytes.is_empty()
-        && bytes.len() >= prefix.len()
+fn starts_with_ascii_case_insensitive(bytes: &[u8], prefix: &[u8]) -> bool {
+    bytes.len() >= prefix.len()
         && bytes[..prefix.len()]
             .iter()
-            .zip(prefix.bytes())
-            .all(|(a, b)| a.eq_ignore_ascii_case(&b))
+            .zip(prefix.iter())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
