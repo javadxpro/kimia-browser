@@ -187,6 +187,7 @@ pub struct ComputedStyle {
     pub gap: [Length; 2],
     /// [horizontal, vertical] border-spacing for tables.
     pub border_spacing: [Length; 2],
+    pub border_collapse: bool,
     pub grid_template_columns: Vec<TrackSize>,
     pub grid_template_rows: Vec<TrackSize>,
     pub grid_col_start: Option<i32>,
@@ -236,6 +237,7 @@ impl ComputedStyle {
             flex_basis: Length::Auto,
             gap: [Length::Px(0.0); 2],
             border_spacing: [Length::Px(0.0); 2],
+            border_collapse: false,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
             grid_col_start: None,
@@ -296,6 +298,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         flex_basis: Length::Auto,
         gap: [Length::Px(0.0); 2],
         border_spacing: [Length::Px(0.0); 2],
+        border_collapse: false,
         grid_template_columns: Vec::new(),
         grid_template_rows: Vec::new(),
         grid_col_start: None,
@@ -1377,6 +1380,11 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 _ => {}
             }
         }
+        "border-collapse" => match value.trim().to_ascii_lowercase().as_str() {
+            "collapse" => style.border_collapse = true,
+            "separate" => style.border_collapse = false,
+            _ => {}
+        },
         "grid-template-columns" => {
             style.grid_template_columns = parse_track_list(value);
         }

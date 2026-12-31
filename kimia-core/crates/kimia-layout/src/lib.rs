@@ -91,6 +91,10 @@ pub struct LayoutBox {
     pub padding: [f64; 4],
     pub border_width: f64,
     pub border_color: Color,
+    /// Border-strip suppression for collapsed tables:
+    /// bit 0 = suppress right edge, bit 1 = suppress bottom
+    /// edge (a neighbor draws the shared line instead).
+    pub suppress_edges: u8,
     pub background: Option<Color>,
     pub color: Color,
     pub font_size: f64,
@@ -131,6 +135,7 @@ struct TableGrid {
     cols: Vec<f64>,
     /// [horizontal, vertical] border-spacing, resolved.
     spacing: [f64; 2],
+    collapse: bool,
 }
 
 /// A single paint operation, in painter's order.
@@ -203,18 +208,22 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>) {
         let (x, y, w, h) = (b.rect.x, b.rect.y, b.rect.width, b.rect.height);
         let inner_h = (h - 2.0 * bw).max(0.0);
         ops.push(PaintOp::Fill(Rect { x, y, width: w, height: bw }, b.border_color));
-        ops.push(PaintOp::Fill(
-            Rect { x, y: y + h - bw, width: w, height: bw },
-            b.border_color,
-        ));
+        if b.suppress_edges & 2 == 0 {
+            ops.push(PaintOp::Fill(
+                Rect { x, y: y + h - bw, width: w, height: bw },
+                b.border_color,
+            ));
+        }
         ops.push(PaintOp::Fill(
             Rect { x, y: y + bw, width: bw, height: inner_h },
             b.border_color,
         ));
-        ops.push(PaintOp::Fill(
-            Rect { x: x + w - bw, y: y + bw, width: bw, height: inner_h },
-            b.border_color,
-        ));
+        if b.suppress_edges & 1 == 0 {
+            ops.push(PaintOp::Fill(
+                Rect { x: x + w - bw, y: y + bw, width: bw, height: inner_h },
+                b.border_color,
+            ));
+        }
     }
     if b.kind == BoxKind::Text {
         if let Some(text) = &b.text {
@@ -994,6 +1003,7 @@ impl<'a> Ctx<'a> {
             margin: [mt, mr, mb, ml],
             padding: pad,
             border_width: border,
+            suppress_edges: 0,
             border_color: style.border_color,
             background: style.background,
             color: style.color,
@@ -1173,7 +1183,12 @@ impl<'a> Ctx<'a> {
             caption: None,
             rows: Vec::new(),
             cols: Vec::new(),
-            spacing: [
+            collapse: style.border_collapse,
+            spacing: if style.border_collapse {
+                // border-spacing applies only to the separate model.
+                [0.0, 0.0]
+            } else {
+                [
                 style.border_spacing[0]
                     .resolve(style.font_size, Some(cb_width))
                     .unwrap_or(0.0)
@@ -1182,7 +1197,8 @@ impl<'a> Ctx<'a> {
                     .resolve(style.font_size, Some(cb_width))
                     .unwrap_or(0.0)
                     .max(0.0),
-            ],
+                ]
+            },
         };
         for child in self.doc.node(node).children.clone() {
             if self.doc.element_name(child).is_none() {
@@ -1398,6 +1414,16 @@ impl<'a> Ctx<'a> {
                     let spanned: f64 = row_h[r..r + cell.rowspan].iter().sum::<f64>()
                         + sp_v * (cell.rowspan - 1) as f64;
                     b.rect.height = spanned;
+                }
+                if grid.collapse {
+                    let mut se = 0u8;
+                    if cell.col + cell.span < grid.cols.len() {
+                        se |= 1;
+                    }
+                    if r + cell.rowspan < nrows {
+                        se |= 2;
+                    }
+                    b.suppress_edges = se;
                 }
                 boxes.push(b);
             }
@@ -1670,6 +1696,7 @@ impl<'a> Ctx<'a> {
                                 margin: [item.mt, item.mr, item.mb, item.ml],
                                 padding: [0.0; 4],
                                 border_width: 0.0,
+                                suppress_edges: 0,
                                 border_color: Color::BLACK,
                                 background: None,
                                 color: style.color,
@@ -1895,6 +1922,7 @@ impl<'a> Ctx<'a> {
                         margin: [item.mt, item.mr, item.mb, item.ml],
                         padding: [0.0; 4],
                         border_width: 0.0,
+                        suppress_edges: 0,
                         border_color: Color::BLACK,
                         background: None,
                         color: style.color,
@@ -2459,6 +2487,7 @@ impl<'a> Ctx<'a> {
                         margin: [it.mt, it.mr, it.mb, it.ml],
                         padding: [0.0; 4],
                         border_width: 0.0,
+                        suppress_edges: 0,
                         border_color: Color::BLACK,
                         background: None,
                         color: style.color,
@@ -3107,6 +3136,7 @@ fn emit_line(
                         margin: [0.0; 4],
                         padding: [0.0; 4],
                         border_width: 0.0,
+                        suppress_edges: 0,
                         border_color: Color::BLACK,
                         background: None,
                         color: *color,
@@ -3133,6 +3163,7 @@ fn emit_line(
                         margin: [0.0; 4],
                         padding: [0.0; 4],
                         border_width: 0.0,
+                        suppress_edges: 0,
                         border_color: Color::BLACK,
                         background: None,
                         color: Color::BLACK,
@@ -3184,6 +3215,7 @@ fn emit_line(
                     margin: [0.0; 4],
                     padding: [0.0; 4],
                     border_width: 0.0,
+                    suppress_edges: 0,
                     border_color: Color::BLACK,
                     background: None,
                     color: Color::BLACK,
@@ -4081,6 +4113,31 @@ mod tests {
             .find(|b| b.kind == BoxKind::Block && close(b.rect.width, 50.0))
             .expect("inline-flex container box");
         assert!(close(container.rect.height, 14.0), "h {}", container.rect.height);
+    }
+
+    #[test]
+    fn table_border_collapse_suppresses_shared_edges() {
+        let (doc, root) = lay(
+            "<table style=\"border-collapse: collapse; width: 200px; border: 1px solid #000\">
+               <tr><td style=\"border: 1px solid #000\">a</td>
+                   <td style=\"border: 1px solid #000\">b</td></tr>
+             </table>",
+            800.0,
+        );
+        // Two cells share one edge visual with one strip.
+        let paint = paint_list(&root);
+        let borders = paint
+            .iter()
+            .filter(|op| matches!(op, PaintOp::Fill(r, _) if close(r.height, 1.0)
+                && (close(r.width, 100.0) || close(r.width, 98.0))))
+            .count();
+        assert!(borders >= 3, "top strips + bottom: {borders}");
+        let strips = paint
+            .iter()
+            .filter(|op| matches!(op, PaintOp::Fill(r, _) if close(r.width, 1.0)))
+            .count();
+        assert_eq!(strips, 3, "shared vertical drawn once, strips {strips}");
+        let _ = (&doc, named(&doc, &root, "td"));
     }
 
     #[test]
