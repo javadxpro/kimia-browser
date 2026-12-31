@@ -1051,22 +1051,102 @@ fn selector_matches(doc: &Document, node: NodeId, selector: &Selector) -> bool {
 // ---------------------------------------------------------------------
 // Value parsing
 
-fn parse_track_list(value: &str) -> Vec<TrackSize> {
+fn parse_one_track(t: &str, out: &mut Vec<TrackSize>) {
+    if t == "auto" {
+        out.push(TrackSize::Auto);
+    } else if let Some(num) = t.strip_suffix("fr") {
+        if let Ok(f) = num.trim().parse::<f64>() {
+            if f >= 0.0 {
+                out.push(TrackSize::Fr(f));
+            }
+        }
+    } else if let Some(l) = parse_length(t) {
+        out.push(TrackSize::Length(l));
+    }
+}
+
+/// Splits a track-list on top-level whitespace (function calls
+/// like `repeat(...)`/`minmax(...)` stay intact).
+fn split_tracks(value: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for tok in value.split_whitespace() {
-        let t = tok.to_ascii_lowercase();
-        if t == "auto" {
-            out.push(TrackSize::Auto);
-        } else if let Some(num) = t.strip_suffix("fr") {
-            if let Ok(f) = num.trim().parse::<f64>() {
-                if f >= 0.0 {
-                    out.push(TrackSize::Fr(f));
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    for c in value.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(c);
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
                 }
             }
-        } else if let Some(l) = parse_length(&t) {
-            out.push(TrackSize::Length(l));
+            _ => cur.push(c),
         }
-        // repeat() and minmax() are unsupported: tokens skipped.
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn parse_track_list(value: &str) -> Vec<TrackSize> {
+    let mut out = Vec::new();
+    for tok in split_tracks(&value.to_ascii_lowercase()) {
+        if let Some(inner) = tok
+            .strip_prefix("repeat(")
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            // repeat(count, tracks...): fixed counts expand;
+            // auto-fill/auto-fit repeats size from content and
+            // are treated as a single auto track.
+            let (count_s, rest) = match inner.split_once(',') {
+                Some((c, rest)) => (c.trim(), rest),
+                None => continue,
+            };
+            if count_s == "auto-fill" || count_s == "auto-fit" {
+                out.push(TrackSize::Auto);
+                continue;
+            }
+            let Ok(n) = count_s.parse::<usize>() else {
+                continue;
+            };
+            if n == 0 || n > 64 {
+                continue;
+            }
+            let pattern = parse_track_list(rest);
+            if pattern.is_empty() {
+                continue;
+            }
+            for _ in 0..n {
+                out.extend(pattern.iter().copied());
+            }
+        } else if let Some(inner) = tok
+            .strip_prefix("minmax(")
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            // minmax(min, max): a flexible max wins; otherwise
+            // the max length is the floor when the min is auto/fr.
+            let mut parts = inner.split(',').map(str::trim);
+            let (lo, hi) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let fr = hi.strip_suffix("fr").and_then(|n| n.parse::<f64>().ok());
+            if let Some(f) = fr.filter(|f| *f >= 0.0) {
+                out.push(TrackSize::Fr(f));
+            } else if hi == "auto" || lo == "auto" || fr.is_some() {
+                out.push(TrackSize::Auto);
+            } else if let Some(l) = parse_length(hi) {
+                out.push(TrackSize::Length(l));
+            } else if let Some(l) = parse_length(lo) {
+                out.push(TrackSize::Length(l));
+            }
+        } else {
+            parse_one_track(&tok, &mut out);
+        }
     }
     out
 }

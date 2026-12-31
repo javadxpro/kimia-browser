@@ -4013,6 +4013,23 @@ mod tests {
     }
 
     #[test]
+    fn grid_repeat_and_minmax_tracks() {
+        let (doc, root) = lay(
+            "<div style=\"display: grid; grid-template-columns: repeat(2, 40px) minmax(0, 1fr); width: 200px\">
+               <div style=\"height: 10px\"></div>
+               <div style=\"height: 10px\"></div>
+               <div style=\"height: 10px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.width, 40.0) && close(divs[2].rect.width, 40.0)
+            && close(divs[3].rect.width, 120.0),
+            "widths {} {} {}", divs[1].rect.width, divs[2].rect.width, divs[3].rect.width);
+        assert!(close(divs[3].rect.x, 88.0), "x3 {}", divs[3].rect.x);
+    }
+
+    #[test]
     fn grid_auto_placement_and_spans() {
         let (doc, root) = lay(
             "<div style=\"display: grid; grid-template-columns: 100px 100px; width: 200px\">
