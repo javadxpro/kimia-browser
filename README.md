@@ -172,6 +172,14 @@ app/src/main/java/org/kimia/browser/
   validated against a strict registry, never reachable from web content,
   and written to a local audit log that never leaves the device.
 
+## KIMIA Core (Rust)
+
+A clean-room rendering/network core written from scratch in Rust lives in
+`kimia-core/` (zero external dependencies; see `kimia-core/PROVENANCE.md`).
+It ships as a native library (`libkimia_ffi.so`) built in CI and loaded
+guardedly by `org.kimia.browser.core.KimiaCore`; the JNI bridge is being
+wired in behind the existing engine seam, next to WebView.
+
 ## License
 
 AndroidX / Jetpack Compose / Room / DataStore / Coroutines under Apache-2.0;
