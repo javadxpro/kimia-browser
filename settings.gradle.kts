@@ -48,6 +48,23 @@ dependencyResolutionManagement {
 rootProject.name = "KIMIA-Browser"
 include(":app")
 include(":flutter")
+
+// The Flutter Gradle plugin (add-to-app mode) registers
+// appProject.afterEvaluate {} when :flutter is evaluated, so :flutter
+// must be evaluated BEFORE :app — otherwise Gradle throws "Cannot run
+// Project.afterEvaluate when the project is already evaluated". This
+// mirrors Flutter's own module_plugin_loader.gradle hook.
+gradle.projectsLoaded {
+    rootProject {
+        afterEvaluate {
+            subprojects {
+                if (name != "flutter") {
+                    evaluationDependsOn(":flutter")
+                }
+            }
+        }
+    }
+}
 // The generated library project lives in .android/Flutter (see
 // flutter_ui/.android/include_flutter.groovy in the scaffold); its
 // build.gradle reads flutter.sdk from .android/local.properties and
