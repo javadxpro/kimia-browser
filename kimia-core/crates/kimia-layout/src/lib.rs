@@ -11,8 +11,11 @@
 //! later floats stack beside or drop below earlier ones, and
 //! overlapping line boxes are shortened; `clear` pushes a box
 //! below earlier floats, and BFC-establishing boxes (floats,
-//! out-of-flow boxes) grow to contain their floats. Positioning
-//! and proper table layout are deliberate subset gaps (see
+//! out-of-flow boxes) grow to contain their floats. Relative
+//! boxes are offset visually after layout; absolutely-positioned
+//! and fixed boxes are placed against the nearest positioned
+//! ancestor's padding box (or the initial containing block).
+//! Proper table layout is a deliberate subset gap (see
 //! kimia-core/README.md).
 //! Replaced elements (`img`, `input`, `button`, `select`,
 //! `textarea`, `iframe`, `canvas`, `video`, `embed`, `object`) are
@@ -107,11 +110,36 @@ pub fn layout_document(doc: &Document, viewport_width: f64) -> LayoutBox {
             rules.extend(parse_stylesheet(&doc.text_content(id), viewport_width));
         }
     }
-    let ctx = Ctx { doc, rules };
+    let ctx = Ctx {
+        doc,
+        rules,
+        viewport_width,
+        abs_stack: std::cell::RefCell::new(Vec::new()),
+        abs_base: std::cell::RefCell::new(Vec::new()),
+    };
     let initial = ComputedStyle::initial();
     let root = doc.document_element().unwrap_or(doc.root);
     let root_style = ctx.style_of(root, &initial);
-    ctx.layout_block(root, &root_style, 0.0, viewport_width, 0.0, true, &[])
+    let mut root_box = ctx.layout_block(root, &root_style, 0.0, viewport_width, 0.0, true, &[]);
+    // Out-of-flow boxes that never found a positioned ancestor
+    // (and all `fixed` boxes) are placed against the initial
+    // containing block: the viewport-width rectangle whose height
+    // is the root box's height.
+    let base = std::mem::take(&mut *ctx.abs_base.borrow_mut());
+    if !base.is_empty() {
+        let icb = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: viewport_width,
+            height: root_box.rect.height,
+        };
+        let mut extra = Vec::new();
+        for (node, style) in base {
+            ctx.layout_absolute(node, &style, icb, &mut extra);
+        }
+        root_box.children.extend(extra);
+    }
+    root_box
 }
 
 /// Flattens a box tree into paint operations (backgrounds, borders,
@@ -162,6 +190,13 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>) {
 struct Ctx<'a> {
     doc: &'a Document,
     rules: Vec<Rule>,
+    viewport_width: f64,
+    /// Stack of pending out-of-flow boxes per positioned ancestor
+    /// (innermost last); `abs_base` collects boxes with no
+    /// positioned ancestor (placed against the initial containing
+    /// block) and all `fixed` boxes.
+    abs_stack: std::cell::RefCell<Vec<Vec<(NodeId, ComputedStyle)>>>,
+    abs_base: std::cell::RefCell<Vec<(NodeId, ComputedStyle)>>,
 }
 
 fn is_atomic_tag(tag: &str) -> bool {
@@ -201,6 +236,15 @@ fn establishes_bfc(style: &ComputedStyle) -> bool {
         )
 }
 
+/// Translates a box subtree (used for `position: relative`).
+fn shift_subtree(b: &mut LayoutBox, dx: f64, dy: f64) {
+    b.rect.x += dx;
+    b.rect.y += dy;
+    for c in &mut b.children {
+        shift_subtree(c, dx, dy);
+    }
+}
+
 fn resolve_edges(edges: [Length; 4], font_size: f64, base: Option<f64>) -> [f64; 4] {
     edges.map(|l| l.resolve(font_size, base).unwrap_or(0.0))
 }
@@ -223,6 +267,45 @@ fn parse_dimension(value: &str) -> Option<f64> {
 }
 
 impl<'a> Ctx<'a> {
+    fn abs_push(&self) {
+        self.abs_stack.borrow_mut().push(Vec::new());
+    }
+
+    fn abs_pop(&self) -> Vec<(NodeId, ComputedStyle)> {
+        self.abs_stack.borrow_mut().pop().unwrap_or_default()
+    }
+
+    fn abs_register(&self, node: NodeId, style: &ComputedStyle) {
+        if style.position == Position::Fixed {
+            self.abs_base.borrow_mut().push((node, style.clone()));
+            return;
+        }
+        let mut stack = self.abs_stack.borrow_mut();
+        match stack.last_mut() {
+            Some(top) => top.push((node, style.clone())),
+            None => {
+                drop(stack);
+                self.abs_base.borrow_mut().push((node, style.clone()));
+            }
+        }
+    }
+
+    /// Snapshot of pending-abs list lengths, for rolling back a
+    /// discarded probe layout (see `layout_float`).
+    fn abs_snapshot(&self) -> (Vec<usize>, usize) {
+        let stack = self.abs_stack.borrow();
+        let base_len = self.abs_base.borrow().len();
+        (stack.iter().map(Vec::len).collect(), base_len)
+    }
+
+    fn abs_rollback(&self, snap: &(Vec<usize>, usize)) {
+        let mut stack = self.abs_stack.borrow_mut();
+        for (list, &len) in stack.iter_mut().zip(snap.0.iter()) {
+            list.truncate(len);
+        }
+        self.abs_base.borrow_mut().truncate(snap.1);
+    }
+
     fn style_of(&self, node: NodeId, parent: &ComputedStyle) -> ComputedStyle {
         computed_style(self.doc, node, parent, &self.rules, 0)
     }
@@ -320,7 +403,9 @@ impl<'a> Ctx<'a> {
                 }
                 NodeKind::Element { .. } => {
                     let cs = self.style_of(child, parent_style);
-                    if cs.float != FloatSide::None {
+                    if cs.float != FloatSide::None
+                        || matches!(cs.position, Position::Absolute | Position::Fixed)
+                    {
                         continue; // out of flow: margins never collapse
                     }
                     match cs.display {
@@ -350,7 +435,9 @@ impl<'a> Ctx<'a> {
                 }
                 NodeKind::Element { .. } => {
                     let cs = self.style_of(child, parent_style);
-                    if cs.float != FloatSide::None {
+                    if cs.float != FloatSide::None
+                        || matches!(cs.position, Position::Absolute | Position::Fixed)
+                    {
                         continue;
                     }
                     match cs.display {
@@ -534,6 +621,10 @@ impl<'a> Ctx<'a> {
             && !separated_bottom
             && !establishes_bfc(style)
             && height_auto;
+        let positioned = !matches!(style.position, Position::Static);
+        if positioned {
+            self.abs_push();
+        }
         let (children, auto_h) = self.layout_children(
             node,
             style,
@@ -550,7 +641,7 @@ impl<'a> Ctx<'a> {
             None => style.height.resolve(font, None).unwrap_or(auto_h).max(0.0),
         };
 
-        LayoutBox {
+        let mut bx = LayoutBox {
             node,
             kind: if atomic.is_some() {
                 BoxKind::Atomic
@@ -572,7 +663,128 @@ impl<'a> Ctx<'a> {
             font_size: font,
             text: None,
             children,
+        };
+        if positioned {
+            // Place collected absolutely-positioned descendants
+            // against this box's padding box (before any relative
+            // shift, which then moves the whole subtree).
+            let pending = self.abs_pop();
+            if !pending.is_empty() {
+                let pad_rect = Rect {
+                    x: bx.rect.x + bx.border_width,
+                    y: bx.rect.y + bx.border_width,
+                    width: (bx.rect.width - 2.0 * bx.border_width).max(0.0),
+                    height: (bx.rect.height - 2.0 * bx.border_width).max(0.0),
+                };
+                let mut extra = Vec::new();
+                for (child, cs) in pending {
+                    self.layout_absolute(child, &cs, pad_rect, &mut extra);
+                }
+                bx.children.extend(extra);
+            }
         }
+        if style.position == Position::Relative {
+            // Visual offset only: siblings and the parent's cursor
+            // already used the unshifted geometry.
+            let dx = style
+                .left
+                .resolve(font, Some(cb_width))
+                .unwrap_or(0.0)
+                - style
+                    .right
+                    .resolve(font, Some(cb_width))
+                    .unwrap_or(0.0);
+            let dy = style.top.resolve(font, None).unwrap_or(0.0)
+                - style.bottom.resolve(font, None).unwrap_or(0.0);
+            shift_subtree(&mut bx, dx, dy);
+        }
+        bx
+    }
+
+    /// Lays out an absolutely-positioned (or fixed) box against
+    /// its containing block `cb` (the padding box of the nearest
+    /// positioned ancestor, or the initial containing block).
+    /// Auto margins compute to 0; width/height auto stretch
+    /// between opposing definite offsets, otherwise shrink-to-fit
+    /// (width) / content height. With both offsets of an axis
+    /// auto, the box sits at the containing block's origin edge
+    /// (static-position approximation).
+    fn layout_absolute(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        cb: Rect,
+        out: &mut Vec<LayoutBox>,
+    ) {
+        let font = style.font_size;
+        let mut fs = style.clone();
+        for m in 0..4 {
+            if fs.margin[m] == Length::Auto {
+                fs.margin[m] = Length::Px(0.0);
+            }
+        }
+        let pad = resolve_edges(fs.padding, font, Some(cb.width));
+        let border = fs.border_width;
+        let ml = fs.margin[3].resolve(font, Some(cb.width)).unwrap_or(0.0);
+        let mr = fs.margin[1].resolve(font, Some(cb.width)).unwrap_or(0.0);
+        let mt = fs.margin[0].resolve(font, Some(cb.width)).unwrap_or(0.0);
+        let mb = fs.margin[2].resolve(font, Some(cb.width)).unwrap_or(0.0);
+        let left = fs.left.resolve(font, Some(cb.width));
+        let right = fs.right.resolve(font, Some(cb.width));
+        let top = fs.top.resolve(font, Some(cb.height));
+        let bottom = fs.bottom.resolve(font, Some(cb.height));
+        let h_extras = pad[1] + pad[3] + 2.0 * border;
+        let v_extras = pad[0] + pad[2] + 2.0 * border;
+
+        if fs.width.resolve(font, Some(cb.width)).is_none() {
+            let w = if let (Some(l), Some(r)) = (left, right) {
+                (cb.width - l - r - ml - mr - h_extras).max(0.0)
+            } else {
+                let pref = self.preferred_width(node, &fs, cb.width);
+                let avail = cb.width
+                    - left.unwrap_or(0.0)
+                    - right.unwrap_or(0.0)
+                    - ml
+                    - mr
+                    - h_extras;
+                (pref - ml - mr - h_extras).clamp(0.0, avail.max(0.0))
+            };
+            fs.width = Length::Px(w);
+        }
+        if fs.height.resolve(font, Some(cb.height)).is_none() {
+            if let (Some(t), Some(b)) = (top, bottom) {
+                let h = (cb.height - t - b - mt - mb - v_extras).max(0.0);
+                fs.height = Length::Px(h);
+            }
+        }
+
+        let tent_x = cb.x + left.unwrap_or(0.0);
+        let tent_y_edge = cb.y + top.unwrap_or(0.0);
+        let probe = self.layout_block(node, &fs, tent_x, cb.width, tent_y_edge + mt, false, &[]);
+        let mb_w = ml + probe.rect.width + mr;
+        let mb_h = mt + probe.rect.height + mb;
+        let final_x_edge = if left.is_some() {
+            cb.x + left.unwrap()
+        } else if right.is_some() {
+            cb.x + cb.width - right.unwrap() - mb_w
+        } else {
+            cb.x
+        };
+        let final_y_edge = if top.is_some() {
+            cb.y + top.unwrap()
+        } else if bottom.is_some() {
+            cb.y + cb.height - bottom.unwrap() - mb_h
+        } else {
+            cb.y
+        };
+        let placed = if (final_x_edge - tent_x).abs() < 1e-9
+            && (final_y_edge - tent_y_edge).abs() < 1e-9
+        {
+            probe
+        } else {
+            self.layout_block(node, &fs, final_x_edge, cb.width, final_y_edge + mt, false, &[])
+        };
+        out.push(placed);
     }
 
     fn run_is_whitespace_only(&self, run: &[NodeId]) -> bool {
@@ -653,6 +865,14 @@ impl<'a> Ctx<'a> {
                             &mut boxes,
                             &mut floats,
                         );
+                        continue;
+                    }
+                    if matches!(cs.position, Position::Absolute | Position::Fixed) {
+                        // Out of flow: collected for placement by
+                        // the nearest positioned ancestor (or the
+                        // initial containing block).
+                        flush_run!();
+                        self.abs_register(child, &cs);
                         continue;
                     }
                     match cs.display {
@@ -764,7 +984,9 @@ impl<'a> Ctx<'a> {
         let left_side = fs.float == FloatSide::Left;
 
         // A probe pass measures the margin-box height (width is
-        // independent of position in this engine).
+        // independent of position in this engine). If the probe
+        // is discarded, its abs registrations roll back too.
+        let snap = self.abs_snapshot();
         let probe =
             self.layout_block(node, &fs, content_x, content_w, base_y + mt, false, &floats[..existing_len]);
         let mb_h = mt + probe.rect.height + mb;
@@ -831,6 +1053,7 @@ impl<'a> Ctx<'a> {
         {
             probe
         } else {
+            self.abs_rollback(&snap);
             self.layout_block(node, &fs, x_edge, content_w, border_top, false, &floats[..existing_len])
         };
         floats.push(FloatRect {
@@ -1607,6 +1830,84 @@ mod tests {
         // the float's 20px margin does not: float y = 16 + 20 = 36.
         let floated = divs[3];
         assert!(close(floated.rect.y, 36.0), "float y {}", floated.rect.y);
+    }
+
+    #[test]
+    fn relative_offset_is_visual_only() {
+        let (doc, root) = lay(
+            "<div style=\"position: relative; top: 5px; left: 7px; width: 10px; height: 10px\"></div><p>x</p>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        // Normal position (8, 8) shifted by (7, 5).
+        assert!(close(div.rect.x, 15.0) && close(div.rect.y, 13.0),
+            "div at {},{}", div.rect.x, div.rect.y);
+        // The following paragraph is laid out as if unshifted:
+        // cursor 18 + collapsed top margin 16 = 34.
+        let p = named(&doc, &root, "p")[0];
+        assert!(close(p.rect.y, 34.0), "p y {}", p.rect.y);
+    }
+
+    #[test]
+    fn absolute_against_relative_parent() {
+        let (doc, root) = lay(
+            "<div style=\"position: relative; width: 200px; height: 100px; margin-top: 20px\">
+               <div style=\"position: absolute; right: 10px; bottom: 5px; width: 50px; height: 30px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert_eq!(divs.len(), 2);
+        let parent = divs[0];
+        assert!(close(parent.rect.x, 8.0) && close(parent.rect.y, 20.0),
+            "parent {},{}", parent.rect.x, parent.rect.y);
+        let abs = divs[1];
+        // Right margin edge: 8+200-10=198 -> x=148.
+        // Bottom margin edge: 20+100-5=115 -> y=85.
+        assert!(close(abs.rect.x, 148.0) && close(abs.rect.y, 85.0),
+            "abs {},{}", abs.rect.x, abs.rect.y);
+        assert!(close(abs.rect.width, 50.0) && close(abs.rect.height, 30.0));
+    }
+
+    #[test]
+    fn absolute_stretch_and_out_of_flow() {
+        let (doc, root) = lay(
+            "<div style=\"position: relative; width: 200px; height: 100px\">
+               <div style=\"position: absolute; left: 10px; right: 10px; top: 10px; height: 20px\"></div>
+             </div>
+             <div>
+               <div style=\"position: absolute; left: 3px; top: 4px; width: 10px; height: 10px\"></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert_eq!(divs.len(), 4);
+        // Stretched between left/right offsets.
+        let stretched = divs[1];
+        assert!(close(stretched.rect.x, 18.0) && close(stretched.rect.width, 180.0),
+            "stretched x {} w {}", stretched.rect.x, stretched.rect.width);
+        // Second container has no in-flow content (height 0) and
+        // the abs box falls back to the initial containing block.
+        assert!(close(divs[2].rect.height, 0.0), "outer h {}", divs[2].rect.height);
+        let icb_abs = divs[3];
+        assert!(close(icb_abs.rect.x, 3.0) && close(icb_abs.rect.y, 4.0),
+            "icb abs {},{}", icb_abs.rect.x, icb_abs.rect.y);
+    }
+
+    #[test]
+    fn fixed_against_initial_containing_block() {
+        let (doc, root) = lay(
+            "<div style=\"position: relative; width: 100px; height: 100px\">
+               <div style=\"position: fixed; right: 0px; bottom: 0px; width: 10px; height: 10px\"></div>
+             </div>",
+            800.0,
+        );
+        let fixed = named(&doc, &root, "div")[1];
+        assert!(close(fixed.rect.x, 790.0), "fixed x {}", fixed.rect.x);
+        // ICB height = root height: body margin 8 top + 100 + 8
+        // bottom (collapsed through) = 116, so y = 116 - 10 = 106.
+        assert!(close(fixed.rect.y, 106.0), "fixed y {}", fixed.rect.y);
+        let _ = &root;
     }
 
     #[test]
