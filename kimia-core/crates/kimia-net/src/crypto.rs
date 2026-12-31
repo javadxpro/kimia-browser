@@ -145,6 +145,98 @@ pub fn hkdf_expand_label(secret: &[u8; 32], label: &str, context: &[u8], out_len
     hkdf_expand(secret, &info, out_len)
 }
 
+/// Hash algorithm selector for parameterized HKDF/HMAC (TLS 1.3
+/// cipher suites). SHA-384 is the first 48 bytes of SHA-512.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HashAlg {
+    Sha256,
+    Sha384,
+}
+
+impl HashAlg {
+    pub fn output_len(&self) -> usize {
+        match self {
+            HashAlg::Sha256 => 32,
+            HashAlg::Sha384 => 48,
+        }
+    }
+
+    pub fn digest(&self, data: &[u8]) -> Vec<u8> {
+        match self {
+            HashAlg::Sha256 => sha256(data).to_vec(),
+            HashAlg::Sha384 => sha384(data).to_vec(),
+        }
+    }
+}
+
+pub fn hmac_sha384(key: &[u8], data: &[u8]) -> [u8; 48] {
+    let mut key_block = [0u8; 128];
+    if key.len() > 128 {
+        let hashed = sha384(key);
+        key_block[..48].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner: Vec<u8> = Vec::with_capacity(128 + data.len());
+    let mut outer_pad: Vec<u8> = Vec::with_capacity(128 + 48);
+    for i in 0..128 {
+        inner.push(key_block[i] ^ 0x36);
+        outer_pad.push(key_block[i] ^ 0x5c);
+    }
+    inner.extend_from_slice(data);
+    let inner_hash = sha384(&inner);
+    outer_pad.extend_from_slice(&inner_hash);
+    sha384(&outer_pad)
+}
+
+pub fn hmac_g(alg: HashAlg, key: &[u8], data: &[u8]) -> Vec<u8> {
+    match alg {
+        HashAlg::Sha256 => hmac_sha256(key, data).to_vec(),
+        HashAlg::Sha384 => hmac_sha384(key, data).to_vec(),
+    }
+}
+
+pub fn hkdf_extract_g(alg: HashAlg, salt: &[u8], ikm: &[u8]) -> Vec<u8> {
+    let zero_salt = vec![0u8; alg.output_len()];
+    let salt = if salt.is_empty() { &zero_salt[..] } else { salt };
+    hmac_g(alg, salt, ikm)
+}
+
+pub fn hkdf_expand_g(alg: HashAlg, prk: &[u8], info: &[u8], out_len: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(out_len);
+    let mut block: Vec<u8> = Vec::new();
+    let mut counter: u8 = 1;
+    while out.len() < out_len {
+        let mut input = block.clone();
+        input.extend_from_slice(info);
+        input.push(counter);
+        block = hmac_g(alg, prk, &input);
+        out.extend_from_slice(&block);
+        counter += 1;
+    }
+    out.truncate(out_len);
+    out
+}
+
+pub fn hkdf_expand_label_g(
+    alg: HashAlg,
+    secret: &[u8],
+    label: &str,
+    context: &[u8],
+    out_len: usize,
+) -> Vec<u8> {
+    let mut full_label = Vec::with_capacity(6 + label.len());
+    full_label.extend_from_slice(b"tls13 ");
+    full_label.extend_from_slice(label.as_bytes());
+    let mut info = Vec::with_capacity(2 + 1 + full_label.len() + 1 + context.len());
+    info.extend_from_slice(&(out_len as u16).to_be_bytes());
+    info.push(full_label.len() as u8);
+    info.extend_from_slice(&full_label);
+    info.push(context.len() as u8);
+    info.extend_from_slice(context);
+    hkdf_expand_g(alg, secret, &info, out_len)
+}
+
 // ---------- X25519 (RFC 7748) over GF(2^255 - 19) ----------
 
 /// 4x64-bit little-endian field element, always fully reduced.
