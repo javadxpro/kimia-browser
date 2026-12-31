@@ -1477,9 +1477,10 @@ mod tests {
         }
         assert_eq!(last_type, 41, "pre_shared_key must be the last extension");
         assert!(!psk_data.is_empty());
-        let id_len = u16::from_be_bytes([psk_data[0], psk_data[1]]) as usize;
-        assert_eq!(&psk_data[2..2 + id_len], b"test-ticket".as_slice());
-        let age_pos = 2 + id_len;
+        // identities vector: [total_len][identity_len][identity][age]
+        let id_len = u16::from_be_bytes([psk_data[2], psk_data[3]]) as usize;
+        assert_eq!(&psk_data[4..4 + id_len], b"test-ticket".as_slice());
+        let age_pos = 4 + id_len;
         assert_eq!(
             u32::from_be_bytes([
                 psk_data[age_pos],
