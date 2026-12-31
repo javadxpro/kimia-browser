@@ -214,7 +214,9 @@ impl BigUint {
         self.modpow(&exp, prime)
     }
     fn modadd(&self, other: &BigUint, modulus: &BigUint) -> BigUint {
-        let s = self.add(other);
+        let a = self.divmod(modulus).1;
+        let b = other.divmod(modulus).1;
+        let s = a.add(&b);
         if s.cmp_abs(modulus) != std::cmp::Ordering::Less {
             s.sub(modulus)
         } else {
@@ -222,10 +224,12 @@ impl BigUint {
         }
     }
     fn modsub(&self, other: &BigUint, modulus: &BigUint) -> BigUint {
-        if self.cmp_abs(other) == std::cmp::Ordering::Less {
-            self.add(modulus).sub(other)
+        let a = self.divmod(modulus).1;
+        let b = other.divmod(modulus).1;
+        if a.cmp_abs(&b) == std::cmp::Ordering::Less {
+            a.add(modulus).sub(&b)
         } else {
-            self.sub(other)
+            a.sub(&b)
         }
     }
 }
@@ -501,7 +505,7 @@ impl Jacobian {
         let beta = self.x.mul_mod(&gamma, &p);
         let alpha = {
             let t1 = self.x.add(&delta);
-            let t2 = self.x.sub(&delta);
+            let t2 = self.x.modsub(&delta, &p);
             let t3 = t1.mul_mod(&t2, &p);
             t3.mul_mod(&BigUint::from_u64(3), &p)
         };
