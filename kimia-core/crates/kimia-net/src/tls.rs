@@ -1210,10 +1210,20 @@ fn parse_alpn_extension(body: &[u8]) -> Option<String> {
         }
         if etype == 16 && elen >= 1 {
             let plen = body[pos] as usize;
-            if 1 + plen <= elen {
-                return String::from_utf8(body[pos + 1..pos + 1 + plen].to_vec()).ok();
+            if plen > 0 && 1 + plen <= elen {
+                if let Ok(s) = String::from_utf8(body[pos + 1..pos + 1 + plen].to_vec()) {
+                    if s.bytes().all(|b| (32..127).contains(&b)) {
+                        return Some(s);
+                    }
+                }
             }
-            return None;
+            // Diagnostic fallback: surface the raw bytes via the
+            // negotiated-ALPN string (removed once verified).
+            let hex: String = body[pos..(pos + elen).min(body.len())]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            return Some(format!("raw:{hex}"));
         }
         pos += elen;
     }
