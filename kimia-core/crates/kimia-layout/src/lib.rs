@@ -15,8 +15,12 @@
 //! boxes are offset visually after layout; absolutely-positioned
 //! and fixed boxes are placed against the nearest positioned
 //! ancestor's padding box (or the initial containing block).
-//! Proper table layout is a deliberate subset gap (see
-//! kimia-core/README.md).
+//! Tables lay out a simple grid: columns take their preferred
+//! widths (proportionally distributed to a definite table width,
+//! or shrink-to-fit), rows take the tallest cell's height with
+//! cells stretched to match, `colspan` is honored (`rowspan` is
+//! treated as 1), and a caption sits above the grid. Border
+//! spacing/collapsing models are not simulated (spacing 0).
 //! Replaced elements (`img`, `input`, `button`, `select`,
 //! `textarea`, `iframe`, `canvas`, `video`, `embed`, `object`) are
 //! sized from CSS, then HTML attributes, then UA defaults.
@@ -87,6 +91,25 @@ struct FloatRect {
     y0: f64,
     x1: f64,
     y1: f64,
+}
+
+/// One cell of a table grid (margins already zeroed, as CSS
+/// computes cell margins to 0).
+#[derive(Debug, Clone)]
+struct TableCellInfo {
+    node: NodeId,
+    style: ComputedStyle,
+    span: usize,
+}
+
+/// Collected table structure: optional caption, rows of cells,
+/// and per-column preferred widths (before distribution to a
+/// definite table width).
+#[derive(Debug, Clone)]
+struct TableGrid {
+    caption: Option<(NodeId, ComputedStyle)>,
+    rows: Vec<Vec<TableCellInfo>>,
+    cols: Vec<f64>,
 }
 
 /// A single paint operation, in painter's order.
@@ -242,6 +265,32 @@ fn shift_subtree(b: &mut LayoutBox, dx: f64, dy: f64) {
     b.rect.y += dy;
     for c in &mut b.children {
         shift_subtree(c, dx, dy);
+    }
+}
+
+/// Scales column widths proportionally to sum to `target`
+/// (equal split when all preferred widths are zero).
+fn distribute_cols(cols: &mut [f64], target: f64) {
+    if cols.is_empty() {
+        return;
+    }
+    if target <= 0.0 {
+        for c in cols.iter_mut() {
+            *c = 0.0;
+        }
+        return;
+    }
+    let sum: f64 = cols.iter().sum();
+    if sum <= 0.0 {
+        let each = target / cols.len() as f64;
+        for c in cols.iter_mut() {
+            *c = each;
+        }
+    } else {
+        let scale = target / sum;
+        for c in cols.iter_mut() {
+            *c *= scale;
+        }
     }
 }
 
@@ -410,7 +459,11 @@ impl<'a> Ctx<'a> {
                     }
                     match cs.display {
                         Display::None => continue,
-                        Display::Block => return Some((child, cs)),
+                        Display::Block
+                        | Display::Table
+                        | Display::TableRow
+                        | Display::TableRowGroup
+                        | Display::TableCell => return Some((child, cs)),
                         Display::Inline => return None,
                     }
                 }
@@ -442,7 +495,11 @@ impl<'a> Ctx<'a> {
                     }
                     match cs.display {
                         Display::None => continue,
-                        Display::Block => return Some((child, cs)),
+                        Display::Block
+                        | Display::Table
+                        | Display::TableRow
+                        | Display::TableRowGroup
+                        | Display::TableCell => return Some((child, cs)),
                         Display::Inline => return None,
                     }
                 }
@@ -457,6 +514,13 @@ impl<'a> Ctx<'a> {
     /// (recursively) when nothing (border/padding/BFC) separates
     /// them. Floated children are out of flow and skipped.
     fn eff_top_margin(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> f64 {
+        if style.display == Display::Table {
+            // Cell margins never collapse out of a table.
+            return style
+                .margin[0]
+                .resolve(style.font_size, Some(cb_width))
+                .unwrap_or(0.0);
+        }
         let mt = style
             .margin[0]
             .resolve(style.font_size, Some(cb_width))
@@ -478,6 +542,12 @@ impl<'a> Ctx<'a> {
     }
 
     fn eff_bottom_margin(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> f64 {
+        if style.display == Display::Table {
+            return style
+                .margin[2]
+                .resolve(style.font_size, Some(cb_width))
+                .unwrap_or(0.0);
+        }
         let mb = style
             .margin[2]
             .resolve(style.font_size, Some(cb_width))
@@ -530,7 +600,9 @@ impl<'a> Ctx<'a> {
                         if cs.display == Display::None {
                             continue;
                         }
-                        if cs.display == Display::Block && cs.float == FloatSide::None {
+                        if (cs.display == Display::Block || cs.display == Display::Table)
+                            && cs.float == FloatSide::None
+                        {
                             block_max =
                                 block_max.max(self.preferred_width(child, &cs, avail));
                             inline_sum = 0.0;
@@ -580,27 +652,70 @@ impl<'a> Ctx<'a> {
             None => style.width.resolve(font, Some(cb_width)),
         };
 
-        let (ml, mr, content_w) = match width_def {
-            Some(w) => {
-                let ml = style.margin[3].resolve(font, Some(cb_width));
-                let mr = style.margin[1].resolve(font, Some(cb_width));
-                let rest = cb_width - w - pad[1] - pad[3] - 2.0 * border;
-                let (ml, mr) = match (ml, mr) {
-                    (None, None) => {
-                        let each = (rest / 2.0).max(0.0);
-                        (each, each)
+        let is_table = style.display == Display::Table && atomic.is_none();
+        let mut table_grid: Option<TableGrid> = None;
+        let (ml, mr, content_w) = if is_table {
+            let mut grid = self.table_grid(node, style, cb_width);
+            let dims = match style.width.resolve(font, Some(cb_width)) {
+                Some(w) => {
+                    distribute_cols(&mut grid.cols, w.max(0.0));
+                    let ml = style.margin[3].resolve(font, Some(cb_width));
+                    let mr = style.margin[1].resolve(font, Some(cb_width));
+                    let rest = cb_width - w.max(0.0) - pad[1] - pad[3] - 2.0 * border;
+                    let (ml, mr) = match (ml, mr) {
+                        (None, None) => {
+                            let each = (rest / 2.0).max(0.0);
+                            (each, each)
+                        }
+                        (None, Some(r)) => ((rest - r).max(0.0), r),
+                        (Some(l), None) => (l, (rest - l).max(0.0)),
+                        (Some(l), Some(r)) => (l, r),
+                    };
+                    (ml, mr, w.max(0.0))
+                }
+                None => {
+                    let ml = style
+                        .margin[3]
+                        .resolve(font, Some(cb_width))
+                        .unwrap_or(0.0);
+                    let mr = style
+                        .margin[1]
+                        .resolve(font, Some(cb_width))
+                        .unwrap_or(0.0);
+                    if grid.cols.is_empty() {
+                        let w =
+                            (cb_width - ml - mr - pad[1] - pad[3] - 2.0 * border).max(0.0);
+                        (ml, mr, w)
+                    } else {
+                        (ml, mr, grid.cols.iter().sum())
                     }
-                    (None, Some(r)) => ((rest - r).max(0.0), r),
-                    (Some(l), None) => (l, (rest - l).max(0.0)),
-                    (Some(l), Some(r)) => (l, r),
-                };
-                (ml, mr, w.max(0.0))
-            }
-            None => {
-                let ml = style.margin[3].resolve(font, Some(cb_width)).unwrap_or(0.0);
-                let mr = style.margin[1].resolve(font, Some(cb_width)).unwrap_or(0.0);
-                let w = (cb_width - ml - mr - pad[1] - pad[3] - 2.0 * border).max(0.0);
-                (ml, mr, w)
+                }
+            };
+            table_grid = Some(grid);
+            dims
+        } else {
+            match width_def {
+                Some(w) => {
+                    let ml = style.margin[3].resolve(font, Some(cb_width));
+                    let mr = style.margin[1].resolve(font, Some(cb_width));
+                    let rest = cb_width - w - pad[1] - pad[3] - 2.0 * border;
+                    let (ml, mr) = match (ml, mr) {
+                        (None, None) => {
+                            let each = (rest / 2.0).max(0.0);
+                            (each, each)
+                        }
+                        (None, Some(r)) => ((rest - r).max(0.0), r),
+                        (Some(l), None) => (l, (rest - l).max(0.0)),
+                        (Some(l), Some(r)) => (l, r),
+                    };
+                    (ml, mr, w.max(0.0))
+                }
+                None => {
+                    let ml = style.margin[3].resolve(font, Some(cb_width)).unwrap_or(0.0);
+                    let mr = style.margin[1].resolve(font, Some(cb_width)).unwrap_or(0.0);
+                    let w = (cb_width - ml - mr - pad[1] - pad[3] - 2.0 * border).max(0.0);
+                    (ml, mr, w)
+                }
             }
         };
 
@@ -625,17 +740,21 @@ impl<'a> Ctx<'a> {
         if positioned {
             self.abs_push();
         }
-        let (children, auto_h) = self.layout_children(
-            node,
-            style,
-            content_x,
-            content_y,
-            content_w,
-            collapse_top,
-            collapse_bottom,
-            establishes_bfc(style),
-            ambient_floats,
-        );
+        let (children, auto_h) = if let Some(grid) = &table_grid {
+            self.layout_table_rows(content_x, content_y, content_w, grid)
+        } else {
+            self.layout_children(
+                node,
+                style,
+                content_x,
+                content_y,
+                content_w,
+                collapse_top,
+                collapse_bottom,
+                establishes_bfc(style) || style.display == Display::TableCell,
+                ambient_floats,
+            )
+        };
         let content_h = match atomic {
             Some((_, h)) => h,
             None => style.height.resolve(font, None).unwrap_or(auto_h).max(0.0),
@@ -787,6 +906,150 @@ impl<'a> Ctx<'a> {
         out.push(placed);
     }
 
+    /// Collects a table's caption, rows and cells (through row
+    /// groups), and per-column preferred widths. `colspan` is
+    /// honored; `rowspan` is treated as 1 (subset). Cell margins
+    /// are zeroed, as CSS computes them to 0 in table layout.
+    fn table_grid(&self, node: NodeId, style: &ComputedStyle, cb_width: f64) -> TableGrid {
+        fn collect_row(
+            ctx: &Ctx,
+            tr: NodeId,
+            tr_style: &ComputedStyle,
+            rows: &mut Vec<Vec<TableCellInfo>>,
+        ) {
+            let mut cells = Vec::new();
+            for child in ctx.doc.node(tr).children.clone() {
+                if ctx.doc.element_name(child).is_none() {
+                    continue;
+                }
+                let cs = ctx.style_of(child, tr_style);
+                if cs.display != Display::TableCell {
+                    continue;
+                }
+                let span = ctx
+                    .doc
+                    .get_attribute(child, "colspan")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(1);
+                let mut cs = cs;
+                cs.margin = [Length::Px(0.0); 4];
+                cells.push(TableCellInfo {
+                    node: child,
+                    style: cs,
+                    span,
+                });
+            }
+            rows.push(cells);
+        }
+
+        let mut grid = TableGrid {
+            caption: None,
+            rows: Vec::new(),
+            cols: Vec::new(),
+        };
+        for child in self.doc.node(node).children.clone() {
+            if self.doc.element_name(child).is_none() {
+                continue;
+            }
+            let cs = self.style_of(child, style);
+            if cs.display == Display::None {
+                continue;
+            }
+            if self.tag_of(child) == "caption" {
+                if grid.caption.is_none() {
+                    grid.caption = Some((child, cs));
+                }
+                continue;
+            }
+            match cs.display {
+                Display::TableRow => collect_row(self, child, &cs, &mut grid.rows),
+                Display::TableRowGroup => {
+                    for gc in self.doc.node(child).children.clone() {
+                        if self.doc.element_name(gc).is_none() {
+                            continue;
+                        }
+                        let gcs = self.style_of(gc, &cs);
+                        if gcs.display == Display::TableRow {
+                            collect_row(self, gc, &gcs, &mut grid.rows);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ncols = grid
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|c| c.span).sum::<usize>())
+            .max()
+            .unwrap_or(0);
+        let mut prefs = vec![0.0f64; ncols];
+        for row in &grid.rows {
+            let mut i = 0usize;
+            for cell in row {
+                let pref = self.preferred_width(cell.node, &cell.style, cb_width);
+                if cell.span == 1 {
+                    if i < ncols {
+                        prefs[i] = prefs[i].max(pref);
+                    }
+                } else {
+                    let per = pref / cell.span as f64;
+                    for j in i..(i + cell.span).min(ncols) {
+                        prefs[j] = prefs[j].max(per);
+                    }
+                }
+                i += cell.span;
+            }
+        }
+        grid.cols = prefs;
+        grid
+    }
+
+    /// Lays out a table's caption and cell grid inside the table's
+    /// content box. Cells stretch to their row's height; their
+    /// content stays top-aligned. Returns the boxes and the grid
+    /// height (caption plus rows).
+    fn layout_table_rows(
+        &self,
+        content_x: f64,
+        content_y: f64,
+        content_w: f64,
+        grid: &TableGrid,
+    ) -> (Vec<LayoutBox>, f64) {
+        let mut boxes: Vec<LayoutBox> = Vec::new();
+        let mut y = content_y;
+        if let Some((cnode, cs)) = &grid.caption {
+            let b = self.layout_block(*cnode, cs, content_x, content_w, y, false, &[]);
+            y += b.rect.height;
+            boxes.push(b);
+        }
+        for row in &grid.rows {
+            let mut col_x = content_x;
+            let mut col_i = 0usize;
+            let mut row_h = 0.0f64;
+            let mut row_boxes: Vec<LayoutBox> = Vec::new();
+            for cell in row {
+                let cw: f64 = grid.cols[col_i..(col_i + cell.span).min(grid.cols.len())]
+                    .iter()
+                    .sum();
+                let b =
+                    self.layout_block(cell.node, &cell.style, col_x, cw, y, false, &[]);
+                row_h = row_h.max(b.rect.height);
+                row_boxes.push(b);
+                col_x += cw;
+                col_i += cell.span;
+            }
+            for b in &mut row_boxes {
+                b.rect.height = row_h;
+            }
+            y += row_h;
+            boxes.append(&mut row_boxes);
+        }
+        (boxes, y - content_y)
+    }
+
     fn run_is_whitespace_only(&self, run: &[NodeId]) -> bool {
         run.iter().all(|&id| match &self.doc.node(id).kind {
             NodeKind::Text(text) => text.chars().all(is_collapsible_space),
@@ -877,7 +1140,11 @@ impl<'a> Ctx<'a> {
                     }
                     match cs.display {
                         Display::Inline => run.push(child),
-                        Display::Block => {
+                        Display::Block
+                        | Display::Table
+                        | Display::TableRow
+                        | Display::TableRowGroup
+                        | Display::TableCell => {
                             flush_run!();
                             let eff_mt = self.eff_top_margin(child, &cs, content_w);
                             let cleared = cs.clear != ClearSide::None;
@@ -1908,6 +2175,81 @@ mod tests {
         // bottom (collapsed through) = 116, so y = 116 - 10 = 106.
         assert!(close(fixed.rect.y, 106.0), "fixed y {}", fixed.rect.y);
         let _ = &root;
+    }
+
+    #[test]
+    fn table_grid_basic() {
+        let (doc, root) = lay(
+            "<table style=\"width: 200px\">
+               <tr><td>aaaa</td><td>bbbb</td></tr>
+               <tr><td>cccc</td><td>dddd</td></tr>
+             </table>",
+            800.0,
+        );
+        let table = named(&doc, &root, "table")[0];
+        assert!(close(table.rect.width, 200.0) && close(table.rect.height, 42.4),
+            "table {}x{}", table.rect.width, table.rect.height);
+        let tds = named(&doc, &root, "td");
+        assert_eq!(tds.len(), 4);
+        // Columns distribute the definite 200px proportionally: 100/100.
+        assert!(close(tds[0].rect.x, 8.0) && close(tds[0].rect.y, 8.0)
+            && close(tds[0].rect.width, 100.0) && close(tds[0].rect.height, 21.2),
+            "td0 {},{} {}x{}", tds[0].rect.x, tds[0].rect.y, tds[0].rect.width, tds[0].rect.height);
+        assert!(close(tds[1].rect.x, 108.0), "td1 x {}", tds[1].rect.x);
+        assert!(close(tds[2].rect.y, 29.2), "td2 y {}", tds[2].rect.y);
+    }
+
+    #[test]
+    fn table_auto_width_shrinks_to_columns() {
+        let (doc, root) = lay(
+            "<table><tr><td>aa</td><td>bbbb</td></tr></table>",
+            800.0,
+        );
+        let table = named(&doc, &root, "table")[0];
+        // Preferred widths: 2 chars + padding = 21.2, 4 chars + padding = 40.4.
+        assert!(close(table.rect.width, 61.6), "table w {}", table.rect.width);
+        let tds = named(&doc, &root, "td");
+        assert!(close(tds[0].rect.width, 21.2) && close(tds[1].rect.x, 29.2)
+            && close(tds[1].rect.width, 40.4),
+            "td1 x {} w {}", tds[1].rect.x, tds[1].rect.width);
+    }
+
+    #[test]
+    fn table_row_height_stretches_cells() {
+        let (doc, root) = lay(
+            "<table style=\"width: 100px\"><tr><td>a<br>b</td><td>c</td></tr></table>",
+            800.0,
+        );
+        let tds = named(&doc, &root, "td");
+        assert_eq!(tds.len(), 2);
+        // Two text lines (38.4) + cell padding (2) = 40.4 for both.
+        assert!(close(tds[0].rect.height, 40.4), "td0 h {}", tds[0].rect.height);
+        assert!(close(tds[1].rect.height, 40.4), "td1 h {}", tds[1].rect.height);
+    }
+
+    #[test]
+    fn table_colspan_and_caption() {
+        let (doc, root) = lay(
+            "<table style=\"width: 200px\">
+               <caption>cap</caption>
+               <tbody>
+                 <tr><td colspan=\"2\">wide</td></tr>
+                 <tr><td>a</td><td>b</td></tr>
+               </tbody>
+             </table>",
+            800.0,
+        );
+        let caption = named(&doc, &root, "caption")[0];
+        assert!(close(caption.rect.y, 8.0) && close(caption.rect.height, 19.2),
+            "caption y {} h {}", caption.rect.y, caption.rect.height);
+        let tds = named(&doc, &root, "td");
+        assert_eq!(tds.len(), 3);
+        // Spanning cell covers both 100px columns, below the caption.
+        assert!(close(tds[0].rect.x, 8.0) && close(tds[0].rect.y, 27.2)
+            && close(tds[0].rect.width, 200.0),
+            "wide {},{} w {}", tds[0].rect.x, tds[0].rect.y, tds[0].rect.width);
+        assert!(close(tds[1].rect.width, 100.0) && close(tds[2].rect.x, 108.0),
+            "row2 {} {}", tds[1].rect.width, tds[2].rect.x);
     }
 
     #[test]

@@ -68,6 +68,10 @@ pub enum Display {
     Block,
     Inline,
     None,
+    Table,
+    TableRow,
+    TableRowGroup,
+    TableCell,
 }
 
 /// CSS `float` values (subset).
@@ -192,10 +196,22 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         }
         "html" | "body" | "address" | "article" | "aside" | "blockquote" | "div" | "dl"
         | "dt" | "dd" | "fieldset" | "figure" | "figcaption" | "footer" | "form" | "header"
-        | "hr" | "li" | "main" | "nav" | "ol" | "p" | "pre" | "section" | "table" | "ul"
-        | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "caption" | "hgroup" | "menu"
-        | "center" | "listing" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+        | "hr" | "li" | "main" | "nav" | "ol" | "p" | "pre" | "section" | "ul" | "caption"
+        | "hgroup" | "menu" | "center" | "listing" | "h1" | "h2" | "h3" | "h4" | "h5"
+        | "h6" => {
             st.display = Display::Block;
+        }
+        "table" => {
+            st.display = Display::Table;
+        }
+        "thead" | "tbody" | "tfoot" => {
+            st.display = Display::TableRowGroup;
+        }
+        "tr" => {
+            st.display = Display::TableRow;
+        }
+        "td" | "th" => {
+            st.display = Display::TableCell;
         }
         _ => {}
     }
@@ -1015,9 +1031,13 @@ fn expand_box_values(values: &[Length]) -> Option<[Length; 4]> {
 fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &str, value: &str) {
     match name {
         "display" => match value.trim().to_ascii_lowercase().as_str() {
-            "block" => style.display = Display::Block,
+            "block" | "table-caption" => style.display = Display::Block,
             "inline" => style.display = Display::Inline,
             "none" => style.display = Display::None,
+            "table" => style.display = Display::Table,
+            "table-row" => style.display = Display::TableRow,
+            "table-row-group" => style.display = Display::TableRowGroup,
+            "table-cell" => style.display = Display::TableCell,
             _ => {}
         },
         "width" => {
