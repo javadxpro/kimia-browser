@@ -513,7 +513,7 @@ impl Jacobian {
         let z3 = self.y.add(&self.z).sqr_mod(&p).modsub(&gamma.add(&delta), &p);
         let y3 = {
             let t = beta.mul_mod(&BigUint::from_u64(4), &p);
-            let t2 = t.sub(&x3);
+            let t2 = t.modsub(&x3, &p);
             alpha.mul_mod(&t2, &p).modsub(
                 &gamma.sqr_mod(&p).mul_mod(&BigUint::from_u64(8), &p),
                 &p,
@@ -548,7 +548,7 @@ impl Jacobian {
         let v = u1.mul_mod(&i, &p);
         let x3 = r.sqr_mod(&p).modsub(&j.add(&v.mul_mod(&BigUint::from_u64(2), &p)), &p);
         let y3 = {
-            let t = v.sub(&x3);
+            let t = v.modsub(&x3, &p);
             r.mul_mod(&t, &p).modsub(&s1.mul_mod(&j, &p).mul_mod(&BigUint::from_u64(2), &p), &p)
         };
         let z3 = self
