@@ -1679,9 +1679,11 @@ impl<'a> Ctx<'a> {
                 (Some(nd), Some(fs)) => {
                     let mut fs = fs.clone();
                     fs.width = Length::Px(widths[idx]);
-                    if fs.height.resolve(fs.font_size, definite_h).is_none()
-                        && fs.flex_basis.resolve(fs.font_size, definite_h).is_none()
-                    {
+                    // Override the height when flexing (or a
+                    // definite flex-basis) changed the main size
+                    // away from the resolved height property.
+                    let resolved_h = fs.height.resolve(fs.font_size, definite_h);
+                    if resolved_h != Some(item.base) {
                         fs.height = Length::Px(item.base.max(0.0));
                     }
                     self.layout_block(
@@ -3209,9 +3211,10 @@ mod tests {
         assert!(close(divs[0].rect.height, 30.0), "wrap h {}", divs[0].rect.height);
         assert!(close(divs[2].rect.y, 18.0) && close(divs[3].rect.y, 28.0),
             "wrapped ys {} {}", divs[2].rect.y, divs[3].rect.y);
-        // Second container y = 8 + 30 = 38; gap puts item2 at 8+50+10.
-        assert!(close(divs[5].rect.x, 68.0) && close(divs[5].rect.y, 38.0),
-            "gap item {},{}", divs[5].rect.x, divs[5].rect.y);
+        // Second container y = 8 + 30 = 38; gap puts its second
+        // item (divs[6]) at x = 8 + 50 + 10.
+        assert!(close(divs[6].rect.x, 68.0) && close(divs[6].rect.y, 38.0),
+            "gap item {},{}", divs[6].rect.x, divs[6].rect.y);
     }
 
     #[test]
