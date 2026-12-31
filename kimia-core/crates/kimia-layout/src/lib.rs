@@ -1756,7 +1756,9 @@ impl<'a> Ctx<'a> {
             return (boxes, total_h);
         }
 
-        // Column direction (wrap treated as nowrap in this subset).
+        // Column direction. With flex-wrap: wrap and a definite
+        // container height, items break into columns (each as
+        // tall as the container main size).
         let mut widths: Vec<f64> = Vec::with_capacity(items.len());
         for item in &items {
             let w = match (&item.node, &item.style) {
@@ -1831,6 +1833,51 @@ impl<'a> Ctx<'a> {
         }
         let outer_h = |it: &Item| it.base + it.pad_v + 2.0 * it.border + it.mt + it.mb;
         let n = items.len();
+        // Column packing: break items into columns bounded by
+        // the definite height (wrap only; otherwise one column).
+        // Each column is flexed against the full height.
+        let columns: Vec<Vec<usize>> = {
+            let mut cols: Vec<Vec<usize>> = Vec::new();
+            if style.flex_wrap == FlexWrap::Wrap {
+                if let Some(dh) = definite_h {
+                    let mut cur: Vec<usize> = Vec::new();
+                    let mut cur_h = 0.0f64;
+                    for (i, it) in items.iter().enumerate() {
+                        let o = outer_h(it);
+                        let add = if cur.is_empty() { o } else { o + gap_row };
+                        if !cur.is_empty() && cur_h + add > dh + 1e-9 {
+                            cols.push(std::mem::take(&mut cur));
+                            cur.push(i);
+                            cur_h = o;
+                        } else {
+                            cur.push(i);
+                            cur_h += add;
+                        }
+                    }
+                    if !cur.is_empty() || cols.is_empty() {
+                        cols.push(cur);
+                    }
+                } else {
+                    cols.push((0..n).collect());
+                }
+            } else {
+                cols.push((0..n).collect());
+            }
+            cols
+        };
+        let col_widths: Vec<f64> = columns
+            .iter()
+            .map(|col| {
+                col.iter()
+                    .map(|&i| {
+                        widths[i] + items[i].pad_h
+                            + 2.0 * items[i].border
+                            + items[i].ml
+                            + items[i].mr
+                    })
+                    .fold(0.0f64, f64::max)
+            })
+            .collect();
         let (leftover, container_main) = match definite_h {
             Some(dh) => {
                 let mut bases: Vec<f64> = items.iter().map(|it| it.base).collect();
@@ -1867,84 +1914,104 @@ impl<'a> Ctx<'a> {
             container_main
         };
         let mut boxes: Vec<LayoutBox> = Vec::new();
-        let mut y = content_y + start;
         let mut total_h = 0.0f64;
-        for (idx, item) in items.iter().enumerate() {
-            let ow = widths[idx] + item.pad_h + 2.0 * item.border + item.ml + item.mr;
-            let align = eff_align(item.align);
-            let margin_x = match align {
-                AlignItems::Center => content_x + (content_w - ow) / 2.0,
-                AlignItems::FlexEnd => content_x + content_w - ow,
-                _ => content_x,
+        let mut col_x = content_x;
+        let wrap = style.flex_wrap == FlexWrap::Wrap;
+        for (ci, col) in columns.iter().enumerate() {
+            // Distribute this column's leftover along its main axis.
+            let col_used: f64 =
+                col.iter().map(|&i| outer_h(&items[i])).sum::<f64>()
+                    + gap_row * col.len().saturating_sub(1) as f64;
+            let col_leftover = (container_main - col_used).max(0.0);
+            let (cstart, cbetween) = if wrap {
+                justify_offsets(style.justify_content, col_leftover, col.len().max(1))
+            } else {
+                (start, between)
             };
-            let bx = match (&item.node, &item.style) {
-                (Some(nd), Some(fs)) => {
-                    let mut fs = fs.clone();
-                    fs.width = Length::Px(widths[idx]);
-                    // Override the height when flexing (or a
-                    // definite flex-basis) changed the main size
-                    // away from the resolved height property.
-                    let resolved_h = fs.height.resolve(fs.font_size, definite_h);
-                    if resolved_h != Some(item.base) {
-                        fs.height = Length::Px(item.base.max(0.0));
+            let col_w = col_widths[ci];
+            let mut y = content_y + cstart;
+            for &idx in col {
+                let item = &items[idx];
+                let ow = widths[idx] + item.pad_h + 2.0 * item.border + item.ml + item.mr;
+                let align = eff_align(item.align);
+                let margin_x = match align {
+                    AlignItems::Center => col_x + (col_w - ow) / 2.0,
+                    AlignItems::FlexEnd => col_x + col_w - ow,
+                    _ => col_x,
+                };
+                let bx = match (&item.node, &item.style) {
+                    (Some(nd), Some(fs)) => {
+                        let mut fs = fs.clone();
+                        fs.width = Length::Px(widths[idx]);
+                        // Override the height when flexing (or a
+                        // definite flex-basis) changed the main size
+                        // away from the resolved height property.
+                        let resolved_h = fs.height.resolve(fs.font_size, definite_h);
+                        if resolved_h != Some(item.base) {
+                            fs.height = Length::Px(item.base.max(0.0));
+                        }
+                        self.layout_block(
+                            *nd,
+                            &fs,
+                            margin_x,
+                            content_w,
+                            y + item.mt,
+                            false,
+                            ambient_floats,
+                            definite_h,
+                        )
                     }
-                    self.layout_block(
-                        *nd,
-                        &fs,
-                        margin_x,
-                        content_w,
-                        y + item.mt,
-                        false,
-                        ambient_floats,
-                        definite_h,
-                    )
-                }
-                _ => {
-                    let (children, h) = self.layout_inline_run(
-                        &item.run,
-                        node,
-                        style,
-                        margin_x + item.ml,
-                        widths[idx],
-                        y + item.mt,
-                        ambient_floats,
-                        definite_h,
-                    );
-                    LayoutBox {
-                        node,
-                        kind: BoxKind::Block,
-                        rect: Rect {
-                            x: margin_x + item.ml,
-                            y: y + item.mt,
-                            width: widths[idx],
-                            height: h,
-                        },
-                        margin: [item.mt, item.mr, item.mb, item.ml],
-                        padding: [0.0; 4],
-                        border_width: 0.0,
-                        suppress_edges: 0,
-                        border_color: Color::BLACK,
-                        background: None,
-                        color: style.color,
-                        font_size: style.font_size,
-                        text: None,
-                        children,
+                    _ => {
+                        let (children, h) = self.layout_inline_run(
+                            &item.run,
+                            node,
+                            style,
+                            margin_x + item.ml,
+                            widths[idx],
+                            y + item.mt,
+                            ambient_floats,
+                            definite_h,
+                        );
+                        LayoutBox {
+                            node,
+                            kind: BoxKind::Block,
+                            rect: Rect {
+                                x: margin_x + item.ml,
+                                y: y + item.mt,
+                                width: widths[idx],
+                                height: h,
+                            },
+                            margin: [item.mt, item.mr, item.mb, item.ml],
+                            padding: [0.0; 4],
+                            border_width: 0.0,
+                            suppress_edges: 0,
+                            border_color: Color::BLACK,
+                            background: None,
+                            color: style.color,
+                            font_size: style.font_size,
+                            text: None,
+                            children,
+                        }
                     }
+                };
+                let mut bx = bx;
+                if reverse {
+                    let oh = item.mt + bx.rect.height + item.mb;
+                    let my = y;
+                    let target = content_y + span - (my - content_y) - oh;
+                    shift_subtree(&mut bx, 0.0, target - my);
                 }
-            };
-            let mut bx = bx;
-            if reverse {
-                let oh = item.mt + bx.rect.height + item.mb;
-                let my = y;
-                let target = content_y + span - (my - content_y) - oh;
-                shift_subtree(&mut bx, 0.0, target - my);
+                if ci == 0 {
+                    total_h += item.mt + bx.rect.height + item.mb;
+                }
+                boxes.push(bx);
+                y += outer_h(item) + gap_row + cbetween;
             }
-            total_h += item.mt + bx.rect.height + item.mb;
-            boxes.push(bx);
-            y += outer_h(item) + gap_row + between;
+            col_x += col_w + gap_col;
         }
-        if n > 1 {
-            total_h += gap_row * (n - 1) as f64;
+        let first_col_len = columns.first().map(|c| c.len()).unwrap_or(0);
+        if first_col_len > 1 {
+            total_h += gap_row * (first_col_len - 1) as f64;
         }
         (boxes, total_h)
     }
@@ -3965,6 +4032,33 @@ mod tests {
         // item (divs[6]) at x = 8 + 50 + 10.
         assert!(close(divs[6].rect.x, 68.0) && close(divs[6].rect.y, 38.0),
             "gap item {},{}", divs[6].rect.x, divs[6].rect.y);
+    }
+
+    #[test]
+    fn flex_column_wrap_breaks_into_columns() {
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-direction: column; flex-wrap: wrap; height: 60px; width: 200px\">
+               <div style=\"height: 30px; width: 50px\"></div>
+               <div style=\"height: 30px; width: 50px\"></div>
+               <div style=\"height: 30px; width: 70px\"></div>
+             </div>",
+            800.0,
+        );
+        let outer = named(&doc, &root, "div")[0];
+        let mut items = Vec::new();
+        for c in &outer.children {
+            if c.kind == BoxKind::Block {
+                items.push(c);
+            }
+        }
+        assert_eq!(items.len(), 3);
+        // Items 0,1 fill column 1 (height 60); item 2 wraps to a
+        // second column starting after column 1's 50px width.
+        assert!(close(items[0].rect.y, 8.0) && close(items[1].rect.y, 38.0),
+            "ys {} {}", items[0].rect.y, items[1].rect.y);
+        assert!(close(items[2].rect.x, 58.0) && close(items[2].rect.y, 8.0),
+            "item2 {},{}", items[2].rect.x, items[2].rect.y);
+        assert!(close(items[2].rect.width, 70.0));
     }
 
     #[test]
