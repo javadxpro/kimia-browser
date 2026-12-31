@@ -129,6 +129,7 @@ pub struct TlsStream<S: Read + Write> {
     hs_read_iv: Iv12,
     hs_read_seq: u64,
     hs_fallback: bool,
+    hs_consumed: u64,
     write_key: Key32,
     write_iv: Iv12,
     write_seq: u64,
@@ -152,6 +153,7 @@ impl<S: Read + Write> TlsStream<S> {
             hs_read_iv: [0; 12],
             hs_read_seq: 0,
             hs_fallback: false,
+            hs_consumed: 0,
             write_key: [0; 32],
             write_iv: [0; 12],
             write_seq: 0,
@@ -518,15 +520,30 @@ impl<S: Read + Write> TlsStream<S> {
                 ) {
                     Some(v) => {
                         self.hs_read_seq += 1;
+                        self.hs_consumed += 1;
                         v
                     }
                     None => {
-                        return Err(TlsError::Protocol("record decrypt/MAC failure"));
+                        return Err(TlsError::ProtocolDetail(format!(
+                            "app mac fail len={} seq={} hs_seq={} fb={} hs_used={}",
+                            body.len(),
+                            self.read_seq,
+                            self.hs_read_seq,
+                            self.hs_fallback,
+                            self.hs_consumed
+                        )));
                     }
                 }
             }
             None => {
-                return Err(TlsError::Protocol("record decrypt/MAC failure"));
+                return Err(TlsError::ProtocolDetail(format!(
+                    "app mac fail len={} seq={} hs_seq={} fb={} hs_used={}",
+                    body.len(),
+                    self.read_seq,
+                    self.hs_read_seq,
+                    self.hs_fallback,
+                    self.hs_consumed
+                )));
             }
         };
         match inner_type {
@@ -879,6 +896,7 @@ mod tests {
             hs_read_iv: [0; 12],
             hs_read_seq: 0,
             hs_fallback: false,
+            hs_consumed: 0,
             write_key: [0; 32],
             write_iv: [0; 12],
             write_seq: 0,
