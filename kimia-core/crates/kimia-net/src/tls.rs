@@ -1000,7 +1000,16 @@ fn build_client_hello(
     body.extend_from_slice(random);
     body.push(32);
     body.extend_from_slice(session_id);
-    body.extend_from_slice(&[0x00, 0x06, 0x13, 0x02, 0x13, 0x01, 0x13, 0x03]); // suites len + AES256, AES128, CHACHA20
+    // Cipher suites. With a PSK offer, restrict to suites whose
+    // hash matches the PSK: the server must select such a suite
+    // to accept the PSK, and offering others only invites it to
+    // pick an incompatible one and silently decline resumption.
+    let suites: &[u8] = match offer {
+        Some(off) if off.hash == SuiteHash::Sha384 => &[0x00, 0x02, 0x13, 0x02],
+        Some(_) => &[0x00, 0x04, 0x13, 0x01, 0x13, 0x03],
+        None => &[0x00, 0x06, 0x13, 0x02, 0x13, 0x01, 0x13, 0x03],
+    };
+    body.extend_from_slice(suites); // suites len + selection
     body.extend_from_slice(&[0x01, 0x00]); // compression methods
 
     let mut exts: Vec<u8> = Vec::new();
@@ -1459,7 +1468,9 @@ mod tests {
         // last, and its binder must validate over the truncated
         // ClientHello.
         let body = &ch[4..];
-        let mut pos = 2 + 32 + 1 + 32 + 2 + 6 + 1 + 1;
+        let mut pos = 2 + 32 + 1 + 32;
+        let cs_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+        pos += 2 + cs_len + 1 + 1;
         let ext_total = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
         pos += 2;
         let ext_end = pos + ext_total;
@@ -1593,9 +1604,12 @@ mod tests {
         // ticket may be bound to one edge node, so allow a few
         // attempts; each completed connection may mint a fresh
         // ticket into the cache meanwhile.
-        if cache.lookup("github.com", now_unix()).is_some() {
+        let stored = cache.lookup("github.com", now_unix());
+        if let Some(stored) = stored {
             let mut resumed = false;
-            for _ in 0..3 {
+            let mut attempts = 0;
+            for _ in 0..5 {
+                attempts += 1;
                 let stream2 = match TcpStream::connect("github.com:443") {
                     Ok(s) => s,
                     Err(_) => break,
@@ -1638,7 +1652,10 @@ mod tests {
             }
             assert!(
                 resumed,
-                "server issued a ticket but never accepted PSK resumption"
+                "server issued a ticket (len {}, psk hash out {} bytes) but never accepted PSK resumption in {} attempts",
+                stored.ticket.len(),
+                stored.hash.output_len(),
+                attempts
             );
         }
     }
