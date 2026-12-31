@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::certs::{
+    CurveId,
     ecdsa_verify, parse_certificate, rsa_pkcs1_verify, rsa_pss_verify, verify_certificate_chain,
     CertError, HashAlg, PublicKey,
 };
