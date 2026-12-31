@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  KIMIA launcher glyph: a "K" formed by a vertical stem and two diagonals,
+  drawn as bold strokes on a transparent background (adaptive icon foreground).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,26 L46,26 L46,82 L38,82 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46,54 L68,26 L78,26 L58,52 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M56,50 L80,82 L70,82 L48,58 Z" />
+    <path
+        android:fillColor="#FFD166"
+        android:pathData="M76,26 m-4,0 a4,4 0 1,1 8,0 a4,4 0 1,1 -8,0" />
+</vector>

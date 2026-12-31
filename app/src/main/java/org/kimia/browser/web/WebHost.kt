@@ -1,0 +1,337 @@
+package org.kimia.browser.web
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.kimia.browser.KimiaApplication
+import org.kimia.browser.core.json.Json
+import org.kimia.browser.core.json.JsonString
+import org.kimia.browser.core.model.SiteSettings
+import org.kimia.browser.core.settings.BrowserSettings
+import org.kimia.browser.core.tabs.BrowserTab
+import org.kimia.browser.core.url.UrlUtils
+import kotlin.coroutines.resume
+
+/**
+ * Owns one WebView per active tab and applies the effective (global ×
+ * per-site) settings to each. Inactive/suspended tabs have no WebView —
+ * see [destroy] — which keeps memory bounded.
+ */
+class WebHost(
+    private val context: Context,
+    val callbacks: Callbacks
+) {
+    interface Callbacks {
+        fun onPageStarted(tabId: String, url: String)
+        fun onPageFinished(tabId: String, url: String, title: String?)
+        fun onProgressChanged(tabId: String, progress: Int)
+        fun onDownloadRequested(tabId: String, url: String, userAgent: String?, contentDisposition: String?, mimeType: String?)
+        fun onOpenInNewTab(tabId: String, url: String)
+        fun onExternalScheme(url: String): Boolean
+        fun onSslError(tabId: String, url: String, primaryError: String)
+        fun onLongPress(tabId: String, kind: String, extra: String?)
+        fun onFullscreenViewChanged(customView: View?)
+        /** Ask the user (dialog) whether to grant a web permission. */
+        fun onWebPermissionAsk(tab: BrowserTab, host: String, resourceLabel: String, onResult: (Boolean) -> Unit)
+    }
+
+    /** Provided by MainActivity: request an Android runtime permission. */
+    var permissionRequester: ((permission: String, callback: (Boolean) -> Unit) -> Unit)? = null
+
+    /** Provided by MainActivity: launch the system file picker. */
+    var fileChooserLauncher: ((intent: Intent, callback: (Uri?) -> Unit) -> Unit)? = null
+
+    private val webViews = HashMap<String, WebView>()
+    private val clients = HashMap<String, KimiaClients>()
+
+    @Volatile var currentSettings: BrowserSettings = BrowserSettings.DEFAULT
+    @Volatile var blockerEngine: org.kimia.browser.core.blocker.BlockerEngine? = null
+    @Volatile var siteSettingsResolver: (suspend (host: String) -> SiteSettings?)? = null
+    @Volatile var onBlockedRequest: ((pageHost: String, blockedHost: String, url: String, reason: String) -> Unit)? = null
+    @Volatile var onHistoryRecord: ((url: String, title: String, isPrivate: Boolean) -> Unit)? = null
+
+    fun activeWebViewCount(): Int = webViews.size
+    fun webView(tabId: String): WebView? = webViews[tabId]
+
+    fun getOrCreate(tab: BrowserTab): WebView {
+        webViews[tab.id]?.let { return it }
+        val wv = WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            if (tab.isPrivate) {
+                // Private tabs never read/write persistent site storage where
+                // the platform allows it. (Stock WebView cannot fully isolate
+                // storage per-tab; see README limitations.)
+                settings.domStorageEnabled = false
+                settings.databaseEnabled = false
+                settings.setRenderPriority(android.webkit.WebSettings.RenderPriority.HIGH)
+            }
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                callbacks.onDownloadRequested(tab.id, url, userAgent, contentDisposition, mimeType)
+            }
+            setOnLongClickListener {
+                val result = hitTestResult
+                val extra = result.extra
+                val kind = when (result.type) {
+                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> "imageAnchor"
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE -> "anchor"
+                    WebView.HitTestResult.IMAGE_TYPE -> "image"
+                    WebView.HitTestResult.TEXT_TYPE -> "text"
+                    else -> "other"
+                }
+                callbacks.onLongPress(tab.id, kind, extra)
+                true
+            }
+        }
+        val pair = KimiaClients(context, tab.id, this, callbacks)
+        wv.webViewClient = pair.viewClient
+        wv.webChromeClient = pair.chromeClient
+        webViews[tab.id] = wv
+        clients[tab.id] = pair
+        applySettings(wv, tab, null)
+        return wv
+    }
+
+    /** Attaches (or re-attaches) a tab's WebView into [container]. */
+    fun bind(tab: BrowserTab, container: ViewGroup) {
+        val wv = getOrCreate(tab)
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        if (wv.parent == null) container.addView(wv)
+    }
+
+    fun unbind(tabId: String) {
+        val wv = webViews[tabId] ?: return
+        (wv.parent as? ViewGroup)?.removeView(wv)
+    }
+
+    /** Destroys a tab's WebView (tab suspension / close). State must be saved by caller first. */
+    fun destroy(tabId: String) {
+        val wv = webViews.remove(tabId) ?: return
+        clients.remove(tabId)
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        wv.stopLoading()
+        wv.webChromeClient = WebChromeClient()
+        wv.destroy()
+    }
+
+    fun destroyAll() {
+        webViews.keys.toList().forEach { destroy(it) }
+    }
+
+    fun activityOrNull(): Activity? = context as? Activity
+
+    // ------------------------------------------------------------ settings
+
+    /** Effective JavaScript/cookie/image/zoom/UA values for a tab. */
+    suspend fun effectiveSite(tab: BrowserTab): SiteSettings? {
+        val host = UrlUtils.hostOf(tab.url) ?: return null
+        return siteSettingsResolver?.invoke(host)
+    }
+
+    fun applySettings(wv: WebView, tab: BrowserTab, site: SiteSettings?) {
+        val s = currentSettings
+        val ws = wv.settings
+        val js = site?.javaScriptEnabled ?: s.javaScriptEnabled
+        val images = site?.imagesEnabled ?: s.imagesEnabled
+        val cookies = if (tab.isPrivate) false else (site?.cookiesEnabled ?: s.cookiesEnabledGlobal)
+        val zoom = site?.zoomPercent ?: s.textZoomPercent
+
+        ws.javaScriptEnabled = js
+        ws.blockNetworkImage = !images
+        ws.loadsImagesAutomatically = images
+        ws.domStorageEnabled = if (tab.isPrivate) false else true
+        ws.databaseEnabled = !tab.isPrivate
+        ws.allowFileAccess = false
+        ws.allowContentAccess = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+            @Suppress("DEPRECATION") ws.allowUniversalAccessFromFileURLs = false
+            @Suppress("DEPRECATION") ws.allowFileAccessFromFileURLs = false
+        }
+        ws.mediaPlaybackRequiresUserGesture = site?.autoplayBlocked ?: s.autoplayBlocked
+        ws.setSupportZoom(s.forceZoomEnabled)
+        ws.builtInZoomControls = s.forceZoomEnabled
+        ws.displayZoomControls = false
+        ws.textZoom = zoom.coerceIn(50, 300)
+        ws.defaultFontSize = s.defaultFontSizeSp.coerceIn(10, 32)
+        ws.setGeolocationEnabled(((site?.locationPermission ?: "INHERIT").let {
+            if (it == "INHERIT") "ALLOW" else it
+        }) != "BLOCK")
+        @Suppress("DEPRECATION") ws.setRenderPriority(android.webkit.WebSettings.RenderPriority.HIGH)
+
+        val desktop = site?.desktopMode ?: tab.desktopMode
+        ws.useWideViewPort = desktop
+        ws.loadWithOverviewMode = desktop
+
+        val ua = resolveUserAgent(s, site, tab, desktop)
+        if (ua != null) ws.userAgentString = ua
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ws.safeBrowsingEnabled = true
+        }
+        ws.mixedContentMode = if (s.httpsOnly || s.warnOnHttp) {
+            android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        } else {
+            android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        }
+
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(cookies)
+        // Third-party cookies: the platform applies one global switch; the
+        // browser additionally requests SameSite-friendly loads where the
+        // WebView version supports it.
+        cm.setAcceptThirdPartyCookies(
+            wv,
+            cookies && s.thirdPartyCookies != BrowserSettings.COOKIES_BLOCK_ALL &&
+                s.thirdPartyCookies != BrowserSettings.COOKIES_BLOCK_THIRD_PARTY
+        )
+    }
+
+    private fun resolveUserAgent(s: BrowserSettings, site: SiteSettings?, tab: BrowserTab, desktop: Boolean): String? {
+        site?.userAgent?.takeIf { it.isNotBlank() }?.let { return it }
+        tab.customUserAgent?.takeIf { it.isNotBlank() }?.let { return it }
+        if (s.customUserAgent.isNotBlank() && s.userAgentMode == BrowserSettings.UA_CUSTOM) return s.customUserAgent
+        return when {
+            desktop && s.userAgentMode != BrowserSettings.UA_MOBILE -> {
+                // Desktop UA (Chrome on Linux shape, mobile platform tokens removed).
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            }
+            s.userAgentMode == BrowserSettings.UA_DESKTOP -> {
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            }
+            else -> null // default WebView mobile UA
+        }
+    }
+
+    // ------------------------------------------------------------ navigation
+
+    fun load(tab: BrowserTab, url: String) {
+        val wv = getOrCreate(tab)
+        val s = currentSettings
+        val target = if (s.httpsOnly) UrlUtils.upgrade(url) else url
+        if (s.doNotTrack) {
+            wv.loadUrl(target, mapOf("DNT" to "1"))
+        } else if (wv.url == target) {
+            wv.reload()
+        } else {
+            wv.loadUrl(target)
+        }
+    }
+
+    fun reload(tabId: String) { webViews[tabId]?.reload() }
+    fun stopLoading(tabId: String) { webViews[tabId]?.stopLoading() }
+    fun goBack(tabId: String) { webViews[tabId]?.goBack() }
+    fun goForward(tabId: String) { webViews[tabId]?.goForward() }
+    fun canGoBack(tabId: String): Boolean = webViews[tabId]?.canGoBack() == true
+    fun canGoForward(tabId: String): Boolean = webViews[tabId]?.canGoForward() == true
+    fun currentUrl(tabId: String): String? = webViews[tabId]?.url
+    fun currentTitle(tabId: String): String? = webViews[tabId]?.title
+
+    fun evaluate(tabId: String, script: String) {
+        webViews[tabId]?.evaluateJavascript(script, null)
+    }
+
+    suspend fun evaluateString(tabId: String, script: String): String {
+        val wv = webViews[tabId] ?: return ""
+        return withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine { cont ->
+                wv.evaluateJavascript(script) { result ->
+                    if (!cont.isActive) return@evaluateJavascript
+                    val decoded = runCatching {
+                        (Json.parse(result ?: "\"\"") as? JsonString)?.value ?: ""
+                    }.getOrDefault("")
+                    cont.resume(decoded)
+                }
+            }
+        }
+    }
+
+    /** Full HTML of the live page (for reader extraction / save-for-offline). */
+    suspend fun pageHtml(tabId: String): String =
+        evaluateString(tabId, "document.documentElement.outerHTML")
+
+    suspend fun selectedText(tabId: String): String =
+        evaluateString(tabId, "window.getSelection ? window.getSelection().toString() : ''")
+
+    fun findAll(tabId: String, query: String) {
+        webViews[tabId]?.findAllAsync(query)
+    }
+
+    fun clearFind(tabId: String) {
+        webViews[tabId]?.clearMatches()
+    }
+
+    /** Captures a small preview bitmap for the tab grid (best effort). */
+    fun captureThumbnail(tabId: String, width: Int = 360, height: Int = 240): Bitmap? {
+        val wv = webViews[tabId] ?: return null
+        if (wv.width == 0 || wv.height == 0) return null
+        return try {
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            val scaleX = width.toFloat() / wv.width
+            val scaleY = height.toFloat() / wv.height
+            canvas.scale(scaleX, scaleY)
+            wv.draw(canvas)
+            bmp
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun saveWebViewState(tabId: String): android.os.Bundle? {
+        val wv = webViews[tabId] ?: return null
+        return android.os.Bundle().also { wv.saveState(it) }
+    }
+
+    fun restoreWebViewState(tabId: String, state: android.os.Bundle) {
+        webViews[tabId]?.restoreState(state)
+    }
+
+    /** Cookie header for a URL (used by the download engine). */
+    fun cookiesFor(url: String): String? =
+        CookieManager.getInstance().getCookie(url)
+
+    /** Clears WebView-side data selected by the privacy actions. */
+    fun clearWebData(history: Boolean, cookies: Boolean, cache: Boolean, formData: Boolean) {
+        val app = KimiaApplication.from(context)
+        val scope = app.appScope
+        scope.launch {
+            withContext(Dispatchers.Main) {
+                val anyWv = webViews.values.firstOrNull() ?: WebView(context).also { it.destroy() }
+                if (cache) anyWv.clearCache(true)
+                if (formData) anyWv.clearFormData()
+                if (history) anyWv.clearHistory()
+                if (cookies) {
+                    val cm = CookieManager.getInstance()
+                    cm.removeAllCookies(null)
+                    cm.flush()
+                }
+            }
+        }
+    }
+
+    internal fun handleFileChooser(callback: ValueCallback<Array<Uri>>, intent: Intent) {
+        val launcher = fileChooserLauncher
+        if (launcher == null) {
+            callback.onReceiveValue(null)
+            return
+        }
+        launcher(intent) { uri ->
+            callback.onReceiveValue(if (uri == null) null else arrayOf(uri))
+        }
+    }
+}

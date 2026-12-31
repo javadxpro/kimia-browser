@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Splash / window theme; the Compose theme takes over immediately after. -->
+    <style name="Theme.KIMIA" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/kimia_bg</item>
+        <item name="android:statusBarColor">@color/kimia_bg</item>
+        <item name="android:navigationBarColor">@color/kimia_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

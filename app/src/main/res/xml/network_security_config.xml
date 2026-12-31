@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A browser must be able to load http:// pages (with a warning when the
+  user enables it), so cleartext is permitted at the platform level and the
+  HTTP warning / HTTPS-Only upgrade is enforced by the browser itself.
+  Certificate validation is NEVER relaxed here.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

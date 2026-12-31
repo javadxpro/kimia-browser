@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">مرورگر کیمیا</string>
+    <string name="intent_open_link">باز کردن در مرورگر کیمیا</string>
+
+    <string name="search_hint">جستجو یا وارد کردن نشانی</string>
+    <string name="searching">در حال جستجو…</string>
+    <string name="frequently_visited">پربازدیدترین‌ها</string>
+    <string name="recently_visited">اخیراً بازدید شده‌ها</string>
+    <string name="my_bookmarks">نشان‌ها</string>
+    <string name="my_downloads">دانلودها</string>
+    <string name="private_tab">زبانهٔ خصوصی</string>
+    <string name="new_tab">زبانهٔ جدید</string>
+    <string name="close_tab">بستن زبانه</string>
+    <string name="reload">بارگذاری مجدد</string>
+    <string name="home">خانه</string>
+    <string name="back">بازگشت</string>
+    <string name="forward">جلو</string>
+
+    <string name="tabs">زبانه‌ها</string>
+    <string name="tab_search_hint">جستجوی زبانه‌ها</string>
+    <string name="ungrouped">بدون گروه</string>
+    <string name="new_group">گروه جدید</string>
+    <string name="rename_group">تغییر نام گروه</string>
+    <string name="delete_group">حذف گروه</string>
+    <string name="pin_tab">سنجاق کردن زبانه</string>
+    <string name="unpin_tab">برداشتن سنجاق</string>
+    <string name="duplicate_tab">تکثیر زبانه</string>
+    <string name="move_to_group">انتقال به گروه…</string>
+    <string name="close_all_tabs">بستن همهٔ زبانه‌ها</string>
+    <string name="close_other_tabs">بستن زبانه‌های دیگر</string>
+    <string name="reopen_closed_tab">باز کردن دوبارهٔ زبانهٔ بسته‌شده</string>
+    <string name="share_page">اشتراک‌گذاری صفحه</string>
+    <string name="reader_mode">حالت مطالعه</string>
+
+    <string name="menu_new_tab">زبانهٔ جدید</string>
+    <string name="menu_new_private_tab">زبانهٔ خصوصی جدید</string>
+    <string name="menu_bookmarks">نشان‌ها</string>
+    <string name="menu_history">تاریخچه</string>
+    <string name="menu_downloads">دانلودها</string>
+    <string name="menu_settings">تنظیمات</string>
+    <string name="menu_privacy_center">مرکز حریم خصوصی</string>
+    <string name="menu_desktop_site">نمای دسکتاپ</string>
+    <string name="menu_find_in_page">یافتن در صفحه</string>
+    <string name="menu_translate_page">ترجمهٔ صفحه</string>
+    <string name="menu_add_bookmark">افزودن نشان</string>
+    <string name="menu_copy_link">رونوشت پیوند</string>
+    <string name="menu_open_in_new_tab">باز کردن در زبانهٔ جدید</string>
+
+    <string name="privacy_center">مرکز حریم خصوصی</string>
+    <string name="blocked_today">مسدودشده امروز</string>
+    <string name="blocked_total">مسدودشده کل</string>
+    <string name="clear_browsing_data">پاک کردن داده‌های مرور</string>
+    <string name="clear_history">پاک کردن تاریخچه</string>
+    <string name="clear_cookies">پاک کردن کوکی‌ها</string>
+    <string name="clear_cache">پاک کردن حافظهٔ نهان</string>
+    <string name="clear_form_data">پاک کردن داده‌های فرم</string>
+    <string name="clear_download_history">پاک کردن تاریخچهٔ دانلود</string>
+    <string name="site_permissions">دسترسی‌های سایت</string>
+    <string name="secure_connection">اتصال امن</string>
+    <string name="insecure_connection">ناامن</string>
+    <string name="private_browsing_note">زبانه‌های خصوصی در تاریخچه، نشان‌ها یا نشست مرور ذخیره نمی‌شوند. داده‌های موقت سایت هنگام بستن زبانهٔ خصوصی دور ریخته می‌شوند.</string>
+    <string name="blocker_note">مسدودسازی محتوا از رهگیری درخواست در WebView استفاده می‌کند. این روش معادل فیلتر شبکه‌ای کامل (مانند VPN) نیست و بر برنامه‌های دیگر اثری ندارد.</string>
+
+    <string name="add_bookmark">افزودن نشان</string>
+    <string name="edit_bookmark">ویرایش نشان</string>
+    <string name="new_folder">پوشهٔ جدید</string>
+    <string name="import_bookmarks">درون‌ریزی نشان‌ها (HTML)</string>
+    <string name="export_bookmarks">برون‌ریزی نشان‌ها (HTML)</string>
+    <string name="search_bookmarks">جستجو در نشان‌ها</string>
+    <string name="search_history">جستجو در تاریخچه</string>
+    <string name="today">امروز</string>
+    <string name="yesterday">دیروز</string>
+    <string name="total_visits">کل بازدیدها</string>
+    <string name="unique_sites">سایت‌های یکتا</string>
+
+    <string name="downloads">دانلودها</string>
+    <string name="pause_download">مکث</string>
+    <string name="resume_download">ادامه</string>
+    <string name="cancel_download">لغو</string>
+    <string name="retry_download">تلاش دوباره</string>
+    <string name="delete_download">حذف فایل</string>
+    <string name="open_file">باز کردن</string>
+    <string name="share_file">اشتراک‌گذاری</string>
+    <string name="download_started">دانلود آغاز شد</string>
+    <string name="insufficient_storage">فضای خالی کافی برای این دانلود وجود ندارد.</string>
+
+    <string name="reader_unavailable">حالت مطالعه نتوانست محتوای خواندنی از این صفحه استخراج کند. بعضی سایت‌ها پشتیبانی نمی‌شوند.</string>
+    <string name="save_for_offline">ذخیره برای مطالعهٔ آفلاین</string>
+    <string name="saved_offline">در فهرست مطالعه ذخیره شد</string>
+    <string name="reading_list">فهرست مطالعه</string>
+    <string name="reading_time">دقیقه مطالعه</string>
+
+    <string name="scan_qr">اسکن کد QR</string>
+    <string name="create_qr">ساخت کد QR</string>
+    <string name="qr_result">نتیجهٔ QR</string>
+    <string name="open_link">باز کردن پیوند</string>
+    <string name="copy_text">رونوشت متن</string>
+    <string name="camera_permission_needed">برای اسکن کد QR دسترسی به دوربین لازم است. این دسترسی فقط هنگام باز کردن اسکنر درخواست می‌شود.</string>
+
+    <string name="translate">ترجمه</string>
+    <string name="translate_hint">متن موردنظر برای ترجمه را بنویسید یا جای‌گذاری کنید…</string>
+    <string name="translation_requires_internet">ترجمه نیازمند اتصال اینترنت و یک ارائه‌دهندهٔ خارجی است. هیچ مدل ترجمه‌ای همراه برنامه نیست.</string>
+    <string name="translation_history">تاریخچهٔ ترجمه</string>
+    <string name="detected_language">زبان تشخیص‌داده‌شده:</string>
+
+    <string name="sec_general">عمومی</string>
+    <string name="sec_appearance">ظاهر</string>
+    <string name="sec_search">جستجو</string>
+    <string name="sec_tabs">زبانه‌ها</string>
+    <string name="sec_privacy">حریم خصوصی</string>
+    <string name="sec_security">امنیت</string>
+    <string name="sec_website">تنظیمات سایت</string>
+    <string name="sec_downloads">دانلودها</string>
+    <string name="sec_reading">مطالعه</string>
+    <string name="sec_translation">ترجمه</string>
+    <string name="sec_content_protection">محافظت از محتوا</string>
+    <string name="sec_accessibility">دسترسی‌پذیری</string>
+    <string name="sec_storage">فضای ذخیره‌سازی</string>
+    <string name="sec_about">دربارهٔ مرورگر کیمیا</string>
+    <string name="reset_defaults">بازنشانی همهٔ تنظیمات به پیش‌فرض</string>
+    <string name="reset_defaults_confirm">همهٔ تنظیمات به حالت پیش‌فرض برمی‌گردند. نشان‌ها، تاریخچه و دانلودها حفظ می‌شوند.</string>
+    <string name="export_backup">برون‌ریزی نسخهٔ پشتیبان</string>
+    <string name="import_backup">بازیابی نسخهٔ پشتیبان</string>
+    <string name="export_encrypted_backup">برون‌ریزی پشتیبان رمزنگاری‌شده (کلید دستگاه)</string>
+
+    <string name="cancel">لغو</string>
+    <string name="ok">تأیید</string>
+    <string name="save">ذخیره</string>
+    <string name="delete">حذف</string>
+    <string name="search">جستجو</string>
+    <string name="yes">بله</string>
+    <string name="no">خیر</string>
+    <string name="allow">اجازه</string>
+    <string name="block">مسدود</string>
+    <string name="ask">پرسیدن</string>
+    <string name="title">عنوان</string>
+    <string name="url">نشانی</string>
+    <string name="name">نام</string>
+    <string name="loading">در حال بارگذاری…</string>
+    <string name="no_items">هنوز چیزی اینجا نیست</string>
+    <string name="close">بستن</string>
+    <string name="undo">واگرد</string>
+    <string name="deny">رد کردن</string>
+</resources>

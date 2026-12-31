@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Auto-backup includes bookmarks/history/settings databases but excludes
+     caches and WebView data (cookies/history of websites stay on device). -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="WebViewChromiumPrefs.xml" />
+    <exclude domain="database" path="webview.db" />
+    <exclude domain="database" path="webview.db-journal" />
+    <exclude domain="file" path="cache/" />
+</full-backup-content>
