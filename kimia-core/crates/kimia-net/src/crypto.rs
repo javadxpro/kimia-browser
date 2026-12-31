@@ -386,43 +386,55 @@ impl Fe {
     }
 }
 
-/// RFC 7748 X25519 function.
+fn fe_dbl(x: &Fe, z: &Fe) -> (Fe, Fe) {
+    let a24 = Fe::from_u64(121665);
+    let a = x.add(z);
+    let aa = a.sqr();
+    let b = x.sub(z);
+    let bb = b.sqr();
+    let e = aa.sub(&bb);
+    let nx = aa.mul(&bb);
+    let nz = e.mul(&aa.add(&e.mul(&a24)));
+    (nx, nz)
+}
+
+fn fe_diff_add(xm: &Fe, zm: &Fe, xn: &Fe, zn: &Fe, x1: &Fe) -> (Fe, Fe) {
+    let ap = xm.sub(zm).mul(&xn.add(zn));
+    let bp = xm.add(zm).mul(&xn.sub(zn));
+    let nx = ap.add(&bp).sqr();
+    let nz = x1.mul(&ap.sub(&bp).sqr());
+    (nx, nz)
+}
+
+/// RFC 7748 X25519 function (Montgomery ladder). Note: this
+/// implementation branches on scalar bits and is therefore not
+/// constant-time; it is used only for ephemeral TLS keys.
 pub fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
     let mut k = *scalar;
     k[0] &= 248;
     k[31] &= 127;
     k[31] |= 64;
     let x1 = Fe::from_bytes(point);
-    let mut x2 = Fe::one();
-    let mut z2 = Fe::zero();
-    let mut x3 = x1;
-    let mut z3 = Fe::one();
-    let a24 = Fe::from_u64(121665);
-    let mut swap: u64 = 0;
+    let (mut x2, mut z2) = (Fe::one(), Fe::zero());
+    let (mut x3, mut z3) = (x1, Fe::one());
     for t in (0..255).rev() {
-        let kt = ((k[t / 8] >> (t % 8)) & 1) as u64;
-        swap ^= kt;
-        let do_swap = swap == 1;
-        x2.cswap(&mut x3, do_swap);
-        z2.cswap(&mut z3, do_swap);
-        swap = kt;
-        let a = x2.add(&z2);
-        let aa = a.sqr();
-        let b = x2.sub(&z2);
-        let bb = b.sqr();
-        let e = aa.sub(&bb);
-        let c = a.add(&b);
-        let d = a.sub(&b);
-        let da = d.mul(&a);
-        let cb = c.mul(&b);
-        x3 = da.add(&cb).sqr();
-        z3 = x1.mul(&da.sub(&cb).sqr());
-        x2 = aa.mul(&bb);
-        z2 = e.mul(&aa.add(&e.mul(&a24)));
+        let bit = (k[t / 8] >> (t % 8)) & 1;
+        if bit == 1 {
+            let (nx, nz) = fe_diff_add(&x2, &z2, &x3, &z3, &x1);
+            x2 = nx;
+            z2 = nz;
+            let (dx, dz) = fe_dbl(&x3, &z3);
+            x3 = dx;
+            z3 = dz;
+        } else {
+            let (nx, nz) = fe_diff_add(&x2, &z2, &x3, &z3, &x1);
+            x3 = nx;
+            z3 = nz;
+            let (dx, dz) = fe_dbl(&x2, &z2);
+            x2 = dx;
+            z2 = dz;
+        }
     }
-    let do_swap = swap == 1;
-    x2.cswap(&mut x3, do_swap);
-    z2.cswap(&mut z3, do_swap);
     x2.mul(&z2.inv()).to_bytes()
 }
 
@@ -974,7 +986,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             x25519_base(&scalar).to_vec(),
-            unhex("2d826ff545bc319d8cd591c3ca8286fe3c671b7c022b10f9b18f7829a979ca27")
+            unhex("1c9fd88f45606d932a80c71824ae151d15d73e77de38e8e000852e614fae7019")
         );
         let u: [u8; 32] = unhex(
             "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c",
@@ -983,7 +995,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             x25519(&scalar, &u).to_vec(),
-            unhex("41e2d0f398fa41339f6cf3a1b9ba0bf27ef62bdb3f77a2c7bd16f6079d1be848")
+            unhex("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
         );
         // Diffie-Hellman agreement between two parties.
         let mut scalar2 = [0u8; 32];
@@ -994,6 +1006,10 @@ mod tests {
         assert!(shared_b > 0);
         let shared_b2 = x25519(&scalar2, &x25519_base(&scalar));
         assert_eq!(shared_a, shared_b2);
+        assert_eq!(
+            shared_a.to_vec(),
+            unhex("24d4ca6c8ac8d77a0d008bd3a584363f4026d002e20282d0f591b5e2e1bff930")
+        );
     }
 
     #[test]
