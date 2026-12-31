@@ -234,6 +234,15 @@ fn read_huffman_code(br: &mut BitReader, alphabet_size: usize) -> R<Huffman> {
             }
             syms.push(s);
         }
+        if nsym == 1 {
+            // Single-symbol code: the symbol is returned without
+            // consuming any bits (RFC 7932 section 3.4).
+            return Ok(Huffman {
+                counts: [0; 16],
+                symbols: Vec::new(),
+                single: Some(syms[0] as u16),
+            });
+        }
         let mut lengths = vec![0u8; alphabet_size];
         let pattern: &[u8] = match nsym {
             1 => &[0],
@@ -302,45 +311,79 @@ fn read_code_length_code_len(br: &mut BitReader) -> R<u8> {
     }
 }
 
-/// Decodes the code-length sequence of an alphabet using the
-/// code-length prefix code, expanding repeat codes 16 and 17
-/// (RFC 7932 section 3.5).
-fn read_symbol_lengths(br: &mut BitReader, code: &Huffman, alphabet_size: usize) -> R<Vec<u8>> {
-    fn flush(
-        lengths: &mut Vec<u8>,
-        pending: &mut Option<(u16, usize)>,
-        last_nonzero: u8,
-        alphabet_size: usize,
-    ) -> R<()> {
-        if let Some((kind, count)) = pending.take() {
-            if lengths.len() + count > alphabet_size {
-                return bad("code length repeat exceeds alphabet size");
-            }
-            let value = if kind == 16 {
-                if last_nonzero != 0 {
-                    last_nonzero
-                } else {
-                    8
-                }
-            } else {
-                0
-            };
-            for _ in 0..count {
-                lengths.push(value);
-            }
+/// Emits `count` copies of a code length, charging them against
+/// the remaining Kraft space (32768 units).
+fn emit_lengths(
+    lengths: &mut Vec<u8>,
+    value: u8,
+    count: usize,
+    space: &mut i32,
+    alphabet_size: usize,
+) -> R<()> {
+    if lengths.len() + count > alphabet_size {
+        return bad("code length repeat exceeds alphabet size");
+    }
+    if value != 0 {
+        *space -= count as i32 * (32768i32 >> value);
+        if *space < 0 {
+            return bad("code lengths over-subscribe the code space");
         }
+    }
+    for _ in 0..count {
+        lengths.push(value);
+    }
+    Ok(())
+}
+
+fn flush_pending(
+    lengths: &mut Vec<u8>,
+    pending: &mut Option<(u16, usize)>,
+    last_nonzero: u8,
+    space: &mut i32,
+    alphabet_size: usize,
+) -> R<()> {
+    if let Some((kind, count)) = pending.take() {
+        let value = if kind == 16 {
+            if last_nonzero != 0 {
+                last_nonzero
+            } else {
+                8
+            }
+        } else {
+            0
+        };
+        emit_lengths(lengths, value, count, space, alphabet_size)
+    } else {
         Ok(())
     }
+}
 
+/// Decodes the code-length sequence of an alphabet using the
+/// code-length prefix code, expanding repeat codes 16 and 17
+/// (RFC 7932 section 3.5). Reading stops as soon as the emitted
+/// non-zero lengths complete the code (Kraft space exhausted);
+/// any remaining lengths are zero, matching the encoder rule
+/// that trailing zero lengths are omitted from the stream.
+fn read_symbol_lengths(br: &mut BitReader, code: &Huffman, alphabet_size: usize) -> R<Vec<u8>> {
     let mut lengths: Vec<u8> = Vec::with_capacity(alphabet_size);
     let mut last_nonzero: u8 = 0;
     let mut pending: Option<(u16, usize)> = None;
-    while lengths.len() < alphabet_size {
+    let mut space: i32 = 32768;
+    while lengths.len() < alphabet_size && space > 0 {
         let sym = code.decode(br)?;
         match sym {
             0..=15 => {
-                flush(&mut lengths, &mut pending, last_nonzero, alphabet_size)?;
-                lengths.push(sym as u8);
+                flush_pending(
+                    &mut lengths,
+                    &mut pending,
+                    last_nonzero,
+                    &mut space,
+                    alphabet_size,
+                )?;
+                if space == 0 {
+                    break;
+                }
+                emit_lengths(&mut lengths, sym as u8, 1, &mut space, alphabet_size)?;
                 if sym != 0 {
                     last_nonzero = sym as u8;
                 }
@@ -350,12 +393,40 @@ fn read_symbol_lengths(br: &mut BitReader, code: &Huffman, alphabet_size: usize)
                 match pending {
                     Some((16, c)) => pending = Some((16, 4 * (c - 2) + extra)),
                     _ => {
-                        flush(&mut lengths, &mut pending, last_nonzero, alphabet_size)?;
+                        flush_pending(
+                            &mut lengths,
+                            &mut pending,
+                            last_nonzero,
+                            &mut space,
+                            alphabet_size,
+                        )?;
+                        if space == 0 {
+                            break;
+                        }
                         pending = Some((16, extra));
                     }
                 }
-                if lengths.len() + pending.unwrap().1 > alphabet_size {
+                let count = pending.unwrap().1;
+                if lengths.len() + count > alphabet_size {
                     return bad("code length repeat exceeds alphabet size");
+                }
+                // A repeat of the previous non-zero length: if it
+                // exactly completes the code, the stream omits
+                // everything after it, so stop here.
+                let value = if last_nonzero != 0 { last_nonzero } else { 8 };
+                let contrib = (32768i32 >> value) as usize;
+                if count * contrib > space as usize {
+                    return bad("code length repeat exceeds code space");
+                }
+                if count * contrib == space as usize {
+                    flush_pending(
+                        &mut lengths,
+                        &mut pending,
+                        last_nonzero,
+                        &mut space,
+                        alphabet_size,
+                    )?;
+                    break;
                 }
             }
             17 => {
@@ -363,7 +434,16 @@ fn read_symbol_lengths(br: &mut BitReader, code: &Huffman, alphabet_size: usize)
                 match pending {
                     Some((17, c)) => pending = Some((17, 8 * (c - 2) + extra)),
                     _ => {
-                        flush(&mut lengths, &mut pending, last_nonzero, alphabet_size)?;
+                        flush_pending(
+                            &mut lengths,
+                            &mut pending,
+                            last_nonzero,
+                            &mut space,
+                            alphabet_size,
+                        )?;
+                        if space == 0 {
+                            break;
+                        }
                         pending = Some((17, extra));
                     }
                 }
@@ -374,9 +454,21 @@ fn read_symbol_lengths(br: &mut BitReader, code: &Huffman, alphabet_size: usize)
             _ => return bad("invalid code length symbol"),
         }
     }
-    flush(&mut lengths, &mut pending, last_nonzero, alphabet_size)?;
-    if lengths.len() != alphabet_size {
-        return bad("code length sequence has wrong size");
+    if space == 0 {
+        while lengths.len() < alphabet_size {
+            lengths.push(0);
+        }
+    } else {
+        flush_pending(
+            &mut lengths,
+            &mut pending,
+            last_nonzero,
+            &mut space,
+            alphabet_size,
+        )?;
+        if lengths.len() != alphabet_size {
+            return bad("code length sequence has wrong size");
+        }
     }
     Ok(lengths)
 }
@@ -893,10 +985,10 @@ pub fn brotli_decompress(data: &[u8], max_output: usize) -> Result<Vec<u8>, NetE
                 return bad("non-positive backward distance");
             }
             let max_allowed = window_size.min(out.len());
-            if out.len() - mb_start + clen > mlen {
-                return bad("copy exceeds meta-block length");
-            }
             if (dist as usize) <= max_allowed {
+                if out.len() - mb_start + clen > mlen {
+                    return bad("copy exceeds meta-block length");
+                }
                 let d = dist as usize;
                 let start = out.len() - d;
                 for i in 0..clen {
@@ -904,9 +996,13 @@ pub fn brotli_decompress(data: &[u8], max_output: usize) -> Result<Vec<u8>, NetE
                     out.push(b);
                 }
             } else {
+                // The transformed dictionary word is copied in
+                // full; its length may differ from the copy
+                // length that selected the base word (RFC 7932
+                // sections 8 and 9.3).
                 let word = dictionary_word(clen, dist as usize, max_allowed)?;
-                if word.len() != clen {
-                    return bad("dictionary word length mismatch");
+                if out.len() - mb_start + word.len() > mlen {
+                    return bad("dictionary word exceeds meta-block length");
                 }
                 out.extend_from_slice(&word);
             }
