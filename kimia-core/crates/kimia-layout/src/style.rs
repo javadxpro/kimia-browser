@@ -184,6 +184,8 @@ pub struct ComputedStyle {
     pub flex_basis: Length,
     /// [row-gap, column-gap]
     pub gap: [Length; 2],
+    /// [horizontal, vertical] border-spacing for tables.
+    pub border_spacing: [Length; 2],
     pub grid_template_columns: Vec<TrackSize>,
     pub grid_template_rows: Vec<TrackSize>,
     pub grid_col_start: Option<i32>,
@@ -232,6 +234,7 @@ impl ComputedStyle {
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
             gap: [Length::Px(0.0); 2],
+            border_spacing: [Length::Px(0.0); 2],
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
             grid_col_start: None,
@@ -291,6 +294,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         flex_shrink: 1.0,
         flex_basis: Length::Auto,
         gap: [Length::Px(0.0); 2],
+        border_spacing: [Length::Px(0.0); 2],
         grid_template_columns: Vec::new(),
         grid_template_rows: Vec::new(),
         grid_col_start: None,
@@ -1358,6 +1362,17 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     "bottom" => style.bottom = l,
                     _ => style.left = l,
                 }
+            }
+        }
+        "border-spacing" => {
+            let parsed: Vec<Length> = value
+                .split_whitespace()
+                .filter_map(parse_length)
+                .collect();
+            match parsed.as_slice() {
+                [a] => style.border_spacing = [*a, *a],
+                [a, b, ..] => style.border_spacing = [*a, *b],
+                _ => {}
             }
         }
         "grid-template-columns" => {

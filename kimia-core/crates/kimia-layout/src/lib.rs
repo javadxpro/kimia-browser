@@ -32,7 +32,9 @@
 //! definite and auto placement with spans, gap, and
 //! justify/align distribution (subset: no repeat()/minmax(),
 //! negative lines are auto, row spans in auto-row sizing are
-//! approximated by deficit distribution).
+//! approximated by deficit distribution). Tables honor
+//! `rowspan` (cells stretch over their spanned rows) and
+//! `border-spacing` under the default separate-borders model.
 //! Replaced elements (`img`, `input`, `button`, `select`,
 //! `textarea`, `iframe`, `canvas`, `video`, `embed`, `object`) are
 //! sized from CSS, then HTML attributes, then UA defaults.
@@ -115,6 +117,8 @@ struct TableCellInfo {
     node: NodeId,
     style: ComputedStyle,
     span: usize,
+    rowspan: usize,
+    col: usize,
 }
 
 /// Collected table structure: optional caption, rows of cells,
@@ -125,6 +129,8 @@ struct TableGrid {
     caption: Option<(NodeId, ComputedStyle)>,
     rows: Vec<Vec<TableCellInfo>>,
     cols: Vec<f64>,
+    /// [horizontal, vertical] border-spacing, resolved.
+    spacing: [f64; 2],
 }
 
 /// A single paint operation, in painter's order.
@@ -822,13 +828,17 @@ impl<'a> Ctx<'a> {
         let mut table_grid: Option<TableGrid> = None;
         let (ml, mr, content_w) = if is_table {
             let mut grid = self.table_grid(node, style, cb_width);
+            let spacing_h = grid.spacing[0];
             let dims = match style
                 .width
                 .resolve(font, Some(cb_width))
                 .map(|w| clamp_len(w, min_w, max_w))
             {
                 Some(w) => {
-                    distribute_cols(&mut grid.cols, w.max(0.0));
+                    let avail = (w.max(0.0)
+                        - spacing_h * (grid.cols.len() + 1) as f64)
+                        .max(0.0);
+                    distribute_cols(&mut grid.cols, avail);
                     let ml = style.margin[3].resolve(font, Some(cb_width));
                     let mr = style.margin[1].resolve(font, Some(cb_width));
                     let rest = cb_width - w.max(0.0) - pad[1] - pad[3] - 2.0 * border;
@@ -857,7 +867,9 @@ impl<'a> Ctx<'a> {
                             (cb_width - ml - mr - pad[1] - pad[3] - 2.0 * border).max(0.0);
                         (ml, mr, w)
                     } else {
-                        (ml, mr, grid.cols.iter().sum())
+                        let w = grid.cols.iter().sum::<f64>()
+                            + spacing_h * (grid.cols.len() + 1) as f64;
+                        (ml, mr, w)
                     }
                 }
             };
@@ -1135,12 +1147,20 @@ impl<'a> Ctx<'a> {
                     .and_then(|v| v.trim().parse::<usize>().ok())
                     .filter(|&n| n > 0)
                     .unwrap_or(1);
+                let rowspan = ctx
+                    .doc
+                    .get_attribute(child, "rowspan")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(1);
                 let mut cs = cs;
                 cs.margin = [Length::Px(0.0); 4];
                 cells.push(TableCellInfo {
                     node: child,
                     style: cs,
                     span,
+                    rowspan,
+                    col: 0,
                 });
             }
             rows.push(cells);
@@ -1150,6 +1170,16 @@ impl<'a> Ctx<'a> {
             caption: None,
             rows: Vec::new(),
             cols: Vec::new(),
+            spacing: [
+                style.border_spacing[0]
+                    .resolve(style.font_size, Some(cb_width))
+                    .unwrap_or(0.0)
+                    .max(0.0),
+                style.border_spacing[1]
+                    .resolve(style.font_size, Some(cb_width))
+                    .unwrap_or(0.0)
+                    .max(0.0),
+            ],
         };
         for child in self.doc.node(node).children.clone() {
             if self.doc.element_name(child).is_none() {
@@ -1182,28 +1212,52 @@ impl<'a> Ctx<'a> {
             }
         }
 
+        // Assign columns, skipping slots occupied by rowspans
+        // from earlier rows.
+        {
+            use std::collections::HashSet;
+            let mut occupied: HashSet<(usize, usize)> = HashSet::new();
+            for (r, row) in grid.rows.iter_mut().enumerate() {
+                let mut c = 0usize;
+                for cell in row.iter_mut() {
+                    while occupied.contains(&(r, c)) {
+                        c += 1;
+                    }
+                    cell.col = c;
+                    for rr in r..r + cell.rowspan {
+                        for cc in c..c + cell.span {
+                            occupied.insert((rr, cc));
+                        }
+                    }
+                    c += cell.span;
+                }
+            }
+        }
         let ncols = grid
             .rows
             .iter()
-            .map(|r| r.iter().map(|c| c.span).sum::<usize>())
+            .map(|r| {
+                r.iter()
+                    .map(|c| c.col + c.span)
+                    .max()
+                    .unwrap_or(0)
+            })
             .max()
             .unwrap_or(0);
         let mut prefs = vec![0.0f64; ncols];
         for row in &grid.rows {
-            let mut i = 0usize;
             for cell in row {
                 let pref = self.preferred_width(cell.node, &cell.style, cb_width);
                 if cell.span == 1 {
-                    if i < ncols {
-                        prefs[i] = prefs[i].max(pref);
+                    if cell.col < ncols {
+                        prefs[cell.col] = prefs[cell.col].max(pref);
                     }
                 } else {
                     let per = pref / cell.span as f64;
-                    for j in i..(i + cell.span).min(ncols) {
+                    for j in cell.col..(cell.col + cell.span).min(ncols) {
                         prefs[j] = prefs[j].max(per);
                     }
                 }
-                i += cell.span;
             }
         }
         grid.cols = prefs;
@@ -1221,6 +1275,7 @@ impl<'a> Ctx<'a> {
         content_w: f64,
         grid: &TableGrid,
     ) -> (Vec<LayoutBox>, f64) {
+        let [sp_h, sp_v] = grid.spacing;
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut y = content_y;
         if let Some((cnode, cs)) = &grid.caption {
@@ -1228,29 +1283,124 @@ impl<'a> Ctx<'a> {
             y += b.rect.height;
             boxes.push(b);
         }
-        for row in &grid.rows {
-            let mut col_x = content_x;
-            let mut col_i = 0usize;
-            let mut row_h = 0.0f64;
-            let mut row_boxes: Vec<LayoutBox> = Vec::new();
-            for cell in row {
-                let cw: f64 = grid.cols[col_i..(col_i + cell.span).min(grid.cols.len())]
-                    .iter()
-                    .sum();
-                let b =
-                    self.layout_block(cell.node, &cell.style, col_x, cw, y, false, &[], None);
-                row_h = row_h.max(b.rect.height);
-                row_boxes.push(b);
-                col_x += cw;
-                col_i += cell.span;
+        let grid_top = y + sp_v;
+        // Column x positions (with border-spacing on both sides).
+        let mut col_x: Vec<f64> = Vec::with_capacity(grid.cols.len());
+        {
+            let mut x = content_x + sp_h;
+            for &w in &grid.cols {
+                col_x.push(x);
+                x += w + sp_h;
             }
-            for b in &mut row_boxes {
-                b.rect.height = row_h;
-            }
-            y += row_h;
-            boxes.append(&mut row_boxes);
         }
-        (boxes, y - content_y)
+        let cell_span_w = |cell: &TableCellInfo| -> f64 {
+            grid.cols[cell.col..(cell.col + cell.span).min(grid.cols.len())]
+                .iter()
+                .sum()
+        };
+        let cell_x = |cell: &TableCellInfo| -> f64 {
+            col_x.get(cell.col).copied().unwrap_or(content_x + sp_h)
+        };
+        // Row count includes rows created by overhanging rowspans.
+        let nrows = grid
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| {
+                row.iter()
+                    .map(|c| r + c.rowspan)
+                    .max()
+                    .unwrap_or(r + 1)
+                    .max(r + 1)
+            })
+            .max()
+            .unwrap_or(0);
+        if nrows == 0 {
+            return (boxes, y - content_y + sp_v);
+        }
+        // Measure pass: border-box height of every cell at its
+        // final width.
+        let mut measured: Vec<Vec<f64>> = Vec::with_capacity(grid.rows.len());
+        for row in &grid.rows {
+            let mut row_m = Vec::with_capacity(row.len());
+            for cell in row {
+                let snap = self.abs_snapshot();
+                let b = self.layout_block(
+                    cell.node,
+                    &cell.style,
+                    cell_x(cell),
+                    cell_span_w(cell),
+                    grid_top,
+                    false,
+                    &[],
+                    None,
+                );
+                self.abs_rollback(&snap);
+                row_m.push(b.rect.height);
+            }
+            measured.push(row_m);
+        }
+        // Row heights: single-row cells first, then spanning
+        // cells distribute their deficit over the spanned rows.
+        let mut row_h = vec![0.0f64; nrows];
+        for (r, row) in grid.rows.iter().enumerate() {
+            for (ci, cell) in row.iter().enumerate() {
+                if cell.rowspan == 1 {
+                    row_h[r] = row_h[r].max(measured[r][ci]);
+                }
+            }
+        }
+        for (r, row) in grid.rows.iter().enumerate() {
+            for (ci, cell) in row.iter().enumerate() {
+                if cell.rowspan > 1 {
+                    let have: f64 = row_h[r..r + cell.rowspan].iter().sum::<f64>()
+                        + sp_v * (cell.rowspan - 1) as f64;
+                    if measured[r][ci] > have {
+                        let add = (measured[r][ci] - have) / cell.rowspan as f64;
+                        for rr in r..r + cell.rowspan {
+                            row_h[rr] += add;
+                        }
+                    }
+                }
+            }
+        }
+        let mut row_y: Vec<f64> = Vec::with_capacity(nrows);
+        {
+            let mut yy = grid_top;
+            for &h in &row_h {
+                row_y.push(yy);
+                yy += h + sp_v;
+            }
+        }
+        // Final layout at the computed positions; auto-height
+        // cells stretch to their spanned rows.
+        for (r, row) in grid.rows.iter().enumerate() {
+            for cell in row {
+                let mut b = self.layout_block(
+                    cell.node,
+                    &cell.style,
+                    cell_x(cell),
+                    cell_span_w(cell),
+                    row_y[r],
+                    false,
+                    &[],
+                    None,
+                );
+                let height_auto = cell
+                    .style
+                    .height
+                    .resolve(cell.style.font_size, None)
+                    .is_none();
+                if height_auto && cell.rowspan > 0 {
+                    let spanned: f64 = row_h[r..r + cell.rowspan].iter().sum::<f64>()
+                        + sp_v * (cell.rowspan - 1) as f64;
+                    b.rect.height = spanned;
+                }
+                boxes.push(b);
+            }
+        }
+        let total = sp_v + row_h.iter().sum::<f64>() + sp_v * nrows as f64;
+        (boxes, y - content_y + total)
     }
 
     /// Lays out a flex container's items (subset: row/column,
@@ -3864,6 +4014,48 @@ mod tests {
             "heights {} {}", divs[1].rect.height, divs[2].rect.height);
         // Column gap: second column starts at 8 + 100 + 10.
         assert!(close(divs[2].rect.x, 118.0), "second x {}", divs[2].rect.x);
+    }
+
+    #[test]
+    fn table_rowspan_stretches_across_rows() {
+        let (doc, root) = lay(
+            "<table style=\"width: 200px\">
+               <tr><td rowspan=\"2\">a</td><td style=\"height: 30px\">b</td></tr>
+               <tr><td>c</td></tr>
+             </table>",
+            800.0,
+        );
+        let tds = named(&doc, &root, "td");
+        assert_eq!(tds.len(), 3);
+        // Row0 height: b's 30px content + 2px padding = 32 (its
+        // style height is content-box). Row1: c's line 19.2 + 2.
+        // The rowspan cell stretches over 32 + 21.2 = 53.2.
+        assert!(close(tds[0].rect.height, 53.2), "span h {}", tds[0].rect.height);
+        assert!(close(tds[2].rect.y, 40.0), "c y {}", tds[2].rect.y);
+        assert!(close(tds[2].rect.x, 108.0), "c x {}", tds[2].rect.x);
+        let table = named(&doc, &root, "table")[0];
+        assert!(close(table.rect.height, 53.2), "table h {}", table.rect.height);
+    }
+
+    #[test]
+    fn table_border_spacing() {
+        let (doc, root) = lay(
+            "<table style=\"border-spacing: 10px 5px; width: 230px\">
+               <tr><td>a</td><td>b</td></tr>
+             </table>",
+            800.0,
+        );
+        let tds = named(&doc, &root, "td");
+        assert_eq!(tds.len(), 2);
+        // Horizontal spacing 10px around/between: columns get
+        // (230 - 30) / 2 = 100 each, starting after 10px.
+        assert!(close(tds[0].rect.x, 18.0) && close(tds[0].rect.y, 13.0)
+            && close(tds[0].rect.width, 100.0),
+            "td0 {},{} w{}", tds[0].rect.x, tds[0].rect.y, tds[0].rect.width);
+        assert!(close(tds[1].rect.x, 128.0), "td1 x {}", tds[1].rect.x);
+        // Height: 5 + row 21.2 + 5.
+        let table = named(&doc, &root, "table")[0];
+        assert!(close(table.rect.height, 31.2), "table h {}", table.rect.height);
     }
 
     #[test]
