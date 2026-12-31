@@ -230,6 +230,9 @@ fn split_query_fragment(s: &str) -> (String, Option<String>, Option<String>) {
 fn parse_absolute(scheme: &str, rest: &str) -> Result<Url, ParseError> {
     let special = is_special_scheme(scheme);
     let (main, query, fragment) = split_query_fragment(rest);
+    if scheme == "file" {
+        return parse_file_url(main, query, fragment);
+    }
     let mut url = Url {
         scheme: scheme.to_string(),
         username: String::new(),
@@ -243,9 +246,6 @@ fn parse_absolute(scheme: &str, rest: &str) -> Result<Url, ParseError> {
     };
 
     if special {
-        if scheme == "file" {
-            return parse_file_url(main, query, fragment);
-        }
         // Special schemes ignore any number of leading '/' and '\'.
         let trimmed = main.trim_start_matches(['/', '\\']);
         let (authority, path_str) = split_authority_path(trimmed, true);
@@ -914,10 +914,10 @@ fn parse_file_url(
         url.path = parse_path(trimmed, true, &[], true);
         return Ok(url);
     }
-    let has_authority = main.starts_with("//")
-        || main.starts_with("/" + &bs.to_string())
-        || main.starts_with(&(bs.to_string() + "/"))
-        || main.starts_with(&(bs.to_string() + &bs.to_string()));
+    let first_two: Vec<char> = main.chars().take(2).collect();
+    let has_authority = first_two.len() == 2
+        && (first_two[0] == '/' || first_two[0] == bs)
+        && (first_two[1] == '/' || first_two[1] == bs);
     if has_authority {
         let (authority, path_str) = split_authority_path(&main[2..], true);
         url.host = parse_file_host(&authority)?;
