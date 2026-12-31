@@ -826,6 +826,234 @@ pub fn sha384(data: &[u8]) -> [u8; 48] {
     out
 }
 
+
+// ----------------------------------------------------------------
+// AES (FIPS-197) block encryption + AES-GCM AEAD (SP 800-38D)
+// Encryption only: GCM uses AES in CTR mode for both directions.
+// ----------------------------------------------------------------
+
+const AES_SBOX: [u8; 256] = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+];
+
+const AES_RCON: [u8; 15] = [
+    0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36, 0x6c, 0xd8, 0xab, 0x4d, 0x9a,
+];
+
+/// Expanded AES key: round keys (Nr+1 of them) in FIPS-197
+/// column-major byte order.
+pub struct Aes {
+    round_keys: Vec<[u8; 16]>,
+}
+
+impl Aes {
+    /// Key must be 16 (AES-128), 24 (AES-192), or 32 (AES-256)
+    /// bytes.
+    pub fn new(key: &[u8]) -> Aes {
+        let nk = key.len() / 4;
+        let nr = nk + 6;
+        let mut w: Vec<[u8; 4]> = Vec::with_capacity(4 * (nr + 1));
+        for i in 0..nk {
+            w.push([key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]);
+        }
+        for i in nk..4 * (nr + 1) {
+            let mut temp = w[i - 1];
+            if i % nk == 0 {
+                temp = [
+                    AES_SBOX[temp[1] as usize] ^ AES_RCON[i / nk - 1],
+                    AES_SBOX[temp[2] as usize],
+                    AES_SBOX[temp[3] as usize],
+                    AES_SBOX[temp[0] as usize],
+                ];
+            } else if nk > 6 && i % nk == 4 {
+                temp = [
+                    AES_SBOX[temp[0] as usize],
+                    AES_SBOX[temp[1] as usize],
+                    AES_SBOX[temp[2] as usize],
+                    AES_SBOX[temp[3] as usize],
+                ];
+            }
+            let prev = w[i - nk];
+            w.push([
+                prev[0] ^ temp[0],
+                prev[1] ^ temp[1],
+                prev[2] ^ temp[2],
+                prev[3] ^ temp[3],
+            ]);
+        }
+        let mut round_keys = Vec::with_capacity(nr + 1);
+        for r in 0..=nr {
+            let mut rk = [0u8; 16];
+            for c in 0..4 {
+                rk[4 * c..4 * c + 4].copy_from_slice(&w[4 * r + c]);
+            }
+            round_keys.push(rk);
+        }
+        Aes { round_keys }
+    }
+
+    pub fn encrypt_block(&self, block: &mut [u8; 16]) {
+        let nr = self.round_keys.len() - 1;
+        let mut state = *block;
+        add_round_key(&mut state, &self.round_keys[0]);
+        for round in 1..nr {
+            sub_bytes(&mut state);
+            shift_rows(&mut state);
+            mix_columns(&mut state);
+            add_round_key(&mut state, &self.round_keys[round]);
+        }
+        sub_bytes(&mut state);
+        shift_rows(&mut state);
+        add_round_key(&mut state, &self.round_keys[nr]);
+        *block = state;
+    }
+}
+
+fn add_round_key(state: &mut [u8; 16], rk: &[u8; 16]) {
+    for i in 0..16 {
+        state[i] ^= rk[i];
+    }
+}
+
+fn sub_bytes(state: &mut [u8; 16]) {
+    for b in state.iter_mut() {
+        *b = AES_SBOX[*b as usize];
+    }
+}
+
+fn shift_rows(state: &mut [u8; 16]) {
+    let old = *state;
+    for r in 0..4 {
+        for c in 0..4 {
+            state[r + 4 * c] = old[r + 4 * ((c + r) % 4)];
+        }
+    }
+}
+
+fn xtime(x: u8) -> u8 {
+    (x << 1) ^ (if x & 0x80 != 0 { 0x1b } else { 0x00 })
+}
+
+fn mix_columns(state: &mut [u8; 16]) {
+    for c in 0..4 {
+        let i = 4 * c;
+        let (a, b, cc, d) = (state[i], state[i + 1], state[i + 2], state[i + 3]);
+        state[i] = xtime(a) ^ (xtime(b) ^ b) ^ cc ^ d;
+        state[i + 1] = a ^ xtime(b) ^ (xtime(cc) ^ cc) ^ d;
+        state[i + 2] = a ^ b ^ xtime(cc) ^ (xtime(d) ^ d);
+        state[i + 3] = (xtime(a) ^ a) ^ b ^ cc ^ xtime(d);
+    }
+}
+
+/// GF(2^128) multiplication for GHASH (SP 800-38D Algorithm 1).
+fn gf128_mul(x: u128, y: u128) -> u128 {
+    const R: u128 = 0xe100_0000_0000_0000_0000_0000_0000_0000;
+    let mut z: u128 = 0;
+    let mut v = y;
+    for i in 0..128 {
+        if (x >> (127 - i)) & 1 == 1 {
+            z ^= v;
+        }
+        v = if v & 1 == 0 { v >> 1 } else { (v >> 1) ^ R };
+    }
+    z
+}
+
+fn ghash(h: u128, aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
+    let mut y: u128 = 0;
+    let mut blocks = |data: &[u8], y: &mut u128| {
+        for chunk in data.chunks(16) {
+            let mut block = [0u8; 16];
+            block[..chunk.len()].copy_from_slice(chunk);
+            *y = gf128_mul(*y ^ u128::from_be_bytes(block), h);
+        }
+    };
+    blocks(aad, &mut y);
+    blocks(ciphertext, &mut y);
+    let lens = ((aad.len() as u128) * 8) << 64 | ((ciphertext.len() as u128) * 8);
+    y = gf128_mul(y ^ lens, h);
+    y.to_be_bytes()
+}
+
+fn gcm_auth_tag(aes: &Aes, h: u128, j0: u128, aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
+    let mut ej0 = j0.to_be_bytes();
+    aes.encrypt_block(&mut ej0);
+    let s = ghash(h, aad, ciphertext);
+    let mut tag = [0u8; 16];
+    for i in 0..16 {
+        tag[i] = ej0[i] ^ s[i];
+    }
+    tag
+}
+
+fn gcm_ctr(aes: &Aes, j0: u128, data: &mut [u8]) {
+    let mut counter = j0;
+    for chunk in data.chunks_mut(16) {
+        counter = (counter & !0xffff_ffffu128) | (counter.wrapping_add(1) & 0xffff_ffffu128);
+        let mut ctr_block = counter.to_be_bytes();
+        aes.encrypt_block(&mut ctr_block);
+        for i in 0..chunk.len() {
+            chunk[i] ^= ctr_block[i];
+        }
+    }
+}
+
+fn gcm_params(key: &[u8], iv: &[u8; 12]) -> (Aes, u128, u128) {
+    let aes = Aes::new(key);
+    let mut h_block = [0u8; 16];
+    aes.encrypt_block(&mut h_block);
+    let h = u128::from_be_bytes(h_block);
+    let mut j0_bytes = [0u8; 16];
+    j0_bytes[..12].copy_from_slice(iv);
+    j0_bytes[15] = 1;
+    (aes, h, u128::from_be_bytes(j0_bytes))
+}
+
+/// AES-GCM encryption; returns ciphertext||tag (16-byte tag).
+pub fn aes_gcm_encrypt(key: &[u8], iv: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+    let (aes, h, j0) = gcm_params(key, iv);
+    let mut ct = plaintext.to_vec();
+    gcm_ctr(&aes, j0, &mut ct);
+    let tag = gcm_auth_tag(&aes, h, j0, aad, &ct);
+    ct.extend_from_slice(&tag);
+    ct
+}
+
+/// AES-GCM decryption; returns null (None) on tag mismatch.
+pub fn aes_gcm_decrypt(key: &[u8], iv: &[u8; 12], aad: &[u8], ct_with_tag: &[u8]) -> Option<Vec<u8>> {
+    if ct_with_tag.len() < 16 {
+        return None;
+    }
+    let (ciphertext, tag) = ct_with_tag.split_at(ct_with_tag.len() - 16);
+    let (aes, h, j0) = gcm_params(key, iv);
+    let expected = gcm_auth_tag(&aes, h, j0, aad, ciphertext);
+    let mut diff: u8 = 0;
+    for i in 0..16 {
+        diff |= expected[i] ^ tag[i];
+    }
+    if diff != 0 {
+        return None;
+    }
+    let mut pt = ciphertext.to_vec();
+    gcm_ctr(&aes, j0, &mut pt);
+    Some(pt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,5 +1313,48 @@ mod tests {
         let out = x25519(&scalar, &u);
         assert_eq!(hex(&out), "23527541d56decd113a2a9e2acdc44eef0ad75f1f6057ed26c7731e62603114b");
     }
+
+    #[test]
+    fn aes_block_vectors() {
+        let pt128: [u8; 16] = unhex("00112233445566778899aabbccddeeff").try_into().unwrap();
+        let mut b = pt128;
+        Aes::new(&unhex("000102030405060708090a0b0c0d0e0f")).encrypt_block(&mut b);
+        assert_eq!(hex(&b), "69c4e0d86a7b0430d8cdb78070b4c55a", "aes-128");
+        let mut b = pt128;
+        Aes::new(&unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+            .encrypt_block(&mut b);
+        assert_eq!(hex(&b), "8ea2b7ca516745bfeafc49904b496089", "aes-256");
+    }
+
+    #[test]
+    fn aes_gcm_vectors() {
+        let mut iv = [0u8; 12];
+        for i in 0..12 { iv[i] = i as u8; }
+        let aad: Vec<u8> = (20..40u32).map(|i| i as u8).collect();
+        // AES-128-GCM
+        let key128: Vec<u8> = (0..16u32).map(|i| i as u8).collect();
+        let pt128: Vec<u8> = (0..60u32).map(|i| ((i * 3 + 1) & 0xff) as u8).collect();
+        let expected128 = unhex("9268a0c46b0be44252ce7ea8138b5b2682122ddc6eadbeb0af6dbe7f411cf932e4c0bc9d99f0c4953988766545015c1c5d0b836a992795dd87e2dd609c2a84db349703558cd733c144e3d9f3");
+        assert_eq!(aes_gcm_encrypt(&key128, &iv, &aad, &pt128), expected128, "gcm128 encrypt");
+        assert_eq!(
+            aes_gcm_decrypt(&key128, &iv, &aad, &expected128).unwrap(),
+            pt128,
+            "gcm128 decrypt"
+        );
+        let mut tampered = expected128.clone();
+        tampered[0] ^= 1;
+        assert!(aes_gcm_decrypt(&key128, &iv, &aad, &tampered).is_none());
+        // AES-256-GCM
+        let key256: Vec<u8> = (0..32u32).map(|i| i as u8).collect();
+        let pt256: Vec<u8> = (0..37u32).map(|i| ((i * 5 + 2) & 0xff) as u8).collect();
+        let expected256 = unhex("4505da0ad3fee23ea76ea3b28faa3020d181db5596102f094218610c93fa982fa3b7024d19ebda6fe9a23c979ab9b73dbc65bf0da8");
+        assert_eq!(aes_gcm_encrypt(&key256, &iv, &aad, &pt256), expected256, "gcm256 encrypt");
+        assert_eq!(
+            aes_gcm_decrypt(&key256, &iv, &aad, &expected256).unwrap(),
+            pt256,
+            "gcm256 decrypt"
+        );
+    }
+
 
 }
