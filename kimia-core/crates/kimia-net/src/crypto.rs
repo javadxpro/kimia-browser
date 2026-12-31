@@ -387,9 +387,9 @@ pub fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
         let da = d.mul(&a);
         let cb = c.mul(&b);
         x3 = da.add(&cb).sqr();
-        z3 = x1.mul(da.sub(&cb).sqr());
-        x2 = aa.mul(bb);
-        z2 = e.mul(aa.add(&e.mul(&a24)));
+        z3 = x1.mul(&da.sub(&cb).sqr());
+        x2 = aa.mul(&bb);
+        z2 = e.mul(&aa.add(&e.mul(&a24)));
     }
     let do_swap = swap == 1;
     x2.cswap(&mut x3, do_swap);
