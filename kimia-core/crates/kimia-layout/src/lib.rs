@@ -766,7 +766,7 @@ impl<'a> Ctx<'a> {
         // A probe pass measures the margin-box height (width is
         // independent of position in this engine).
         let probe =
-            self.layout_block(node, &fs, content_x, content_w, base_y + mt, false, floats[..existing_len]);
+            self.layout_block(node, &fs, content_x, content_w, base_y + mt, false, &floats[..existing_len]);
         let mb_h = mt + probe.rect.height + mb;
         let mb_w = ml + probe.rect.width + mr;
 
@@ -786,7 +786,7 @@ impl<'a> Ctx<'a> {
             let y0 = y_edge;
             let y1 = y_edge + mb_h;
             let (mut l_inset, mut r_inset) = (0.0f64, 0.0f64);
-            for f in floats[..existing_len] {
+            for f in &floats[..existing_len] {
                 if f.y0 < y1 && y0 < f.y1 {
                     if f.left {
                         l_inset = l_inset.max(f.x1 - content_x);
@@ -831,7 +831,7 @@ impl<'a> Ctx<'a> {
         {
             probe
         } else {
-            self.layout_block(node, &fs, x_edge, content_w, border_top, false, floats[..existing_len])
+            self.layout_block(node, &fs, x_edge, content_w, border_top, false, &floats[..existing_len])
         };
         floats.push(FloatRect {
             left: left_side,
