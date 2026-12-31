@@ -1367,7 +1367,7 @@ mod tests {
     #[test]
     fn alpn_extension_parse() {
         // EE body: extensions len + [other ext][alpn ext "h2"]
-        let mut body = vec![0u8, 11];
+        let mut body = vec![0u8, 13];
         body.extend_from_slice(&[0, 43, 0, 2, 0x03, 0x04]); // supported_versions-ish filler
         body.extend_from_slice(&[0, 16, 0, 3, 2, b'h', b'2']);
         assert_eq!(parse_alpn_extension(&body).as_deref(), Some("h2"));
@@ -1938,24 +1938,25 @@ mod tests {
     /// One live GET /robots.txt round-trip; works over HTTP/1.1
     /// or HTTP/2 depending on the negotiated ALPN. Returns the
     /// HTTP status code (0 when unparseable).
-    fn live_roundtrip(stream: TcpStream, config: &TlsConfig) -> u16 {
+    fn live_roundtrip(stream: TcpStream, config: &TlsConfig) -> (u16, String) {
         let mut tls = match TlsStream::connect(stream, config) {
             Ok(s) => s,
             Err(e) => panic!("live: handshake failed: {e}"),
         };
+        let info = format!("alpn={:?}", tls.negotiated_alpn());
         if tls.negotiated_alpn() == Some("h2") {
             let mut conn = crate::h2::H2Connection::new(tls).expect("live: h2 connect");
-            let (status, _, _) = conn
-                .request(
-                    "GET",
-                    "https",
-                    "github.com",
-                    "/robots.txt",
-                    &[("user-agent".to_string(), "KIMIA-test".to_string())],
-                    &[],
-                )
-                .expect("live: h2 request");
-            status
+            match conn.request(
+                "GET",
+                "https",
+                "github.com",
+                "/robots.txt",
+                &[("user-agent".to_string(), "KIMIA-test".to_string())],
+                &[],
+            ) {
+                Ok((status, _, _)) => (status, info),
+                Err(e) => panic!("live: h2 request failed ({info}): {e}"),
+            }
         } else {
             tls.write_all(
                 b"GET /robots.txt HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\nUser-Agent: KIMIA-test\r\n\r\n",
@@ -1970,15 +1971,7 @@ mod tests {
                 .nth(1)
                 .and_then(|sp| sp.parse::<u16>().ok())
                 .unwrap_or(0);
-            if parsed == 0 {
-                panic!(
-                    "live: unparseable response (alpn={:?}, len={}, start={:?})",
-                    tls.negotiated_alpn(),
-                    buf.len(),
-                    String::from_utf8_lossy(&buf[..buf.len().min(48)])
-                );
-            }
-            parsed
+            (parsed, info)
         }
     }
 
@@ -2014,10 +2007,10 @@ mod tests {
             now_unix: now_unix(),
             sessions: Some(cache.clone()),
         };
-        let status = live_roundtrip(stream, &config);
+        let (status, info) = live_roundtrip(stream, &config);
         assert!(
             (200..300).contains(&status),
-            "expected a 2xx HTTP response, got status {status}"
+            "expected a 2xx HTTP response, got status {status} ({info})"
         );
 
         // If the server issued a ticket (captured while reading
@@ -2045,10 +2038,10 @@ mod tests {
                     now_unix: now_unix(),
                     sessions: Some(cache.clone()),
                 };
-                let status2 = live_roundtrip(stream2, &config2);
+                let (status2, info2) = live_roundtrip(stream2, &config2);
                 assert!(
                     (200..300).contains(&status2),
-                    "expected a 2xx HTTP response on resumption attempt, got status {status2}"
+                    "expected a 2xx HTTP response on resumption attempt, got status {status2} ({info2})"
                 );
             }
         }

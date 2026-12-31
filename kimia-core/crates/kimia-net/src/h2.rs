@@ -866,6 +866,15 @@ mod tests {
             let block = hpack_encode_literal(&resp_fields);
             write_frame(&mut stream, FRAME_HEADERS, FLAG_END_HEADERS, 1, &block).unwrap();
             write_frame(&mut stream, FRAME_DATA, FLAG_END_STREAM, 1, b"hello h2").unwrap();
+            // Drain until the client closes so late client
+            // frames (SETTINGS ack, WINDOW_UPDATEs) do not race
+            // our socket close into a reset.
+            loop {
+                match read_frame(&mut stream) {
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
         });
 
         let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -893,6 +902,7 @@ mod tests {
             headers.contains(&("content-type".to_string(), "text/plain".to_string())),
             "missing content-type in {headers:?}"
         );
+        drop(conn);
         server.join().unwrap();
     }
 }
