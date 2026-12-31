@@ -47,12 +47,37 @@ jobs:
           components: clippy
 
       - name: Build
-        run: cargo build --workspace
+        run: |
+          set -o pipefail
+          cargo build --workspace 2>&1 | tee "$RUNNER_TEMP/cargo-build.log"
 
       - name: Run tests
-        run: cargo test --workspace
+        run: |
+          set -o pipefail
+          cargo test --workspace 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
 
       - name: Clippy (warnings-as-errors)
         run: |
           set -o pipefail
           cargo clippy --workspace --all-targets 2>&1 | tee "$RUNNER_TEMP/clippy.log" | tail -n 120
+
+      - name: Report Rust errors
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          for LOG in "$RUNNER_TEMP/cargo-build.log" "$RUNNER_TEMP/cargo-test.log" "$RUNNER_TEMP/clippy.log"; do
+            [ -f "$LOG" ] || continue
+            CLEAN=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG")
+            printf '%s\n' "$CLEAN" | grep -E "^error(\[|:)|^thread .* panicked|failures:$" | head -n 15 | while IFS= read -r line; do
+              esc=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')
+              echo "::error title=Rust build/test::$esc"
+            done
+            {
+              echo "## Rust failure excerpt"
+              echo ""
+              echo '```'
+              printf '%s\n' "$CLEAN" | grep -E "^error(\[|:)" -A 8 | head -n 120
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
