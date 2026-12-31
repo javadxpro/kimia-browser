@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::certs::{
     CurveId,
     ecdsa_verify, parse_certificate, rsa_pkcs1_verify, rsa_pss_verify, verify_certificate_chain,
-    CertError, HashAlg, PublicKey,
+    BigUint, CertError, HashAlg, PublicKey,
 };
 use crate::crypto::{
     chacha20_poly1305_decrypt, chacha20_poly1305_encrypt, hkdf_expand_label, hkdf_extract, hmac_sha256,
