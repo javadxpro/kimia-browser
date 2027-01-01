@@ -79,6 +79,25 @@ class NativePaintTest {
     }
 
     @Test
+    fun parse_link_lines() {
+        val ops = NativePaintParser.parse(
+            "T 8.00 8.00 16.00 000000 go\n" +
+                "L 8.00 8.00 38.40 19.20 https://example.com/x\n" +
+                "L 0.00 20.00 10.00 10.00 /relative path\n"
+        )
+        assertEquals(3, ops.size)
+        val link = ops[1] as PaintCommand.Link
+        assertEquals(8f, link.x)
+        assertEquals(38.4f, link.width, 0.001f)
+        assertEquals("https://example.com/x", link.url)
+        // URLs keep their spaces (split limit).
+        val rel = ops[2] as PaintCommand.Link
+        assertEquals("/relative path", rel.url)
+        // Link bottoms count toward content height.
+        assertEquals(30f, NativePaintParser.contentHeight(ops), 0.001f)
+    }
+
+    @Test
     fun parse_eight_digit_rgba_colors() {
         val ops = NativePaintParser.parse("F 0.00 0.00 10.00 10.00 FF000080\n")
         assertEquals(1, ops.size)

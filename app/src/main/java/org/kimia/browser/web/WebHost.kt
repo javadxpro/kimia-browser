@@ -155,6 +155,14 @@ class WebHost(
         if (nativeEngineEnabled()) {
             val sv = scroll ?: ScrollView(context).also { sview ->
                 val inner = NativePaintView(context)
+                inner.linkClickHandler = { href ->
+                    val resolved = UrlUtils.resolve(currentUrl(tab.id), href)
+                    if (resolved != null &&
+                        (UrlUtils.isHttp(resolved) || UrlUtils.isHttps(resolved))
+                    ) {
+                        loadUrlById(tab.id, resolved)
+                    }
+                }
                 nativeViews[tab.id] = inner
                 sview.addView(
                     inner,

@@ -45,6 +45,14 @@ class CoreUnitTest {
         assertTrue(UrlUtils.isSameSite("https://a.example.com", "https://b.example.com"))
         assertFalse(UrlUtils.isSameSite("https://example.com", "https://example.org"))
         assertEquals("https://x.com/?a=1&b=2", UrlUtils.stripTrackingParams("https://x.com/?a=1&utm_source=y&b=2"))
+        // Relative resolution against the current page.
+        assertEquals("https://example.com/a/next", UrlUtils.resolve("https://example.com/a/b", "next"))
+        assertEquals("https://example.com/root", UrlUtils.resolve("https://example.com/a/b", "/root"))
+        assertEquals("https://other.com/x", UrlUtils.resolve("https://example.com/a", "//other.com/x"))
+        assertEquals("https://example.com/a/b#frag", UrlUtils.resolve("https://example.com/a/b", "#frag"))
+        assertEquals("https://abs.com/y", UrlUtils.resolve("https://example.com/a", "https://abs.com/y"))
+        assertEquals("/rel", UrlUtils.resolve(null, "/rel"))
+        assertNull(UrlUtils.resolve("https://example.com/", "  "))
     }
 
     @Test fun searchEnginesAndSuggestions() {

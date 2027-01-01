@@ -5,7 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import org.kimia.browser.core.KimiaCore
 
 /**
@@ -40,13 +42,26 @@ sealed interface PaintCommand {
         val width: Float,
         val height: Float,
     ) : PaintCommand
+
+    /**
+     * Clickable area; [url] is the href as written in the page
+     * (unresolved). Metadata only — hit-tested by the view.
+     */
+    data class Link(
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val url: String,
+    ) : PaintCommand
 }
 
 /**
  * Parser for the line format produced by the Rust
- * `kimia_layout_paint` entry point: `F x y w h RRGGBB` fills and
+ * `kimia_layout_paint` entry point: `F x y w h RRGGBB` fills,
  * `T x y font RRGGBB text` text runs (text escapes: `\\`, `\n`,
- * `\r`, `\t`). Malformed lines are skipped. Pure Kotlin — unit
+ * `\r`, `\t`) and `L x y w h url` link areas. Malformed lines
+ * are skipped. Pure Kotlin — unit
  * testable without Android.
  */
 object NativePaintParser {
@@ -75,6 +90,15 @@ object NativePaintParser {
                             parts[2].toFloat(),
                             parts[3].toFloat(),
                             parts[4].toFloat(),
+                        )
+                    }
+                    "L" -> if (parts.size >= 6) {
+                        out += PaintCommand.Link(
+                            parts[1].toFloat(),
+                            parts[2].toFloat(),
+                            parts[3].toFloat(),
+                            parts[4].toFloat(),
+                            unescape(parts[5]),
                         )
                     }
                     "T" -> if (parts.size >= 6) {
@@ -128,6 +152,7 @@ object NativePaintParser {
                 is PaintCommand.Fill -> op.y + op.height
                 is PaintCommand.Text -> op.y + op.fontSize * 1.2f
                 is PaintCommand.Clip -> op.y + op.height
+                is PaintCommand.Link -> op.y + op.height
                 PaintCommand.Save, PaintCommand.Restore -> 0f
             }
         } ?: 0f
@@ -227,7 +252,15 @@ class NativePaintView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     private var ops: List<PaintCommand> = emptyList()
+    private var links: List<PaintCommand.Link> = emptyList()
     private var contentHeightPx: Float = 0f
+
+    /** Invoked with the (unresolved) href when a link is tapped. */
+    var linkClickHandler: ((String) -> Unit)? = null
+
+    init {
+        isClickable = true
+    }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -236,6 +269,7 @@ class NativePaintView @JvmOverloads constructor(
 
     fun setPaintList(payload: String?) {
         ops = payload?.let { NativePaintParser.parse(it) } ?: emptyList()
+        links = ops.filterIsInstance<PaintCommand.Link>()
         contentHeightPx = NativePaintParser.contentHeight(ops)
         requestLayout()
         invalidate()
@@ -269,6 +303,9 @@ class NativePaintView @JvmOverloads constructor(
                     fillPaint.color = op.argb
                     canvas.drawRect(op.x, op.y, op.x + op.width, op.y + op.height, fillPaint)
                 }
+                is PaintCommand.Link -> {
+                    // Metadata only; hit-tested in onTouchEvent.
+                }
                 is PaintCommand.Text -> {
                     textPaint.color = op.argb
                     textPaint.textSize = op.fontSize
@@ -281,5 +318,61 @@ class NativePaintView @JvmOverloads constructor(
         } finally {
             canvas.restoreToCount(saveCount)
         }
+    }
+
+    private var downX = 0f
+    private var downY = 0f
+    private var downTime = 0L
+
+    /**
+     * Tap (little movement, short duration) on a link area
+     * invokes [linkClickHandler]. Drags still scroll: the
+     * enclosing ScrollView intercepts once the touch slop is
+     * exceeded, long before ACTION_UP.
+     */
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                downTime = event.eventTime
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val dx = event.x - downX
+                val dy = event.y - downY
+                val slop = ViewConfiguration.get(context).scaledTouchSlop
+                if (dx * dx + dy * dy <= slop * slop &&
+                    event.eventTime - downTime <= TAP_TIMEOUT_MS
+                ) {
+                    linkAt(event.x, event.y)?.let { url ->
+                        performClick()
+                        linkClickHandler?.invoke(url)
+                        return true
+                    }
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    /** Topmost (last-painted) link containing the point, if any. */
+    fun linkAt(x: Float, y: Float): String? {
+        for (i in links.indices.reversed()) {
+            val l = links[i]
+            if (x >= l.x && x < l.x + l.width && y >= l.y && y < l.y + l.height) {
+                return l.url
+            }
+        }
+        return null
+    }
+
+    private companion object {
+        const val TAP_TIMEOUT_MS = 600L
     }
 }

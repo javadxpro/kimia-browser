@@ -118,6 +118,23 @@ object UrlUtils {
         return u
     }
 
+    /**
+     * Resolves [href] against [base] (RFC 3986): absolute hrefs
+     * pass through [normalize]; relative ones join with the base
+     * path. Null when the href is blank or unresolvable.
+     */
+    fun resolve(base: String?, href: String): String? {
+        val h = href.trim()
+        if (h.isEmpty()) return null
+        if (schemeOf(h) != null) return normalize(h)
+        if (base.isNullOrBlank()) return h
+        return try {
+            java.net.URI(base).resolve(h).toString()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun upgrade(url: String): String =
         if (url.startsWith("http://", ignoreCase = true)) "https://" + url.substring(7) else url
 
