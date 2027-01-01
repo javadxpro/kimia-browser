@@ -77,4 +77,13 @@ class NativePaintTest {
         )
         assertEquals(1, lone.size)
     }
+
+    @Test
+    fun parse_eight_digit_rgba_colors() {
+        val ops = NativePaintParser.parse("F 0.00 0.00 10.00 10.00 FF000080\n")
+        assertEquals(1, ops.size)
+        val fill = ops[0] as PaintCommand.Fill
+        // RRGGBBAA -> ARGB: alpha 0x80 over opaque red.
+        assertEquals((0x80 shl 24) or 0xFF0000, fill.argb)
+    }
 }
