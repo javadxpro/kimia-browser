@@ -127,6 +127,12 @@ pub struct LayoutBox {
     pub image_fit: u8,
     /// `background-size` code for `background_image` paint.
     pub background_fit: u8,
+    /// Resolved `column-rule` width in px (0 = none).
+    pub column_rule_width: f64,
+    pub column_rule_color: Color,
+    /// Engaged multicol geometry: (columns, column width,
+    /// gap); count 0 when not a multicol container.
+    pub multi_geometry: (u16, f64, f64),
     /// `transform: scale()` factors (paint only).
     pub transform_scale: (f64, f64),
     /// `transform: rotate()` degrees (paint only).
@@ -400,6 +406,27 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
             g.angle_deg,
             stops,
         ));
+    }
+    if b.column_rule_width > 0.0 && b.multi_geometry.0 > 1 {
+        // column-rule lines centered in the gaps, over the
+        // content-box height.
+        let (ncols, col_w, gap) = b.multi_geometry;
+        let bw0 = b.border_width;
+        let cx0 = b.rect.x + dx + bw0 + b.padding[3];
+        let cy0 = b.rect.y + dy + bw0 + b.padding[0];
+        let ch = (b.rect.height - b.padding[0] - b.padding[2] - 2.0 * bw0).max(0.0);
+        for i in 1..ncols {
+            let gx = cx0 + i as f64 * (col_w + gap) - gap / 2.0;
+            ops.push(PaintOp::Fill(
+                Rect {
+                    x: gx - b.column_rule_width / 2.0,
+                    y: cy0,
+                    width: b.column_rule_width,
+                    height: ch,
+                },
+                tint(b.column_rule_color),
+            ));
+        }
     }
     if let Some(img_url) = &b.background_image {
         // background-image over the background color,
@@ -1717,6 +1744,7 @@ impl<'a> Ctx<'a> {
         if positioned {
             self.abs_push();
         }
+        let mut multicol_geom: (u16, f64, f64) = (0, 0.0, 0.0);
         let (children, auto_h, content_baseline) = if let Some(grid) = &table_grid {
             let (b, h) = self.layout_table_rows(content_x, content_y, content_w, grid);
             (b, h, None)
@@ -1743,7 +1771,7 @@ impl<'a> Ctx<'a> {
             );
             (b, h, None)
         } else if atomic.is_none() {
-            match self.layout_multicol(
+            match self.layout_multicol_geom(
                 node,
                 style,
                 content_x,
@@ -1755,7 +1783,10 @@ impl<'a> Ctx<'a> {
                 ambient_floats,
                 definite_h,
             ) {
-                Some((b, h)) => (b, h, None),
+                Some((b, h, geom)) => {
+                    multicol_geom = geom;
+                    (b, h, None)
+                }
                 None => self.layout_children(
                     node,
                     style,
@@ -1821,6 +1852,13 @@ impl<'a> Ctx<'a> {
             outline_width: style.outline_width,
             outline_offset: style.outline_offset,
             outline_color: style.outline_color,
+            column_rule_width: style
+                .column_rule_width
+                .resolve(font, Some(content_w))
+                .unwrap_or(0.0)
+                .max(0.0),
+            column_rule_color: style.column_rule_color.unwrap_or(style.color),
+            multi_geometry: multicol_geom,
             transform_scale: (style.transform_scale_x, style.transform_scale_y),
             transform_rotate: style.transform_rotate_deg,
             background_gradient: style.background_gradient.clone(),
@@ -1945,6 +1983,9 @@ impl<'a> Ctx<'a> {
                     font_italic: false,
                     background_image: None,
                     image_fit: 0,
+                    column_rule_width: 0.0,
+                    column_rule_color: Color::BLACK,
+                    multi_geometry: (0, 0.0, 0.0),
                     transform_scale: (1.0, 1.0),
                     transform_rotate: 0.0,
                     background_gradient: None,
@@ -2954,6 +2995,9 @@ impl<'a> Ctx<'a> {
                                 font_italic: false,
                                 background_image: None,
                                 image_fit: 0,
+                                column_rule_width: 0.0,
+                                column_rule_color: Color::BLACK,
+                                multi_geometry: (0, 0.0, 0.0),
                                 transform_scale: (1.0, 1.0),
                                 transform_rotate: 0.0,
                                 background_gradient: None,
@@ -3343,6 +3387,9 @@ impl<'a> Ctx<'a> {
                             font_italic: false,
                             background_image: None,
                             image_fit: 0,
+                            column_rule_width: 0.0,
+                            column_rule_color: Color::BLACK,
+                            multi_geometry: (0, 0.0, 0.0),
                             transform_scale: (1.0, 1.0),
                             transform_rotate: 0.0,
                             background_gradient: None,
@@ -4000,6 +4047,9 @@ impl<'a> Ctx<'a> {
                         font_italic: false,
                         background_image: None,
                         image_fit: 0,
+                        column_rule_width: 0.0,
+                        column_rule_color: Color::BLACK,
+                        multi_geometry: (0, 0.0, 0.0),
                         transform_scale: (1.0, 1.0),
                         transform_rotate: 0.0,
                         background_gradient: None,
@@ -4049,7 +4099,7 @@ impl<'a> Ctx<'a> {
     /// single column. Boxes crossing a column boundary
     /// move by their center (`break-inside` unmodeled).
     #[allow(clippy::too_many_arguments)]
-    fn layout_multicol(
+    fn layout_multicol_geom
         &self,
         node: NodeId,
         style: &ComputedStyle,
@@ -4061,7 +4111,7 @@ impl<'a> Ctx<'a> {
         bfc: bool,
         ambient_floats: &[FloatRect],
         definite_h: Option<f64>,
-    ) -> Option<(Vec<LayoutBox>, f64)> {
+    ) -> Option<(Vec<LayoutBox>, f64, (u16, f64, f64))> {
         if style.column_count == 0 && matches!(style.column_width, Length::Auto) {
             return None;
         }
@@ -4125,14 +4175,14 @@ impl<'a> Ctx<'a> {
             definite_h,
         );
         if boxes.is_empty() || total_h <= 0.0 {
-            return Some((boxes, total_h));
+            return Some((boxes, total_h, (n as u16, col_w, gap)));
         }
         let col_h = match definite_h {
             Some(h) if h > 0.0 => h,
             _ => (total_h / n as f64).ceil(),
         };
         if col_h <= 0.0 {
-            return Some((boxes, total_h));
+            return Some((boxes, total_h, (n as u16, col_w, gap)));
         }
         // Shift each inline fragment into its column;
         // Inline owner boxes keep a union rect afterwards.
@@ -4183,7 +4233,7 @@ impl<'a> Ctx<'a> {
             place(b, content_y, col_h, col_w, gap, &mut cur_col, &mut bottoms);
         }
         let used_h = bottoms.iter().copied().fold(0.0f64, f64::max);
-        Some((boxes, used_h))
+        Some((boxes, used_h, (n as u16, col_w, gap)))
     }
 
     fn layout_children(
@@ -5493,6 +5543,9 @@ fn emit_line(
                         image: None,
                         background_image: None,
                         image_fit: 0,
+                        column_rule_width: 0.0,
+                        column_rule_color: Color::BLACK,
+                        multi_geometry: (0, 0.0, 0.0),
                         transform_scale: (1.0, 1.0),
                         transform_rotate: 0.0,
                         background_gradient: None,
@@ -5554,6 +5607,9 @@ fn emit_line(
                         image_fit: *image_fit,
                         font_weight: *font_weight,
                         font_italic: *font_italic,
+                        column_rule_width: 0.0,
+                        column_rule_color: Color::BLACK,
+                        multi_geometry: (0, 0.0, 0.0),
                         transform_scale: (1.0, 1.0),
                         transform_rotate: 0.0,
                         background_gradient: None,
@@ -5635,6 +5691,9 @@ fn emit_line(
                     font_italic: false,
                     background_image: None,
                     image_fit: 0,
+                    column_rule_width: 0.0,
+                    column_rule_color: Color::BLACK,
+                    multi_geometry: (0, 0.0, 0.0),
                     transform_scale: (1.0, 1.0),
                     transform_rotate: 0.0,
                     background_gradient: None,
@@ -6430,6 +6489,24 @@ mod tests {
         assert_eq!(ps.len(), 2, "two paragraphs");
         assert!(ps[0].rect.width <= 200.0, "p at column width: {:?}", ps[0].rect);
         assert!(ps[1].rect.x > ps[0].rect.x + 100.0, "second p in column 2: {:?}", ps[1].rect);
+        // column-rule paints a line in the gap (x ~ 208).
+        let os = {
+            let (_, root) = lay(
+                "<div style=\"width:400px;column-count:2;column-rule:2px solid #ff0000\">aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa</div>",
+                800.0,
+            );
+            paint(&root)
+        };
+        let rules: Vec<&Rect> = os
+            .iter()
+            .filter_map(|op| match op {
+                PaintOp::Fill(r, c) if c.r == 255 && c.g == 0 && c.b == 0 => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rules.len(), 1, "one rule line: {os:?}");
+        assert!(close(rules[0].x + rules[0].width / 2.0, 208.0), "rule centered in gap: {:?}", rules[0]);
+        assert!(close(rules[0].width, 2.0), "rule width: {:?}", rules[0]);
     }
 
     #[test]

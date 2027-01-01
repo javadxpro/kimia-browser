@@ -442,6 +442,10 @@ pub struct ComputedStyle {
     pub column_width: Length,
     /// `column-gap` (Auto = 1em at layout).
     pub column_gap: Length,
+    /// `column-rule` width (0 = none; not inherited).
+    pub column_rule_width: Length,
+    /// `column-rule-color` (None = currentColor).
+    pub column_rule_color: Option<Color>,
     pub transform_scale_x: f64,
     pub transform_scale_y: f64,
     /// `transform: rotate()` angle in degrees (visual).
@@ -552,6 +556,8 @@ impl ComputedStyle {
             column_count: 0,
             column_width: Length::Auto,
             column_gap: Length::Auto,
+            column_rule_width: Length::Px(0.0),
+            column_rule_color: None,
             transform_scale_x: 1.0,
             transform_scale_y: 1.0,
             transform_rotate_deg: 0.0,
@@ -693,6 +699,8 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         column_count: 0,
         column_width: Length::Auto,
         column_gap: Length::Auto,
+        column_rule_width: Length::Px(0.0),
+        column_rule_color: None,
         transform_scale_x: 1.0,
         transform_scale_y: 1.0,
         transform_rotate_deg: 0.0,
@@ -2978,6 +2986,63 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             if let Some(l) = parse_length(value) {
                 style.column_gap = l;
             }
+        }
+        "column-rule-width" => {
+            let v = value.trim().to_ascii_lowercase();
+            let w = match v.as_str() {
+                "thin" => Some(Length::Px(1.0)),
+                "medium" => Some(Length::Px(3.0)),
+                "thick" => Some(Length::Px(5.0)),
+                _ => parse_length(&v),
+            };
+            if let Some(w) = w {
+                style.column_rule_width = w;
+            }
+        }
+        "column-rule-color" => {
+            style.column_rule_color = parse_color(value.trim());
+        }
+        "column-rule-style" => {
+            let v = value.trim().to_ascii_lowercase();
+            if v == "none" || v == "hidden" {
+                style.column_rule_width = Length::Px(0.0);
+            } else if matches!(
+                v.as_str(),
+                "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset"
+                    | "outset"
+            ) && style.column_rule_width == Length::Px(0.0) {
+                style.column_rule_width = Length::Px(3.0);
+            }
+        }
+        "column-rule" => {
+            // Shorthand: <width> <style> <color> any order.
+            let mut width: Option<Length> = None;
+            let mut styled = false;
+            let mut color: Option<Color> = None;
+            for tok in value.split_whitespace() {
+                let low = tok.to_ascii_lowercase();
+                match low.as_str() {
+                    "thin" => width = Some(Length::Px(1.0)),
+                    "medium" => width = Some(Length::Px(3.0)),
+                    "thick" => width = Some(Length::Px(5.0)),
+                    "none" | "hidden" => styled = false,
+                    "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge"
+                    | "inset" | "outset" => styled = true,
+                    _ => {
+                        if let Some(l) = parse_length(tok) {
+                            width = Some(l);
+                        } else if let Some(c) = parse_color(tok) {
+                            color = Some(c);
+                        }
+                    }
+                }
+            }
+            style.column_rule_width = if styled {
+                width.unwrap_or(Length::Px(3.0))
+            } else {
+                Length::Px(0.0)
+            };
+            style.column_rule_color = color;
         }
         "transform" => {
             // Translations become the visual offset;
