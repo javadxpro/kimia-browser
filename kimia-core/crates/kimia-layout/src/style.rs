@@ -1243,7 +1243,7 @@ fn parse_rule_list(css: &str, viewport_width: f64, active: bool, rules: &mut Vec
             continue;
         }
         let mut selectors = Vec::new();
-        for part in prelude.split(',') {
+        for part in split_top_level_commas(prelude) {
             if let Some(sel) = parse_selector(part.trim()) {
                 selectors.push(sel);
             }
