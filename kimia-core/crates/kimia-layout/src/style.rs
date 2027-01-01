@@ -397,6 +397,9 @@ pub struct ComputedStyle {
     pub order: i32,
     /// `caption-side: bottom` (not inherited).
     pub caption_side_bottom: bool,
+    /// `grid-auto-flow: dense` (not inherited; column flow
+    /// is treated as row).
+    pub grid_auto_flow_dense: bool,
     /// Custom properties (`--name: value`); inherited.
     /// Keys are lowercased (declaration names are), so
     /// `var()` lookups lowercase too.
@@ -482,6 +485,7 @@ impl ComputedStyle {
             text_shadow: Rc::new([]),
             order: 0,
             caption_side_bottom: false,
+            grid_auto_flow_dense: false,
             custom_props: Rc::new(Vec::new()),
             content: None,
             translate_x: Vec::new(),
@@ -601,6 +605,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         text_shadow: parent.text_shadow.clone(),
         order: 0,
         caption_side_bottom: false,
+        grid_auto_flow_dense: false,
         custom_props: parent.custom_props.clone(),
         content: None,
         translate_x: Vec::new(),
@@ -2602,6 +2607,11 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
             }
             style.text_decoration = bits;
+        }
+        "grid-auto-flow" => {
+            style.grid_auto_flow_dense = value
+                .split_whitespace()
+                .any(|t| t.eq_ignore_ascii_case("dense"));
         }
         "caption-side" => {
             style.caption_side_bottom = value.trim().eq_ignore_ascii_case("bottom");

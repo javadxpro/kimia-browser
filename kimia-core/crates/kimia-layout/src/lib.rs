@@ -3214,6 +3214,11 @@ impl<'a> Ctx<'a> {
                 (r0, c)
             } else {
                 extent_cols = extent_cols.max(cs);
+                if style.grid_auto_flow_dense {
+                    // Dense packing: restart the search from
+                    // the grid start so earlier holes fill in.
+                    cursor = (0, 0);
+                }
                 let (mut r, mut c) = cursor;
                 loop {
                     if c + cs > extent_cols {
@@ -5838,6 +5843,30 @@ mod tests {
         // No shadow: a single text op.
         let (_, root) = lay("<p>plain</p>", 800.0);
         assert_eq!(texts(&paint(&root)).len(), 1);
+    }
+
+    #[test]
+    fn grid_auto_flow_dense_fills_holes() {
+        let by_text = |doc: &kimia_dom::Document, root: &LayoutBox, t: &str| {
+            named(doc, root, "div")
+                .iter()
+                .find(|b| b.children.iter().any(|c| c.text.as_deref() == Some(t)))
+                .unwrap()
+                .rect
+                .y
+        };
+        // Sparse (default): c lands on row 2, below a.
+        let (doc, root) = lay(
+            "<div style=\"display:grid;grid-template-columns:50px 50px 50px;width:150px\"><div style=\"grid-column:span 2\">a</div><div style=\"grid-column:span 2\">b</div><div>c</div></div>",
+            800.0,
+        );
+        assert!(by_text(&doc, &root, "c") > by_text(&doc, &root, "a"), "sparse leaves hole");
+        // Dense: c backfills the row-1 hole next to a.
+        let (doc, root) = lay(
+            "<div style=\"display:grid;grid-template-columns:50px 50px 50px;width:150px;grid-auto-flow:dense\"><div style=\"grid-column:span 2\">a</div><div style=\"grid-column:span 2\">b</div><div>c</div></div>",
+            800.0,
+        );
+        assert!(close(by_text(&doc, &root, "c"), by_text(&doc, &root, "a")), "dense fills hole");
     }
 
     #[test]
