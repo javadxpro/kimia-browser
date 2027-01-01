@@ -7184,6 +7184,51 @@ mod tests {
     }
 
     #[test]
+    fn flex_flow_place_and_match_parent() {
+        // flex-flow: column wrap-reverse (wrap-reverse maps to
+        // wrap in our subset): items stack vertically.
+        let (doc, root) = lay(
+            "<div style=\"display:flex;flex-flow:column;height:100px;width:200px\"><div style=\"width:50px;height:10px\">a</div><div style=\"width:50px;height:10px\">b</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        let by_text = |t: &str| {
+            divs.iter()
+                .find(|b| b.children.iter().any(|c| c.text.as_deref() == Some(t)))
+                .unwrap()
+        };
+        assert!(close(by_text("a").rect.y, 8.0), "a top: {:?}", by_text("a").rect);
+        assert!(close(by_text("b").rect.y, 18.0), "b below a: {:?}", by_text("b").rect);
+        // place-content: center — single row item centered
+        // horizontally in a flex row container.
+        let (doc, root) = lay(
+            "<div style=\"display:flex;place-content:center;width:208px\"><div style=\"width:50px\">x</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        let x = divs
+            .iter()
+            .find(|b| b.children.iter().any(|c| c.text.as_deref() == Some("x")))
+            .unwrap();
+        // container content x=8 w=208; item 50 centered -> 8+(208-50)/2=87.
+        assert!(close(x.rect.x, 87.0), "place-content center: {:?}", x.rect);
+        // text-align: match-parent inherits the parent's alignment.
+        let (doc, root) = lay(
+            "<div style=\"text-align:right;width:208px\"><p style=\"text-align:match-parent\">hi</p></div>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        let hi = ps[0]
+            .children
+            .iter()
+            .find(|c| c.text.as_deref() == Some("hi"))
+            .unwrap();
+        // right-aligned within p (content width 208 at x=8):
+        // "hi" = 19.2 wide -> x = 8 + 208 - 19.2 = 196.8.
+        assert!(close(hi.rect.x, 196.8), "match-parent right: {:?}", hi.rect);
+    }
+
+    #[test]
     fn stylesheet_margin_override() {
         let (doc, root) = lay("<style>p{margin-top:0}</style><p>x</p>", 800.0);
         let p = named(&doc, &root, "p")[0];

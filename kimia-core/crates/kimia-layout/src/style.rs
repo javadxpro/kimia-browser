@@ -2132,6 +2132,7 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 "right" | "end" => TextAlign::Right,
                 "center" => TextAlign::Center,
                 "justify" => TextAlign::Justify,
+                "match-parent" => parent.text_align,
                 _ => TextAlign::Left,
             };
         }
@@ -2279,6 +2280,59 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
         "flex-basis" => {
             if let Some(l) = parse_length(value) {
                 style.flex_basis = l;
+            }
+        }
+        "flex-flow" => {
+            for tok in value.split_whitespace() {
+                match tok.to_ascii_lowercase().as_str() {
+                    "row" => style.flex_direction = FlexDirection::Row,
+                    "row-reverse" => style.flex_direction = FlexDirection::RowReverse,
+                    "column" => style.flex_direction = FlexDirection::Column,
+                    "column-reverse" => style.flex_direction = FlexDirection::ColumnReverse,
+                    "nowrap" => style.flex_wrap = FlexWrap::NoWrap,
+                    "wrap" | "wrap-reverse" => style.flex_wrap = FlexWrap::Wrap,
+                    _ => {}
+                }
+            }
+        }
+        "place-items" => {
+            let toks: Vec<String> = value
+                .split_whitespace()
+                .map(|t| t.to_ascii_lowercase())
+                .collect();
+            let parse_ai = |t: &str| match t {
+                "stretch" | "normal" => Some(AlignItems::Stretch),
+                "flex-start" | "start" | "self-start" => Some(AlignItems::FlexStart),
+                "flex-end" | "end" | "self-end" => Some(AlignItems::FlexEnd),
+                "center" => Some(AlignItems::Center),
+                _ => None,
+            };
+            if let Some(a) = toks.first().and_then(|t| parse_ai(t)) {
+                style.align_items = a;
+                // One value sets both axes (spec).
+                style.justify_items =
+                    toks.get(1).and_then(|t| parse_ai(t)).unwrap_or(a);
+            }
+        }
+        "place-content" => {
+            let toks: Vec<String> = value
+                .split_whitespace()
+                .map(|t| t.to_ascii_lowercase())
+                .collect();
+            let parse_jc = |t: &str| match t {
+                "flex-start" | "start" => Some(JustifyContent::FlexStart),
+                "flex-end" | "end" => Some(JustifyContent::FlexEnd),
+                "center" => Some(JustifyContent::Center),
+                "space-between" => Some(JustifyContent::SpaceBetween),
+                "space-around" => Some(JustifyContent::SpaceAround),
+                "space-evenly" => Some(JustifyContent::SpaceEvenly),
+                "stretch" | "normal" => Some(JustifyContent::Stretch),
+                _ => None,
+            };
+            if let Some(a) = toks.first().and_then(|t| parse_jc(t)) {
+                style.align_content = a;
+                style.justify_content =
+                    toks.get(1).and_then(|t| parse_jc(t)).unwrap_or(a);
             }
         }
         "flex" => {
