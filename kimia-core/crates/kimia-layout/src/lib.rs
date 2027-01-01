@@ -4292,7 +4292,21 @@ impl<'a> Ctx<'a> {
         }
 
         let child_ids: Vec<NodeId> = self.doc.node(node).children.clone();
+        // A closed <details> renders only its first <summary>
+        // child; everything else is skipped.
+        let details_closed = self.doc.element_name(node) == Some("details")
+            && self.doc.get_attribute(node, "open").is_none();
+        let visible_summary: Option<NodeId> = if details_closed {
+            child_ids.iter().copied().find(|&c| {
+                self.doc.element_name(c) == Some("summary")
+            })
+        } else {
+            None
+        };
         for child in child_ids {
+            if details_closed && Some(child) != visible_summary {
+                continue;
+            }
             match self.doc.node(child).kind.clone() {
                 NodeKind::Text(_) => run.push(child),
                 NodeKind::Element { .. } => {
@@ -5934,6 +5948,47 @@ mod tests {
         all_texts(&root, &mut texts);
         assert!(!texts.contains("hidden"), "{texts}");
         assert!(texts.contains('a') && texts.contains('b'));
+    }
+
+    #[test]
+    fn hidden_attribute_hides_until_found_renders() {
+        let (_doc, root) = lay(
+            "<p hidden>secrettext</p><p>showntext</p>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(!texts.contains("secrettext"), "{texts}");
+        assert!(texts.contains("showntext"), "{texts}");
+
+        let (doc, root) = lay(
+            "<p hidden=\"until-found\">foundme words</p>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(texts.contains("foundme"), "{texts}");
+    }
+
+    #[test]
+    fn closed_details_shows_only_summary() {
+        let (_doc, root) = lay(
+            "<details><summary>mysummary</summary><p>bodysecret</p></details>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(texts.contains("mysummary"), "{texts}");
+        assert!(!texts.contains("bodysecret"), "{texts}");
+
+        let (_doc, root) = lay(
+            "<details open><summary>mysummary</summary><p>bodytext</p></details>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(texts.contains("mysummary"), "{texts}");
+        assert!(texts.contains("bodytext"), "{texts}");
     }
 
     #[test]

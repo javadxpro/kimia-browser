@@ -3638,6 +3638,14 @@ pub(crate) fn computed_style(
 ) -> ComputedStyle {
     let tag = doc.element_name(node).unwrap_or("").to_string();
     let mut style = ua_style(&tag, parent);
+    // The hidden attribute maps to display:none at UA level
+    // (author display rules still override it); until-found
+    // content stays rendered so find-in-page can reveal it.
+    if let Some(h) = doc.get_attribute(node, "hidden") {
+        if h != "until-found" {
+            style.display = Display::None;
+        }
+    }
     if tag == "a" {
         // UA default: hyperlinks are underlined; author
         // text-decoration rules below override this.
