@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.util.AttributeSet
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -258,6 +259,9 @@ class NativePaintView @JvmOverloads constructor(
     /** Invoked with the (unresolved) href when a link is tapped. */
     var linkClickHandler: ((String) -> Unit)? = null
 
+    /** Invoked when a link is long-pressed (href unresolved). */
+    var linkLongPressHandler: ((String) -> Unit)? = null
+
     /**
      * Extra zoom on top of the display density (the user's
      * text-zoom preference / 100), applied to both drawing and
@@ -339,6 +343,17 @@ class NativePaintView @JvmOverloads constructor(
     private var downX = 0f
     private var downY = 0f
     private var downTime = 0L
+    private var longPressFired = false
+
+    private val longPressRunnable = Runnable {
+        if (!longPressFired && linkLongPressHandler != null) {
+            linkAt(downX, downY)?.let { url ->
+                longPressFired = true
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                linkLongPressHandler?.invoke(url)
+            }
+        }
+    }
 
     /**
      * Tap (little movement, short duration) on a link area
@@ -347,17 +362,33 @@ class NativePaintView @JvmOverloads constructor(
      * exceeded, long before ACTION_UP.
      */
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
                 downTime = event.eventTime
+                longPressFired = false
+                removeCallbacks(longPressRunnable)
+                postDelayed(
+                    longPressRunnable,
+                    ViewConfiguration.getLongPressTimeout().toLong(),
+                )
                 return true
             }
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - downX
                 val dy = event.y - downY
-                val slop = ViewConfiguration.get(context).scaledTouchSlop
+                if (dx * dx + dy * dy > slop * slop) {
+                    // Scrolling: cancel any pending long-press.
+                    removeCallbacks(longPressRunnable)
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPressRunnable)
+                if (longPressFired) return true
+                val dx = event.x - downX
+                val dy = event.y - downY
                 if (dx * dx + dy * dy <= slop * slop &&
                     event.eventTime - downTime <= TAP_TIMEOUT_MS
                 ) {
@@ -367,6 +398,9 @@ class NativePaintView @JvmOverloads constructor(
                         return true
                     }
                 }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPressRunnable)
             }
         }
         return super.onTouchEvent(event)

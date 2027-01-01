@@ -13,6 +13,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.ScrollView
+import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -149,6 +150,13 @@ class WebHost(
                 .getBoolean("native_engine", false)
 
     /** Attaches (or re-attaches) a tab's view into [container]. */
+    /** Resolves a native-view link href against the tab's current
+     *  page URL; only http(s) targets are loadable. */
+    private fun resolveNativeLink(tabId: String, href: String): String? {
+        val resolved = UrlUtils.resolve(currentUrl(tabId), href) ?: return null
+        return if (UrlUtils.isHttp(resolved) || UrlUtils.isHttps(resolved)) resolved else null
+    }
+
     fun bind(tab: BrowserTab, container: ViewGroup) {
         val wv = getOrCreate(tab)
         (wv.parent as? ViewGroup)?.removeView(wv)
@@ -158,11 +166,11 @@ class WebHost(
             val sv = scroll ?: ScrollView(context).also { sview ->
                 val inner = NativePaintView(context)
                 inner.linkClickHandler = { href ->
-                    val resolved = UrlUtils.resolve(currentUrl(tab.id), href)
-                    if (resolved != null &&
-                        (UrlUtils.isHttp(resolved) || UrlUtils.isHttps(resolved))
-                    ) {
-                        loadUrlById(tab.id, resolved)
+                    resolveNativeLink(tab.id, href)?.let { loadUrlById(tab.id, it) }
+                }
+                inner.linkLongPressHandler = { href ->
+                    resolveNativeLink(tab.id, href)?.let { resolved ->
+                        Toast.makeText(context, resolved, Toast.LENGTH_LONG).show()
                     }
                 }
                 nativeViews[tab.id] = inner
