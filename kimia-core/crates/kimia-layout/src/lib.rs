@@ -536,14 +536,26 @@ impl<'a> Ctx<'a> {
         let css_w = style.width.resolve(style.font_size, Some(cb_width));
         let css_h = style.height.resolve(style.font_size, cb_height);
         let (w, h) = match tag.as_str() {
-            "img" | "iframe" | "canvas" | "video" | "embed" | "object" => (
-                css_w
-                    .or_else(|| self.attr_dimension(node, "width"))
-                    .unwrap_or(300.0),
-                css_h
-                    .or_else(|| self.attr_dimension(node, "height"))
-                    .unwrap_or(150.0),
-            ),
+            "img" | "iframe" | "canvas" | "video" | "embed" | "object" => {
+                let aw = self.attr_dimension(node, "width");
+                let ah = self.attr_dimension(node, "height");
+                // Paired width/height attributes establish an
+                // intrinsic aspect ratio: a lone CSS size on one
+                // axis scales the other (responsive images).
+                let ratio = match (aw, ah) {
+                    (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(h / w),
+                    _ => None,
+                };
+                let w = css_w
+                    .or_else(|| css_h.and_then(|h| ratio.map(|r| h / r)))
+                    .or(aw)
+                    .unwrap_or(300.0);
+                let h = css_h
+                    .or_else(|| ratio.map(|r| w * r))
+                    .or(ah)
+                    .unwrap_or(150.0);
+                (w, h)
+            }
             "input" => (
                 css_w
                     .or_else(|| self.attr_dimension(node, "width"))
@@ -571,7 +583,18 @@ impl<'a> Ctx<'a> {
             }
             _ => (0.0, 0.0),
         };
-        (w.max(0.0), h.max(0.0))
+        let font = style.font_size;
+        let w = clamp_len(
+            w.max(0.0),
+            style.min_width.resolve(font, Some(cb_width)),
+            style.max_width.resolve(font, Some(cb_width)),
+        );
+        let h = clamp_len(
+            h.max(0.0),
+            style.min_height.resolve(font, cb_height),
+            style.max_height.resolve(font, cb_height),
+        );
+        (w, h)
     }
 
     /// Content width of a block box with the given style inside a
@@ -4942,6 +4965,34 @@ mod tests {
         let divs = named(&doc, &root, "div");
         // Shrink-to-fit: 4 chars * 9.6 (font 16).
         assert!(close(divs[0].rect.width, 38.4), "w {}", divs[0].rect.width);
+    }
+
+    #[test]
+    fn replaced_element_ratio_and_minmax() {
+        // width/height attributes give a 2:1 ratio; a CSS width
+        // scales the height to preserve it.
+        let (doc, root) = lay(
+            "<div><img width=\"200\" height=\"100\" style=\"width: 400px\"></div>",
+            800.0,
+        );
+        let img = named(&doc, &root, "img")[0];
+        assert!(close(img.rect.width, 400.0) && close(img.rect.height, 200.0),
+            "scaled {}x{}", img.rect.width, img.rect.height);
+        // CSS height only: width derives from the ratio.
+        let (doc, root) = lay(
+            "<div><img width=\"200\" height=\"100\" style=\"height: 50px\"></div>",
+            800.0,
+        );
+        let img = named(&doc, &root, "img")[0];
+        assert!(close(img.rect.width, 100.0) && close(img.rect.height, 50.0),
+            "h-derived {}x{}", img.rect.width, img.rect.height);
+        // min/max clamping applies to replaced elements too.
+        let (doc, root) = lay(
+            "<div><img style=\"width: 400px; max-width: 200px; height: 90px\"></div>",
+            800.0,
+        );
+        let img = named(&doc, &root, "img")[0];
+        assert!(close(img.rect.width, 200.0), "clamped w {}", img.rect.width);
     }
 
     #[test]
