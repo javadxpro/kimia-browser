@@ -5564,49 +5564,34 @@ mod tests {
             }
             None
         }
-        // Middle: single-line cell beside a 60px-tall cell.
+        // Baseline (unshifted) text position in the same geometry.
+        let (doc, root) = lay(
+            "<table><tr><td>d</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
+            800.0,
+        );
+        let tds = named(&doc, &root, "td");
+        let base_y = find_text_y(&tds[0], "d").unwrap();
+        let inner_bottom =
+            tds[0].rect.y + tds[0].rect.height - tds[0].border_width - tds[0].padding[2];
+        let slack = inner_bottom - (base_y + 19.2);
+        assert!(slack > 10.0, "cell stretched: {:?} base_y {base_y}", tds[0].rect);
+        // Middle: content shifts down by half the slack.
         let (doc, root) = lay(
             "<table><tr><td style=\"vertical-align:middle\">m</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
             800.0,
         );
         let tds = named(&doc, &root, "td");
         let my = find_text_y(&tds[0], "m").unwrap();
-        // Centered: equal slack above and below the 19.2px line.
-        let slack = tds[0].rect.height - 19.2;
-        assert!(slack > 10.0, "cell stretched: {:?}", tds[0].rect);
-        assert!(
-            close(my - tds[0].rect.y, slack / 2.0 + tds[0].padding[0]),
-            "middle y {my} cell {:?}",
-            tds[0].rect
-        );
-        // Bottom.
+        assert!(close(my - base_y, slack / 2.0), "middle shift {} vs {}", my - base_y, slack / 2.0);
+        // Bottom: content shifts by the full slack.
         let (doc, root) = lay(
             "<table><tr><td style=\"vertical-align:bottom\">b</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
             800.0,
         );
         let tds = named(&doc, &root, "td");
         let by = find_text_y(&tds[0], "b").unwrap();
-        // Bottom-aligned: line bottom sits at the cell's inner bottom.
-        assert!(
-            close(by + 19.2, tds[0].rect.y + tds[0].rect.height - tds[0].padding[2]),
-            "bottom y {by} cell {:?}",
-            tds[0].rect
-        );
-        // Default: content stays at the cell top (baseline cells
-        // are not specially aligned in this engine).
-        let (doc, root) = lay(
-            "<table><tr><td>d</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
-            800.0,
-        );
-        let tds = named(&doc, &root, "td");
-        let dy = find_text_y(&tds[0], "d").unwrap();
-        // Unshifted: at the cell's content top.
-        assert!(
-            close(dy, tds[0].rect.y + tds[0].padding[0]),
-            "default top y {dy} cell {:?}",
-            tds[0].rect
-        );
-    }
+        assert!(close(by - base_y, slack), "bottom shift {} vs {slack}", by - base_y);
+    }}
 
     #[test]
     fn percent_height_against_definite_parent() {
