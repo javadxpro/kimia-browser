@@ -71,6 +71,10 @@ class WebHost(
     private val nativeRenderSeq = HashMap<String, Int>()
     /** URL of the last applied native render, per tab (scroll policy). */
     private val nativeRenderUrls = HashMap<String, String>()
+    /** Last paint payload per tab, replayed synchronously on bind
+     *  so a re-attached native view does not flash blank while the
+     *  fresh layout runs in the background. */
+    private val nativePaintCache = HashMap<String, String>()
 
     /**
      * Last page URL per tab, updated only on the main thread (load /
@@ -184,6 +188,10 @@ class WebHost(
                 nativeScrollViews[tab.id] = sview
             }
             container.addView(sv)
+            nativeViews[tab.id]?.let { cachedView ->
+                cachedView.zoomFactor = currentSettings.textZoomPercent / 100f
+                nativePaintCache[tab.id]?.let { cachedView.setPaintList(it) }
+            }
             refreshNativeRender(tab.id)
         } else if (wv.parent == null) {
             container.addView(wv)
@@ -234,6 +242,8 @@ class WebHost(
                             val maxBefore = (rangeBefore - (sv?.height ?: 0)).coerceAtLeast(0)
                             val fraction = if (maxBefore > 0) sv!!.scrollY.toFloat() / maxBefore else 0f
                             view.setPaintList(payload)
+                            if (payload != null) nativePaintCache[tabId] = payload
+                            else nativePaintCache.remove(tabId)
                             nativeRenderUrls[tabId] = urlNow
                             if (sv != null) {
                                 sv.post {
@@ -265,6 +275,7 @@ class WebHost(
         (scroll?.parent as? ViewGroup)?.removeView(scroll)
         nativeRenderSeq.remove(tabId)
         nativeRenderUrls.remove(tabId)
+        nativePaintCache.remove(tabId)
         lastKnownUrls.remove(tabId)
         val wv = webViews.remove(tabId) ?: return
         clients.remove(tabId)
