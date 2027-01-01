@@ -242,13 +242,24 @@ fn shifted(r: Rect, dx: f64, dy: f64) -> Rect {
 /// Stamps [url] onto every box in the subtree that does not
 /// already carry a (closer) link. Used for block-level anchors,
 /// whose inline runs are flattened without a link context.
-/// Lowest border-box bottom in the subtree.
-fn subtree_bottom(b: &LayoutBox) -> f64 {
-    let mut m = b.rect.y + b.rect.height;
-    for c in &b.children {
-        m = m.max(subtree_bottom(c));
+/// Vertical extent (top, bottom) of the text/atomic leaf
+/// boxes in the subtree; None when there are none. Wrapper
+/// boxes are ignored (their heights can differ from the
+/// fragments they contain).
+fn leaf_extent(b: &LayoutBox) -> Option<(f64, f64)> {
+    if matches!(b.kind, BoxKind::Text | BoxKind::Atomic) {
+        return Some((b.rect.y, b.rect.y + b.rect.height));
     }
-    m
+    let mut acc: Option<(f64, f64)> = None;
+    for c in &b.children {
+        if let Some((t, bt)) = leaf_extent(c) {
+            acc = Some(match acc {
+                None => (t, bt),
+                Some((at, ab)) => (at.min(t), ab.max(bt)),
+            });
+        }
+    }
+    acc
 }
 
 /// Moves the box and its whole subtree down by [dy].
@@ -2042,22 +2053,24 @@ impl<'a> Ctx<'a> {
                     cell.style.vertical_align,
                     VerticalAlign::Middle | VerticalAlign::Bottom
                 ) {
+                    let inner_top = b.rect.y + b.border_width + b.padding[0];
                     let inner_bottom =
                         b.rect.y + b.rect.height - b.border_width - b.padding[2];
-                    let content_bottom = b
+                    let extent = b
                         .children
                         .iter()
-                        .map(subtree_bottom)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    let slack = inner_bottom - content_bottom;
-                    if slack > 0.0 && content_bottom.is_finite() {
+                        .filter_map(leaf_extent)
+                        .reduce(|a, c| (a.0.min(c.0), a.1.max(c.1)));
+                    if let Some((ctop, cbot)) = extent {
                         let dy = if cell.style.vertical_align == VerticalAlign::Middle {
-                            slack / 2.0
+                            ((inner_bottom - cbot) - (ctop - inner_top)) / 2.0
                         } else {
-                            slack
+                            inner_bottom - cbot
                         };
-                        for c in &mut b.children {
-                            shift_subtree_y(c, dy);
+                        if dy != 0.0 {
+                            for c in &mut b.children {
+                                shift_subtree_y(c, dy);
+                            }
                         }
                     }
                 }
