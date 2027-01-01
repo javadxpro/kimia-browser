@@ -274,10 +274,22 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
             ));
         }
     }
-    if b.kind == BoxKind::Text {
+    if b.kind == BoxKind::Text || (b.kind == BoxKind::Atomic && b.text.is_some()) {
         if let Some(text) = &b.text {
+            // Atomic placeholder text (img alt) sits inside
+            // the border box.
+            let trect = if b.kind == BoxKind::Atomic {
+                Rect {
+                    x: b.rect.x + bw,
+                    y: b.rect.y + bw,
+                    width: (b.rect.width - 2.0 * bw).max(0.0),
+                    height: (b.rect.height - 2.0 * bw).max(0.0),
+                }
+            } else {
+                b.rect
+            };
             ops.push(PaintOp::Text {
-                rect: shifted(b.rect, dx, dy),
+                rect: shifted(trect, dx, dy),
                 text: text.clone(),
                 color: tint(b.color),
                 font_size: b.font_size,
@@ -1411,6 +1423,23 @@ impl<'a> Ctx<'a> {
                 .map(|l| l.resolve(font, Some(bx.rect.height)).unwrap_or(0.0))
                 .sum();
             bx.visual_offset = (vx, vy);
+        }
+        if atomic.is_some() && tag == "img" {
+            // Image placeholder (the native paint list has no
+            // decoded images yet): alt text paints inside a
+            // light-gray box unless CSS set a background.
+            bx.text = self
+                .doc
+                .get_attribute(node, "alt")
+                .filter(|a| !a.is_empty());
+            if bx.background.is_none() {
+                bx.background = Some(Color {
+                    r: 238,
+                    g: 238,
+                    b: 238,
+                    a: 255,
+                });
+            }
         }
         if positioned {
             // Place collected absolutely-positioned descendants
@@ -6726,6 +6755,43 @@ mod tests {
         assert_eq!(ts.len(), 1, "keep-all single word: {ts:?}");
         let d = named(&doc, &root, "div")[0];
         assert!(close(d.rect.height, 19.2), "keep-all height {}", d.rect.height);
+    }
+
+    #[test]
+    fn img_placeholder_paints_alt_and_gray_box() {
+        let (_, root) = lay("<img alt=\"cat\" width=\"100\" height=\"50\">", 800.0);
+        let ops = paint(&root);
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Text { text, .. } if text == "cat")),
+            "alt text: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if c.r == 238 && close(r.width, 100.0) && close(r.height, 50.0))),
+            "gray placeholder: {ops:?}"
+        );
+
+        // An explicit CSS background wins over the placeholder.
+        let (_, root) = lay(
+            "<img alt=\"cat\" width=\"100\" height=\"50\" style=\"background: #ff0000\">",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Fill(_, c) if c.r == 255 && c.g == 0)),
+            "css bg kept: {ops:?}"
+        );
+        assert!(
+            !ops.iter().any(|op| matches!(op, PaintOp::Fill(_, c) if c.r == 238)),
+            "no gray override: {ops:?}"
+        );
+
+        // No alt: placeholder box only, no text op.
+        let (_, root) = lay("<img width=\"10\" height=\"10\">", 800.0);
+        let ops = paint(&root);
+        assert!(
+            !ops.iter().any(|op| matches!(op, PaintOp::Text { .. })),
+            "no alt text: {ops:?}"
+        );
     }
 
     #[test]
