@@ -533,13 +533,10 @@ mod tests {
         assert!(text.contains("FF0000"), "fill color missing: {text}");
         assert!(text.lines().any(|l| l.starts_with("T ") && l.contains("Hi")), "text Hi missing: {text}");
         assert!(text.lines().any(|l| l.starts_with("T ") && l.contains("there")), "text there missing");
-        let img = CStr::from_ptr(kimia_layout_paint(
-            CString::new("<img src=\"pic.png\" alt=\"x\">").unwrap().as_ptr(),
-            800.0,
-        ))
-        .to_str()
-        .unwrap()
-        .to_string();
+        let cs2 = CString::new("<img src=\"pic.png\" alt=\"x\">").unwrap();
+        let img_ptr = kimia_layout_paint(cs2.as_ptr(), 800.0);
+        assert!(!img_ptr.is_null());
+        let img = unsafe { CStr::from_ptr(img_ptr) }.to_str().unwrap().to_string();
         assert!(
             img.lines().any(|l| l.starts_with("I ") && l.contains("pic.png")),
             "image line missing: {img}"
