@@ -305,7 +305,6 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         padding: [Length::Px(0.0); 4],
         float: FloatSide::None,
         vertical_align: VerticalAlign::Baseline,
-        text_align: TextAlign::Left,
         clear: ClearSide::None,
         position: Position::Static,
         top: Length::Auto,
