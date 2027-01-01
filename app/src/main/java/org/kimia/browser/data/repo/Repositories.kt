@@ -26,7 +26,8 @@ class BookmarkRepository(private val db: KimiaDatabase) {
     suspend fun allList(): List<Bookmark> = db.bookmarkDao().all()
     fun children(parentId: Long): Flow<List<Bookmark>> = db.bookmarkDao().observeChildren(parentId)
     suspend fun byId(id: Long): Bookmark? = db.bookmarkDao().byId(id)
-    suspend fun byUrl(url: String): Bookmark? = db.bookmarkDao().byUrl(url)
+    suspend fun byUrl(url: String): Bookmark? =
+        db.bookmarkDao().byUrl(url) ?: db.bookmarkDao().byUrl(UrlUtils.canonical(url))
     suspend fun search(q: String): List<Bookmark> = db.bookmarkDao().search(q)
     suspend fun count(): Int = db.bookmarkDao().count()
 
@@ -45,22 +46,11 @@ class BookmarkRepository(private val db: KimiaDatabase) {
             ?: all.firstOrNull { !it.isFolder && canonicalUrl(it.url).substringAfter("://") == target.substringAfter("://") }
     }
 
-    private fun canonicalUrl(raw: String): String {
-        var s = UrlUtils.normalize(raw).trim()
-        val schemeEnd = s.indexOf("://")
-        if (schemeEnd >= 0) {
-            val authStart = schemeEnd + 3
-            val pathStart = s.indexOf('/', authStart)
-            val authEnd = if (pathStart >= 0) pathStart else s.length
-            val auth = s.substring(authStart, authEnd).lowercase()
-            val rest = if (pathStart >= 0) s.substring(pathStart) else ""
-            s = s.substring(0, schemeEnd).lowercase() + "://" + auth + rest
-        }
-        return s.trimEnd('/')
-    }
+    private fun canonicalUrl(raw: String): String = UrlUtils.canonical(raw)
 
     suspend fun add(title: String, url: String, parentId: Long = Bookmark.ROOT_ID): Bookmark {
-        val bm = Bookmark(title = title, url = url, parentId = parentId, faviconUrl = UrlUtils.faviconUrl(url))
+        val stored = canonicalUrl(url)
+        val bm = Bookmark(title = title, url = stored, parentId = parentId, faviconUrl = UrlUtils.faviconUrl(stored))
         val id = db.bookmarkDao().insert(bm)
         bm.id = id
         return bm
@@ -147,9 +137,15 @@ class HistoryRepository(private val db: KimiaDatabase) {
     suspend fun searchSuggestions(q: String, limit: Int = 8): List<HistoryEntry> =
         db.historyDao().searchSuggestions(q, limit)
 
+    /** Storage key: canonical URL without fragment, so anchor
+     *  navigations and cosmetic URL differences share one row. */
+    private fun historyKey(url: String): String =
+        UrlUtils.canonical(url).substringBefore('#')
+
     /** Records a visit. Private-tab URLs must never be passed here. */
-    suspend fun recordVisit(url: String, title: String) {
-        if (url.isBlank() || url == "about:blank") return
+    suspend fun recordVisit(rawUrl: String, title: String) {
+        if (rawUrl.isBlank() || rawUrl == "about:blank") return
+        val url = historyKey(rawUrl)
         val scheme = UrlUtils.schemeOf(url)?.lowercase()
         if (scheme != "http" && scheme != "https") return
         val now = System.currentTimeMillis()
@@ -172,7 +168,7 @@ class HistoryRepository(private val db: KimiaDatabase) {
 
     suspend fun updateTitle(url: String, title: String) {
         if (title.isBlank()) return
-        val existing = db.historyDao().byUrl(url) ?: return
+        val existing = db.historyDao().byUrl(historyKey(url)) ?: return
         if (existing.title != title) {
             existing.title = title
             db.historyDao().update(existing)

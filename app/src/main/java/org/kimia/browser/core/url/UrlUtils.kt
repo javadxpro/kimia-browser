@@ -135,6 +135,27 @@ object UrlUtils {
         }
     }
 
+    /**
+     * Canonical storage key for history/bookmarks: normalized,
+     * scheme and authority lowercased, trailing slashes trimmed.
+     * Path case and query are preserved. Two URLs that differ
+     * only cosmetically (host case, trailing slash, default
+     * port via normalization) map to the same key.
+     */
+    fun canonical(url: String): String {
+        var s = normalize(url).trim()
+        val schemeEnd = s.indexOf("://")
+        if (schemeEnd >= 0) {
+            val authStart = schemeEnd + 3
+            val pathStart = s.indexOf('/', authStart)
+            val authEnd = if (pathStart >= 0) pathStart else s.length
+            val auth = s.substring(authStart, authEnd).lowercase()
+            val rest = if (pathStart >= 0) s.substring(pathStart) else ""
+            s = s.substring(0, schemeEnd).lowercase() + "://" + auth + rest
+        }
+        return s.trimEnd('/')
+    }
+
     fun upgrade(url: String): String =
         if (url.startsWith("http://", ignoreCase = true)) "https://" + url.substring(7) else url
 

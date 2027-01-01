@@ -53,6 +53,10 @@ class CoreUnitTest {
         assertEquals("https://abs.com/y", UrlUtils.resolve("https://example.com/a", "https://abs.com/y"))
         assertEquals("/rel", UrlUtils.resolve(null, "/rel"))
         assertNull(UrlUtils.resolve("https://example.com/", "  "))
+        // Canonical storage keys: cosmetic differences collapse.
+        assertEquals("https://example.com/Path", UrlUtils.canonical("https://Example.COM/Path/"))
+        assertEquals("https://example.com/Path", UrlUtils.canonical("HTTPS://example.com/Path"))
+        assertEquals(UrlUtils.canonical("https://example.com/a"), UrlUtils.canonical("https://EXAMPLE.com/a/"))
     }
 
     @Test fun searchEnginesAndSuggestions() {
