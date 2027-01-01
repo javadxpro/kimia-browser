@@ -163,6 +163,9 @@ impl Document {
         match &self.nodes[id].kind {
             NodeKind::Text(text) => out.push_str(text),
             NodeKind::Comment(_) => {}
+            // Non-rendered subtrees never contribute visible text.
+            NodeKind::Element { name, .. }
+                if matches!(name.as_str(), "script" | "style" | "template") => {}
             _ => {
                 for &child in &self.nodes[id].children {
                     self.collect_text(child, out);
@@ -2522,6 +2525,14 @@ mod tests {
         assert_eq!(ps.len(), 1);
         assert_eq!(doc.text_content(ps[0]), "Hello world");
         assert_eq!(doc.elements_named("b").len(), 1);
+    }
+
+    #[test]
+    fn text_content_skips_non_rendered_subtrees() {
+        let doc = Document::parse(
+            "<p>visible</p><script>var x = 1;</script><style>p{color:red}</style>",
+        );
+        assert_eq!(doc.text_content(body(&doc)), "visible");
     }
 
     #[test]

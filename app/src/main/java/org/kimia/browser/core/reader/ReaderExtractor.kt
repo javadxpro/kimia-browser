@@ -58,10 +58,46 @@ object ReaderExtractor {
             }
         }
 
-        val plain = bestBlocks.joinToString("\n\n") { it.text }
+        var blocks = bestBlocks
+        var note = bestNote
+        var plain = blocks.joinToString("\n\n") { it.text }
+        // Native fallback: when the structural extraction found
+        // little (e.g. content in plain divs/spans rather than
+        // <p> blocks), ask the Rust core for the document's
+        // visible text and offer it as paragraph blocks.
+        val usable = blocks.size >= 2 && plain.length >= 200
+        if (!usable) {
+            val nativeText = KimiaCore.htmlText(html)
+                ?.replace(Regex("\\s+"), " ")?.trim()
+            if (!nativeText.isNullOrBlank() && nativeText.length > plain.length) {
+                // textContent has no element boundaries left:
+                // re-chunk by sentences into ~450-char paragraphs.
+                val paras = mutableListOf<String>()
+                val current = StringBuilder()
+                for (sentence in nativeText.split(Regex("(?<=[.!?])\\s+"))) {
+                    val piece = sentence.trim()
+                    if (piece.isEmpty()) continue
+                    if (current.isNotEmpty() && current.length + piece.length > 450) {
+                        paras += current.toString()
+                        current.clear()
+                    }
+                    if (current.isNotEmpty()) current.append(' ')
+                    current.append(piece)
+                }
+                if (current.isNotEmpty()) paras += current.toString()
+                // Drop boilerplate stubs; glue a tiny tail back.
+                val kept = paras.filter { it.length >= 40 }.toMutableList()
+                if (kept.isEmpty() && paras.isNotEmpty()) kept += paras.joinToString(" ")
+                if (kept.isNotEmpty()) {
+                    blocks = kept.map { Block(BlockType.PARAGRAPH, it) }
+                    plain = blocks.joinToString("\n\n") { it.text }
+                    note = "Extracted by the native KIMIA core."
+                }
+            }
+        }
         val words = plain.split(Regex("""\s+""")).filter { it.isNotBlank() }.size
         val minutes = if (words == 0) 0 else maxOf(1, (words + 199) / 200)
-        return Extraction(title, url, bestBlocks, plain, words, minutes, bestNote)
+        return Extraction(title, url, blocks, plain, words, minutes, note)
     }
 
     fun extractTitle(html: String): String {
