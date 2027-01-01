@@ -5674,6 +5674,50 @@ mod tests {
     }
 
     #[test]
+    fn css_custom_properties() {
+        // Variable defined on :root, used by descendants.
+        let (doc, root) = lay(
+            "<style>:root{--c:#ff0000} p{color:var(--c)}</style><p>x</p>",
+            800.0,
+        );
+        let p = named(&doc, &root, "p")[0];
+        assert_eq!((p.color.r, p.color.g, p.color.b), (255, 0, 0), "var from :root");
+        // Fallback when undefined.
+        let (doc, root) = lay(
+            "<style>p{color:var(--missing,#00ff00)}</style><p>x</p>",
+            800.0,
+        );
+        let p = named(&doc, &root, "p")[0];
+        assert_eq!((p.color.r, p.color.g, p.color.b), (0, 255, 0), "var fallback");
+        // Local definition shadows the inherited value.
+        let (doc, root) = lay(
+            "<style>:root{--c:#ff0000} div{--c:#0000ff} p{color:var(--c)}</style><div><p>x</p></div>",
+            800.0,
+        );
+        let p = named(&doc, &root, "p")[0];
+        assert_eq!((p.color.r, p.color.g, p.color.b), (0, 0, 255), "local override");
+        // Lengths flow through variables too.
+        let (doc, root) = lay(
+            "<style>:root{--w:120px} div{width:var(--w);height:10px}</style><div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.width, 120.0), "var width: {:?}", divs[0].rect);
+        // Nested var() inside a fallback.
+        let (doc, root) = lay(
+            "<style>:root{--b:#0000ff} p{color:var(--a,var(--b))}</style><p>x</p>",
+            800.0,
+        );
+        let p = named(&doc, &root, "p")[0];
+        assert_eq!((p.color.r, p.color.g, p.color.b), (0, 0, 255), "nested var fallback");
+        // Undefined without fallback: declaration dropped,
+        // color stays inherited black.
+        let (doc, root) = lay("<style>p{color:var(--nope)}</style><p>x</p>", 800.0);
+        let p = named(&doc, &root, "p")[0];
+        assert_eq!((p.color.r, p.color.g, p.color.b), (0, 0, 0), "unresolved var dropped");
+    }
+
+    #[test]
     fn percent_height_against_definite_parent() {
         let (doc, root) = lay(
             "<div style=\"height: 100px\"><div style=\"height: 50%\">x</div></div>",

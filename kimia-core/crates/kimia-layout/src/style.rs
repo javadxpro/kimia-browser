@@ -19,6 +19,8 @@
 //! `!important`, shorthand `border` side properties, and the full
 //! named-color table (a basic subset is included).
 
+use std::rc::Rc;
+
 use kimia_dom::{Document, NodeId};
 
 /// An sRGB color.
@@ -279,6 +281,10 @@ pub struct ComputedStyle {
     pub order: i32,
     /// `caption-side: bottom` (not inherited).
     pub caption_side_bottom: bool,
+    /// Custom properties (`--name: value`); inherited.
+    /// Keys are lowercased (declaration names are), so
+    /// `var()` lookups lowercase too.
+    pub custom_props: Rc<Vec<(String, String)>>,
     /// Raw `content` value (pseudo-elements only; resolved
     /// at layout time). Not inherited.
     pub content: Option<String>,
@@ -359,6 +365,7 @@ impl ComputedStyle {
             text_decoration: 0,
             order: 0,
             caption_side_bottom: false,
+            custom_props: Rc::new(Vec::new()),
             content: None,
             translate_x: Vec::new(),
             translate_y: Vec::new(),
@@ -476,6 +483,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         text_decoration: parent.text_decoration,
         order: 0,
         caption_side_bottom: false,
+        custom_props: parent.custom_props.clone(),
         content: None,
         translate_x: Vec::new(),
         translate_y: Vec::new(),
@@ -1748,7 +1756,96 @@ fn expand_box_values(values: &[Length]) -> Option<[Length; 4]> {
     }
 }
 
+/// Substitutes `var(--name[, fallback])` references using
+/// [props] (recursive, depth-capped). None when a reference
+/// has no value and no fallback.
+fn substitute_vars(value: &str, props: &[(String, String)], depth: usize) -> Option<String> {
+    if depth > 16 {
+        return None;
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(idx) = rest.find("var(") {
+        out.push_str(&rest[..idx]);
+        let inner_start = idx + 4;
+        let mut d = 1i32;
+        let mut close = None;
+        for (i, c) in rest[inner_start..].char_indices() {
+            match c {
+                '(' => d += 1,
+                ')' => {
+                    d -= 1;
+                    if d == 0 {
+                        close = Some(inner_start + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let close = close?;
+        let inner = &rest[inner_start..close];
+        let (name, fallback) = match split_first_top_level_comma(inner) {
+            Some((n, f)) => (n.trim(), Some(f)),
+            None => (inner.trim(), None),
+        };
+        if !name.starts_with("--") {
+            return None;
+        }
+        let key = name.to_ascii_lowercase();
+        let replacement = props
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+            .or_else(|| fallback.map(|f| f.trim().to_string()))?;
+        let replacement = substitute_vars(&replacement, props, depth + 1)?;
+        out.push_str(&replacement);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+fn split_first_top_level_comma(s: &str) -> Option<(&str, &str)> {
+    let mut d = 0i32;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => d += 1,
+            ')' => d -= 1,
+            ',' if d == 0 => return Some((&s[..i], &s[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &str, value: &str) {
+    // Custom property definition: stored raw for later var()
+    // substitution (inherited through the style tree).
+    if name.starts_with("--") {
+        let props = Rc::make_mut(&mut style.custom_props);
+        if let Some(slot) = props.iter_mut().find(|(k, _)| k == name) {
+            slot.1 = value.trim().to_string();
+        } else {
+            props.push((name.to_string(), value.trim().to_string()));
+        }
+        return;
+    }
+    // var() substitution against this element's custom
+    // properties; an unresolvable reference drops the
+    // declaration (invalid at computed-value time).
+    let resolved;
+    let value = if value.contains("var(") {
+        match substitute_vars(value, &style.custom_props, 0) {
+            Some(v) => {
+                resolved = v;
+                resolved.as_str()
+            }
+            None => return,
+        }
+    } else {
+        value
+    };
     // line-clamp, including the vendor-prefixed alias name.
     if name.ends_with("line-clamp") {
         let v = value.trim().to_ascii_lowercase();
@@ -2608,13 +2705,24 @@ pub(crate) fn computed_style(
         }
     }
     applicable.sort_by_key(|(spec, order, _, _)| (*spec, *order));
-    for (_, _, prop, val) in &applicable {
-        apply_declaration(&mut style, parent, prop, val);
+    // Custom properties first, so var() references resolve
+    // regardless of declaration order within a block.
+    for pass in 0..2 {
+        for (_, _, prop, val) in &applicable {
+            if prop.starts_with("--") == (pass == 0) {
+                apply_declaration(&mut style, parent, prop, val);
+            }
+        }
     }
 
     if let Some(inline) = doc.get_attribute(node, "style") {
-        for (prop, val) in parse_declarations(inline) {
-            apply_declaration(&mut style, parent, &prop, &val);
+        let decls = parse_declarations(inline);
+        for pass in 0..2 {
+            for (prop, val) in &decls {
+                if prop.starts_with("--") == (pass == 0) {
+                    apply_declaration(&mut style, parent, prop, val);
+                }
+            }
         }
     }
     style
@@ -2656,8 +2764,12 @@ pub(crate) fn pseudo_style(
         }
     }
     applicable.sort_by_key(|(spec, order, _, _)| (*spec, *order));
-    for (_, _, prop, val) in &applicable {
-        apply_declaration(&mut style, element_style, prop, val);
+    for pass in 0..2 {
+        for (_, _, prop, val) in &applicable {
+            if prop.starts_with("--") == (pass == 0) {
+                apply_declaration(&mut style, element_style, prop, val);
+            }
+        }
     }
     style
 }
