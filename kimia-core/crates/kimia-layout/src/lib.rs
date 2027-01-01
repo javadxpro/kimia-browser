@@ -2444,12 +2444,12 @@ impl<'a> Ctx<'a> {
             out
         };
         let col_tracks = expand_auto_repeat(
-            &col_tracks,
+            &style.grid_template_columns,
             content_w,
             gap_col,
         );
         let row_tracks =
-            expand_auto_repeat(&row_tracks, definite_h.unwrap_or(0.0), gap_row);
+            expand_auto_repeat(&style.grid_template_rows, definite_h.unwrap_or(0.0), gap_row);
 
         // ---- placement ----
         let explicit_cols = col_tracks.len();
