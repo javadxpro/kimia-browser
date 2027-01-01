@@ -123,6 +123,9 @@ pub struct LayoutBox {
     /// atomic placeholder text.
     pub font_weight: u16,
     pub font_italic: bool,
+    /// `background-image` URL as written (host resolves
+    /// and decodes; stretched to the border box).
+    pub background_image: Option<String>,
     /// `<img src>` value as written (host resolves and
     /// decodes; alt text remains the fallback paint).
     pub image: Option<String>,
@@ -350,6 +353,15 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
     }
     if let Some(bg) = b.background {
         fill_rect(ops, b.rect, tint(bg));
+    }
+    if let Some(img_url) = &b.background_image {
+        // background-image over the background color,
+        // stretched to the border box (radius does not
+        // clip it in this subset).
+        ops.push(PaintOp::Image(
+            shifted(b.rect, dx, dy),
+            img_url.clone(),
+        ));
     }
     let bw = b.border_width;
     if bw > 0.0 {
@@ -1641,6 +1653,7 @@ impl<'a> Ctx<'a> {
             outline_width: style.outline_width,
             outline_offset: style.outline_offset,
             outline_color: style.outline_color,
+            background_image: style.background_image.clone(),
             font_weight: style.font_weight,
             font_italic: style.font_italic,
             link: None,
@@ -1746,6 +1759,7 @@ impl<'a> Ctx<'a> {
                     image: None,
                     font_weight: 400,
                     font_italic: false,
+                    background_image: None,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -2683,6 +2697,7 @@ impl<'a> Ctx<'a> {
                                 image: None,
                                 font_weight: 400,
                                 font_italic: false,
+                                background_image: None,
                                 border_radius: Length::Px(0.0),
                                 outline_width: 0.0,
                                 outline_offset: 0.0,
@@ -3066,6 +3081,7 @@ impl<'a> Ctx<'a> {
                             image: None,
                             font_weight: 400,
                             font_italic: false,
+                            background_image: None,
                             border_radius: Length::Px(0.0),
                             outline_width: 0.0,
                             outline_offset: 0.0,
@@ -3717,6 +3733,7 @@ impl<'a> Ctx<'a> {
                         image: None,
                         font_weight: 400,
                         font_italic: false,
+                        background_image: None,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -5044,6 +5061,7 @@ fn emit_line(
                         font_italic: *font_italic,
                         box_shadow: Default::default(),
                         image: None,
+                        background_image: None,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -5099,6 +5117,7 @@ fn emit_line(
                         image: image.clone(),
                         font_weight: *font_weight,
                         font_italic: *font_italic,
+                        background_image: None,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -5173,6 +5192,7 @@ fn emit_line(
                     image: None,
                     font_weight: 400,
                     font_italic: false,
+                    background_image: None,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -6358,6 +6378,25 @@ mod tests {
         let os = paint(&root);
         let fills: Vec<&PaintOp> = os.iter().filter(|o| matches!(o, PaintOp::Fill(..))).collect();
         assert!(!fills.is_empty(), "UA control chrome: {os:?}");
+    }
+
+    #[test]
+    fn background_image_emits_image_op() {
+        let imgs = |html: &str| -> Vec<String> {
+            let (_, root) = lay(html, 800.0);
+            paint(&root)
+                .iter()
+                .filter_map(|op| match op {
+                    PaintOp::Image(_, u) => Some(u.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(imgs("<div style=\"background-image:url(bg.png);width:10px;height:10px\"></div>").contains(&"bg.png".to_string()), "longhand");
+        assert!(imgs("<div style=\"background:url(\'hero.jpg\') no-repeat;width:10px;height:10px\"></div>").contains(&"hero.jpg".to_string()), "shorthand quoted");
+        assert!(imgs("<div style=\"background:#ff0000 url(x.png);width:10px;height:10px\"></div>").contains(&"x.png".to_string()), "shorthand color+url");
+        assert!(imgs("<div style=\"background-image:none;width:10px;height:10px\"></div>").is_empty(), "none");
+        assert!(imgs("<div style=\"background-image:linear-gradient(red,blue);width:10px;height:10px\"></div>").is_empty(), "gradient not modeled");
     }
 
     #[test]
