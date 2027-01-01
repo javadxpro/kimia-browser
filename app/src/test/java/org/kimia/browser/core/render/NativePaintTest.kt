@@ -25,6 +25,38 @@ class NativePaintTest {
     }
 
     @Test
+    fun parse_image_line_and_resolve_sources() {
+        val ops = NativePaintParser.parse(
+            "I 8.00 10.00 100.00 50.00 images/pic.png",
+        )
+        assertEquals(1, ops.size)
+        val img = ops[0] as PaintCommand.Image
+        assertEquals(8f, img.x, 0.001f)
+        assertEquals("images/pic.png", img.url)
+        assertEquals(60f, NativePaintParser.contentHeight(ops), 0.001f)
+        // Resolution against the page URL.
+        assertEquals(
+            "https://example.com/a/images/pic.png",
+            NativePaintParser.resolveImageSource(
+                "https://example.com/a/page.html", "images/pic.png",
+            ),
+        )
+        assertEquals(
+            "https://cdn.example.com/x.png",
+            NativePaintParser.resolveImageSource(
+                "https://example.com/a/page.html", "//cdn.example.com/x.png",
+            ),
+        )
+        val dataUri = "data:image/png;base64,iVBORw0KGgo="
+        assertEquals(
+            dataUri,
+            NativePaintParser.resolveImageSource("https://example.com/", dataUri),
+        )
+        assertNull(NativePaintParser.resolveImageSource(null, ""))
+        assertNull(NativePaintParser.resolveImageSource(null, "relative.png"))
+    }
+
+    @Test
     fun parse_fill_and_text_lines() {
         val ops = NativePaintParser.parse(
             "F 8.00 8.00 100.50 20.00 FF0000\n" +

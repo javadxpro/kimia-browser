@@ -190,6 +190,7 @@ class WebHost(
             container.addView(sv)
             nativeViews[tab.id]?.let { cachedView ->
                 cachedView.zoomFactor = currentSettings.textZoomPercent / 100f
+                cachedView.baseUrl = currentUrl(tab.id)
                 nativePaintCache[tab.id]?.let { cachedView.setPaintList(it) }
             }
             refreshNativeRender(tab.id)
@@ -241,6 +242,7 @@ class WebHost(
                             val rangeBefore = sv?.let { scrollRangeOf(it) } ?: 0
                             val maxBefore = (rangeBefore - (sv?.height ?: 0)).coerceAtLeast(0)
                             val fraction = if (maxBefore > 0) sv!!.scrollY.toFloat() / maxBefore else 0f
+                            view.baseUrl = urlNow.ifEmpty { null }
                             view.setPaintList(payload)
                             if (payload != null) nativePaintCache[tabId] = payload
                             else nativePaintCache.remove(tabId)

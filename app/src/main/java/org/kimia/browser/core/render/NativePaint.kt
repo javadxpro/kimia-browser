@@ -1,15 +1,23 @@
 package org.kimia.browser.core.render
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
+import android.util.Base64
+import android.util.LruCache
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import org.kimia.browser.core.KimiaCore
+import org.kimia.browser.core.url.UrlUtils
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * One drawing command from the Rust layout engine's paint list.
@@ -33,6 +41,19 @@ sealed interface PaintCommand {
         val height: Float,
         val radius: Float,
         val argb: Int,
+    ) : PaintCommand
+
+    /**
+     * `<img src>` slot; [url] is the src as written in the
+     * page (unresolved). Metadata for the view, which
+     * resolves, fetches and decodes it.
+     */
+    data class Image(
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val url: String,
     ) : PaintCommand
 
     data class Text(
@@ -108,6 +129,15 @@ object NativePaintParser {
                             )
                         }
                     }
+                    "I" -> if (parts.size >= 6) {
+                        out += PaintCommand.Image(
+                            parts[1].toFloat(),
+                            parts[2].toFloat(),
+                            parts[3].toFloat(),
+                            parts[4].toFloat(),
+                            unescape(parts[5]),
+                        )
+                    }
                     "S" -> out += PaintCommand.Save
                     "R" -> out += PaintCommand.Restore
                     "C" -> if (parts.size >= 5) {
@@ -171,12 +201,31 @@ object NativePaintParser {
         return out
     }
 
+    /**
+     * Resolves an `<img src>` value against the page URL:
+     * `data:` URIs pass through, http(s) stays, everything
+     * else goes through [UrlUtils.resolve]. Returns null
+     * when nothing fetchable remains.
+     */
+    fun resolveImageSource(base: String?, raw: String): String? {
+        val src = raw.trim()
+        if (src.isEmpty()) return null
+        if (src.startsWith("data:", ignoreCase = true)) return src
+        val resolved = UrlUtils.resolve(base, src)
+        return when {
+            resolved != null -> resolved
+            UrlUtils.isHttp(src) || UrlUtils.isHttps(src) -> src
+            else -> null
+        }
+    }
+
     /** Lowest y covered by any command (0 for an empty list). */
     fun contentHeight(ops: List<PaintCommand>): Float =
         ops.maxOfOrNull { op ->
             when (op) {
                 is PaintCommand.Fill -> op.y + op.height
                 is PaintCommand.RoundFill -> op.y + op.height
+                is PaintCommand.Image -> op.y + op.height
                 is PaintCommand.Text -> op.y + op.fontSize * 1.2f
                 is PaintCommand.Clip -> op.y + op.height
                 is PaintCommand.Link -> op.y + op.height
@@ -307,10 +356,24 @@ class NativePaintView @JvmOverloads constructor(
         isClickable = true
     }
 
+    /**
+     * Page URL used to resolve relative `<img src>` values.
+     * Set by WebHost whenever a paint list is installed.
+     */
+    var baseUrl: String? = null
+
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
     }
+
+    private val imageCache = object : LruCache<String, Bitmap>(8 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val imageInFlight = mutableSetOf<String>()
+    private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val imageDst = RectF()
 
     fun setPaintList(payload: String?) {
         ops = payload?.let { NativePaintParser.parse(it) } ?: emptyList()
@@ -334,6 +397,79 @@ class NativePaintView @JvmOverloads constructor(
         setMeasuredDimension(w, h)
     }
 
+    /**
+     * Cached bitmap for an image slot, or null (placeholder
+     * shows). Starts abackground fetch on first sight.
+     */
+    private fun bitmapFor(op: PaintCommand.Image): Bitmap? {
+        val key = NativePaintParser.resolveImageSource(baseUrl, op.url) ?: return null
+        imageCache[key]?.let { return it }
+        val fresh = synchronized(imageInFlight) { imageInFlight.add(key) }
+        if (fresh) {
+            val targetW = (op.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (op.height * scale).toInt().coerceAtLeast(1)
+            Thread {
+                try {
+                    val bmp = fetchBitmap(key, targetW, targetH)
+                    if (bmp != null) imageCache.put(key, bmp)
+                } catch (t: Throwable) {
+                    // Placeholder stays; a later draw retries.
+                } finally {
+                    synchronized(imageInFlight) { imageInFlight.remove(key) }
+                    postInvalidate()
+                }
+            }.start()
+        }
+        return null
+    }
+
+    private fun fetchBitmap(source: String, targetW: Int, targetH: Int): Bitmap? {
+        val bytes: ByteArray = if (source.startsWith("data:", ignoreCase = true)) {
+            val comma = source.indexOf(',')
+            if (comma < 0 || !source.substring(0, comma).contains(";base64", ignoreCase = true)) {
+                return null
+            }
+            Base64.decode(source.substring(comma + 1), Base64.DEFAULT)
+        } else {
+            if (!UrlUtils.isHttp(source) && !UrlUtils.isHttps(source)) return null
+            val conn = (URL(source).openConnection() as? HttpURLConnection) ?: return null
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 15_000
+            conn.instanceFollowRedirects = true
+            try {
+                val stream = conn.inputStream ?: return null
+                stream.use { input ->
+                    val buf = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(32 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(chunk)
+                        if (n < 0) break
+                        total += n
+                        if (total > 15 * 1024 * 1024) return null
+                        buf.write(chunk, 0, n)
+                    }
+                    buf.toByteArray()
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        // Two-pass decode with downsampling to the slot size
+        // (device px), so big photos do not exhaust memory.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= targetW &&
+            bounds.outHeight / (sample * 2) >= targetH
+        ) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
     override fun onDraw(canvas: Canvas) {
         val saveCount = canvas.save()
         try {
@@ -355,6 +491,15 @@ class NativePaintView @JvmOverloads constructor(
                         op.x, op.y, op.x + op.width, op.y + op.height,
                         op.radius, op.radius, fillPaint,
                     )
+                }
+                is PaintCommand.Image -> {
+                    val bmp = bitmapFor(op)
+                    if (bmp != null) {
+                        imageDst.set(op.x, op.y, op.x + op.width, op.y + op.height)
+                        canvas.drawBitmap(bmp, null, imageDst, imagePaint)
+                    }
+                    // No bitmap yet: the gray placeholder and
+                    // alt text under this op stay visible.
                 }
                 is PaintCommand.Link -> {
                     // Metadata only; hit-tested in onTouchEvent.
