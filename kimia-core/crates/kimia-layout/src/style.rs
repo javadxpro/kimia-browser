@@ -1792,6 +1792,39 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             "fixed" => style.position = Position::Fixed,
             _ => {}
         },
+        "inset" => {
+            let parts: Vec<Length> = value
+                .split_whitespace()
+                .filter_map(parse_length)
+                .collect();
+            match parts.as_slice() {
+                [a] => {
+                    style.top = *a;
+                    style.right = *a;
+                    style.bottom = *a;
+                    style.left = *a;
+                }
+                [t, r] => {
+                    style.top = *t;
+                    style.bottom = *t;
+                    style.right = *r;
+                    style.left = *r;
+                }
+                [t, r, b] => {
+                    style.top = *t;
+                    style.right = *r;
+                    style.bottom = *b;
+                    style.left = *r;
+                }
+                [t, r, b, l, ..] => {
+                    style.top = *t;
+                    style.right = *r;
+                    style.bottom = *b;
+                    style.left = *l;
+                }
+                _ => {}
+            }
+        }
         "top" | "right" | "bottom" | "left" => {
             if let Some(l) = parse_length(value) {
                 match name {

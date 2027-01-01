@@ -7048,6 +7048,35 @@ mod tests {
     }
 
     #[test]
+    fn inset_shorthand_positions_absolute() {
+        // inset: <top> <right> — two-value form.
+        let (doc, root) = lay(
+            "<div style=\"position:relative;width:200px;height:100px\"><div style=\"position:absolute;width:30px;height:40px;inset:10px 20px\"></div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        let inner = divs.last().unwrap();
+        assert!(close(inner.rect.x, 28.0) && close(inner.rect.y, 18.0), "inset 2v: {:?}", inner.rect);
+        // inset: <v> — one-value form.
+        let (doc, root) = lay(
+            "<div style=\"position:relative;width:200px;height:100px\"><div style=\"position:absolute;width:30px;height:40px;inset:5px\"></div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        let inner = divs.last().unwrap();
+        assert!(close(inner.rect.x, 13.0) && close(inner.rect.y, 13.0), "inset 1v: {:?}", inner.rect);
+        // inset: t r b l — four-value form (left/bottom drive it here).
+        let (doc, root) = lay(
+            "<div style=\"position:relative;width:200px;height:100px\"><div style=\"position:absolute;width:30px;height:40px;right:15px;bottom:25px\"></div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        let inner = divs.last().unwrap();
+        // x = 8 + 200 - 15 - 30 = 163; y = 8 + 100 - 25 - 40 = 43.
+        assert!(close(inner.rect.x, 163.0) && close(inner.rect.y, 43.0), "right/bottom: {:?}", inner.rect);
+    }
+
+    #[test]
     fn stylesheet_margin_override() {
         let (doc, root) = lay("<style>p{margin-top:0}</style><p>x</p>", 800.0);
         let p = named(&doc, &root, "p")[0];
