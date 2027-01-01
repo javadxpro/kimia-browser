@@ -4088,13 +4088,23 @@ impl<'a> Ctx<'a> {
                 _ => {}
             }
         }
-        // Measure items (outer heights at final widths).
+        // Measure items (outer heights at final widths), and
+        // each item's baseline distance from its top margin
+        // edge (for align-items: baseline).
         let mut item_outer_h: Vec<f64> = Vec::with_capacity(items.len());
+        let mut item_baseline: Vec<f64> = Vec::with_capacity(items.len());
         for it in &items {
-            let oh = match (&it.node, &it.style) {
+            let (oh, base) = match (&it.node, &it.style) {
                 (Some(n), Some(fs)) => {
-                    if let Some(h) = fs.height.resolve(fs.font_size, definite_h) {
-                        it.mt + it.mb + it.pad_v + 2.0 * it.border + bb_content(h, it.pad_v + 2.0 * it.border, fs.box_sizing_border).max(0.0)
+                    let fixed_h = fs.height.resolve(fs.font_size, definite_h).map(|h| {
+                        it.mt + it.mb + it.pad_v + 2.0 * it.border
+                            + bb_content(h, it.pad_v + 2.0 * it.border, fs.box_sizing_border)
+                                .max(0.0)
+                    });
+                    let wants_baseline =
+                        eff(it.align_self, style.align_items) == AlignItems::Baseline;
+                    if let Some(oh) = fixed_h.filter(|_| !wants_baseline) {
+                        (oh, oh)
                     } else {
                         let snap = self.abs_snapshot();
                         let mut fs2 = fs.clone();
@@ -4110,12 +4120,16 @@ impl<'a> Ctx<'a> {
                             definite_h,
                         );
                         self.abs_rollback(&snap);
-                        it.mt + probe.rect.height + it.mb
+                        let oh = fixed_h
+                            .unwrap_or_else(|| it.mt + probe.rect.height + it.mb);
+                        let base = it.mt
+                            + probe.baseline.unwrap_or(probe.rect.height);
+                        (oh, base.min(oh))
                     }
                 }
                 _ => {
                     let snap = self.abs_snapshot();
-                    let (_, h, _) = self.layout_inline_run(
+                    let (_, h, rb) = self.layout_inline_run(
                         &it.run,
                         node,
                         style,
@@ -4128,10 +4142,11 @@ impl<'a> Ctx<'a> {
                         false,
                     );
                     self.abs_rollback(&snap);
-                    h
+                    (h, rb.unwrap_or(h))
                 }
             };
             item_outer_h.push(oh);
+            item_baseline.push(base);
         }
         let row_is_auto = |r: usize| match row_tracks
             .get(r)
@@ -4175,6 +4190,29 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        // Baseline groups: per row, the shared baseline sits
+        // at the largest item baseline; auto rows grow to fit
+        // the deepest descent below it.
+        let mut row_peak_base = vec![0.0f64; nrows];
+        let mut row_peak_desc = vec![0.0f64; nrows];
+        let mut row_has_baseline = vec![false; nrows];
+        for (idx, it) in items.iter().enumerate() {
+            if it.row_span == 1
+                && eff(it.align_self, style.align_items) == AlignItems::Baseline
+            {
+                row_has_baseline[it.row] = true;
+                row_peak_base[it.row] =
+                    row_peak_base[it.row].max(item_baseline[idx]);
+                row_peak_desc[it.row] = row_peak_desc[it.row]
+                    .max(item_outer_h[idx] - item_baseline[idx]);
+            }
+        }
+        for r in 0..nrows {
+            if row_has_baseline[r] && row_is_auto(r) {
+                row_h[r] =
+                    row_h[r].max(row_peak_base[r] + row_peak_desc[r]);
+            }
+        }
         let total_rows: f64 = row_h.iter().sum::<f64>() + gap_row * (nrows - 1) as f64;
         let (row_start, row_between) = match definite_h {
             Some(dh) => justify_offsets(style.align_content, dh - total_rows, nrows),
@@ -4207,6 +4245,9 @@ impl<'a> Ctx<'a> {
             let dy = match aalign {
                 AlignItems::Center => (ch_cell - outer_h) / 2.0,
                 AlignItems::FlexEnd => ch_cell - outer_h,
+                AlignItems::Baseline if it.row_span == 1 => {
+                    row_peak_base[it.row] - item_baseline[idx]
+                }
                 _ => 0.0,
             };
             let mx = col_x[it.col] + dx;
@@ -6705,6 +6746,31 @@ mod tests {
             count("<details open><summary>firstone</summary><summary>secondone</summary></details>"),
             1,
             "only the first summary toggles (one text fragment each)"
+        );
+    }
+
+    #[test]
+    fn grid_baseline_alignment() {
+        let (_doc, root) = lay(
+            "<div style=\"display:grid;grid-template-columns:100px 100px;align-items:baseline\">             <p style=\"font-size:32px\">bigwords</p><p>smallwords</p></div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        let y_of = |needle: &str| -> f64 {
+            ops.iter()
+                .find_map(|op| match op {
+                    PaintOp::Text { rect, text, .. } if text.contains(needle) => {
+                        Some(rect.y)
+                    }
+                    _ => None,
+                })
+                .expect("text op")
+        };
+        let big_y = y_of("bigwords");
+        let small_y = y_of("smallwords");
+        assert!(
+            small_y > big_y + 5.0,
+            "small text drops so baselines coincide: big {big_y}, small {small_y}"
         );
     }
 
