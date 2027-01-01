@@ -396,6 +396,31 @@ object NativePaintParser {
         }
     }
 
+    /**
+     * Word under a point (CSS px) for long-press copy:
+     * topmost text op containing it, with the character
+     * index estimated by the layout metric (0.6em advance).
+     */
+    fun wordAt(ops: List<PaintCommand>, x: Float, y: Float): String? {
+        for (i in ops.indices.reversed()) {
+            val op = ops[i] as? PaintCommand.Text ?: continue
+            val h = op.fontSize * 1.2f
+            if (x < op.x || x > op.x + op.widthHint() || y < op.y || y > op.y + h) continue
+            val charW = (op.fontSize * 0.6f).coerceAtLeast(0.1f)
+            val idx = ((x - op.x) / charW).toInt().coerceIn(0, op.text.length - 1)
+            var a = idx
+            var b = idx
+            while (a > 0 && !op.text[a - 1].isWhitespace()) a--
+            while (b < op.text.length - 1 && !op.text[b + 1].isWhitespace()) b++
+            val word = op.text.substring(a, b + 1)
+            return word.ifEmpty { null }
+        }
+        return null
+    }
+
+    private fun PaintCommand.Text.widthHint(): Float =
+        text.length * fontSize * 0.6f
+
     /** Lowest y covered by any command (0 for an empty list). */
     fun contentHeight(ops: List<PaintCommand>): Float =
         ops.maxOfOrNull { op ->
@@ -516,6 +541,9 @@ class NativePaintView @JvmOverloads constructor(
 
     /** Invoked when a link is long-pressed (href unresolved). */
     var linkLongPressHandler: ((String) -> Unit)? = null
+
+    /** Invoked with the word under a long-press on text. */
+    var textLongPressHandler: ((String) -> Unit)? = null
 
     /**
      * Extra zoom on top of the display density (the user's
@@ -771,11 +799,19 @@ class NativePaintView @JvmOverloads constructor(
     private var longPressFired = false
 
     private val longPressRunnable = Runnable {
-        if (!longPressFired && linkLongPressHandler != null) {
-            linkAt(downX, downY)?.let { url ->
+        if (longPressFired) return@Runnable
+        val url = linkAt(downX, downY)
+        if (url != null && linkLongPressHandler != null) {
+            longPressFired = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            linkLongPressHandler?.invoke(url)
+            return@Runnable
+        }
+        if (textLongPressHandler != null) {
+            NativePaintParser.wordAt(ops, downX / scale, downY / scale)?.let { word ->
                 longPressFired = true
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                linkLongPressHandler?.invoke(url)
+                textLongPressHandler?.invoke(word)
             }
         }
     }

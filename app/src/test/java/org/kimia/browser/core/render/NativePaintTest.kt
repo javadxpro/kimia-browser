@@ -90,6 +90,21 @@ class NativePaintTest {
     }
 
     @Test
+    fun word_at_finds_long_pressed_word() {
+        // font 10px -> char advance 6px; "hello world" starts at x=100.
+        val ops = NativePaintParser.parse(
+            "T 100.00 50.00 10.00 FF000000 hello world",
+        )
+        // x=103 -> index 0 ("hello"); x=140 -> index 6 ("world").
+        assertEquals("hello", NativePaintParser.wordAt(ops, 103f, 55f))
+        assertEquals("world", NativePaintParser.wordAt(ops, 140f, 55f))
+        // Outside the text rect: nothing.
+        assertNull(NativePaintParser.wordAt(ops, 90f, 55f))
+        assertNull(NativePaintParser.wordAt(ops, 103f, 200f))
+        assertNull(NativePaintParser.wordAt(emptyList(), 103f, 55f))
+    }
+
+    @Test
     fun parse_transform_line() {
         val ops = NativePaintParser.parse("X 58.00 33.00 2.00 0.50 90.00")
         assertEquals(1, ops.size)

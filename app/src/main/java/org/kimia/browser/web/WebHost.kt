@@ -182,6 +182,15 @@ class WebHost(
                         }
                     }
                 }
+                inner.textLongPressHandler = { word ->
+                    val cm = context.getSystemService(
+                        android.content.Context.CLIPBOARD_SERVICE,
+                    ) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(
+                        android.content.ClipData.newPlainText("text", word),
+                    )
+                    Toast.makeText(context, word, Toast.LENGTH_SHORT).show()
+                }
                 inner.linkLongPressHandler = { href ->
                     resolveNativeLink(tab.id, href)?.let { resolved ->
                         Toast.makeText(context, resolved, Toast.LENGTH_LONG).show()
