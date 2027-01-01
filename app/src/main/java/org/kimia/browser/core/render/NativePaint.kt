@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -53,6 +55,19 @@ sealed interface PaintCommand {
         val radius: Float,
         val strokeWidth: Float,
         val argb: Int,
+    ) : PaintCommand
+
+    /**
+     * Linear gradient fill: CSS angle (0 = to top,
+     * 90 = to right) and (position 0..1, argb) stops.
+     */
+    data class LinearGradientCmd(
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val angleDeg: Float,
+        val stops: List<Pair<Float, Int>>,
     ) : PaintCommand
 
     /**
@@ -176,6 +191,36 @@ object NativePaintParser {
                                 rwc[0].toFloat(),
                                 rwc[1].toFloat(),
                                 argb(rwc[2]),
+                            )
+                        }
+                    }
+                    "D" -> if (parts.size >= 6) {
+                        // Split limit is 6: angle, stop
+                        // count and (pos color) pairs share
+                        // parts[5].
+                        val toks = parts[5].split(' ')
+                        val angle = toks.getOrNull(0)?.toFloatOrNull()
+                        val n = toks.getOrNull(1)?.toIntOrNull() ?: 0
+                        val stops = ArrayList<Pair<Float, Int>>()
+                        var ok = angle != null && n >= 2 && toks.size >= 2 + 2 * n
+                        if (ok) {
+                            for (i in 0 until n) {
+                                val pos = toks[2 + 2 * i].toFloatOrNull()
+                                if (pos == null) {
+                                    ok = false
+                                    break
+                                }
+                                stops += pos to argb(toks[3 + 2 * i])
+                            }
+                        }
+                        if (ok && angle != null) {
+                            out += PaintCommand.LinearGradientCmd(
+                                parts[1].toFloat(),
+                                parts[2].toFloat(),
+                                parts[3].toFloat(),
+                                parts[4].toFloat(),
+                                angle,
+                                stops,
                             )
                         }
                     }
@@ -338,6 +383,7 @@ object NativePaintParser {
                 is PaintCommand.RoundFill -> op.y + op.height
                 is PaintCommand.Image -> op.y + op.height
                 is PaintCommand.RoundStroke -> op.y + op.height
+                is PaintCommand.LinearGradientCmd -> op.y + op.height
                 is PaintCommand.Text -> op.y + op.fontSize * 1.2f
                 is PaintCommand.Clip -> op.y + op.height
                 is PaintCommand.Link -> op.y + op.height
@@ -614,6 +660,29 @@ class NativePaintView @JvmOverloads constructor(
                         op.x, op.y, op.x + op.width, op.y + op.height,
                         op.radius, op.radius, fillPaint,
                     )
+                }
+                is PaintCommand.LinearGradientCmd -> {
+                    val rad = Math.toRadians(op.angleDeg.toDouble())
+                    val dx = kotlin.math.sin(rad).toFloat()
+                    val dy = -kotlin.math.cos(rad).toFloat()
+                    val cx = op.x + op.width / 2f
+                    val cy = op.y + op.height / 2f
+                    val half = (kotlin.math.abs(op.width * dx) +
+                        kotlin.math.abs(op.height * dy)) / 2f
+                    val colors = IntArray(op.stops.size) { op.stops[it].second }
+                    val positions = FloatArray(op.stops.size)
+                    var prev = 0f
+                    for (i in op.stops.indices) {
+                        prev = maxOf(prev, op.stops[i].first.coerceIn(0f, 1f))
+                        positions[i] = prev
+                    }
+                    fillPaint.shader = LinearGradient(
+                        cx - dx * half, cy - dy * half,
+                        cx + dx * half, cy + dy * half,
+                        colors, positions, Shader.TileMode.CLAMP,
+                    )
+                    canvas.drawRect(op.x, op.y, op.x + op.width, op.y + op.height, fillPaint)
+                    fillPaint.shader = null
                 }
                 is PaintCommand.RoundStroke -> {
                     strokePaint.color = op.argb

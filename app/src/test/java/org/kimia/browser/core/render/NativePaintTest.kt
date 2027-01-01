@@ -90,6 +90,25 @@ class NativePaintTest {
     }
 
     @Test
+    fun parse_linear_gradient_line() {
+        val ops = NativePaintParser.parse(
+            "D 8.00 10.00 100.00 50.00 90.00 3 0.00 FF0000FF 0.50 00FF0080 1.00 0000FFFF",
+        )
+        assertEquals(1, ops.size)
+        val g = ops[0] as PaintCommand.LinearGradientCmd
+        assertEquals(90f, g.angleDeg, 0.001f)
+        assertEquals(3, g.stops.size)
+        assertEquals(0f, g.stops[0].first, 0.001f)
+        assertEquals(0xFF0000, g.stops[0].second and 0xFFFFFF)
+        assertEquals(0.5f, g.stops[1].first, 0.001f)
+        assertEquals(0x80, g.stops[1].second ushr 24)
+        assertEquals(60f, NativePaintParser.contentHeight(ops), 0.001f)
+        // Malformed (one stop) is skipped.
+        val bad = NativePaintParser.parse("D 0.00 0.00 10.00 10.00 180.00 1 0.00 FF0000FF")
+        assertEquals(0, bad.size)
+    }
+
+    @Test
     fun parse_round_stroke_line() {
         val ops = NativePaintParser.parse(
             "K 8.00 10.00 100.00 50.00 12.00 3.00 FF0000FF",
