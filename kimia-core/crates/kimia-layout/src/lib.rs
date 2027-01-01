@@ -855,6 +855,51 @@ impl<'a> Ctx<'a> {
 
     /// Intrinsic size (width, height) of a replaced element: CSS,
     /// then HTML attributes, then UA defaults.
+
+    /// Display text for replaced elements: img alt, input
+    /// value/placeholder, button/textarea text, first
+    /// option of a select (whitespace collapsed).
+    fn atomic_label(&self, node: NodeId, tag: &str) -> Option<String> {
+        let cleaned = |s: &str| -> Option<String> {
+            let t: Vec<&str> = s.split_whitespace().collect();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.join(" "))
+            }
+        };
+        match tag {
+            "img" => self
+                .doc
+                .get_attribute(node, "alt")
+                .filter(|a| !a.is_empty())
+                .map(|a| a.to_string()),
+            "input" => self
+                .doc
+                .get_attribute(node, "value")
+                .filter(|a| !a.is_empty())
+                .map(|a| a.to_string())
+                .or_else(|| {
+                    self.doc
+                        .get_attribute(node, "placeholder")
+                        .filter(|a| !a.is_empty())
+                        .map(|a| a.to_string())
+                }),
+            "button" | "textarea" => cleaned(&self.doc.text_content(node)),
+            "select" => {
+                let mut found = None;
+                for child in self.doc.node(node).children.iter() {
+                    if self.doc.element_name(*child) == Some("option") {
+                        found = cleaned(&self.doc.text_content(*child));
+                        break;
+                    }
+                }
+                found
+            }
+            _ => None,
+        }
+    }
+
     fn atomic_size(
         &self,
         node: NodeId,
@@ -1628,12 +1673,10 @@ impl<'a> Ctx<'a> {
                 .get_attribute(node, "src")
                 .filter(|a| !a.is_empty())
                 .map(|a| a.to_string());
-            bx.text = self
-                .doc
-                .get_attribute(node, "alt")
-                .filter(|a| !a.is_empty())
-                .map(|a| a.to_string());
-            if bx.background.is_none() {
+        }
+        if atomic.is_some() {
+            bx.text = self.atomic_label(node, tag);
+            if tag == "img" && bx.background.is_none() {
                 bx.background = Some(Color {
                     r: 238,
                     g: 238,
@@ -4605,14 +4648,9 @@ link,
                         owner,
                         valign: st.vertical_align,
                         hidden: st.visibility_hidden,
-                        alt: if is_img {
-                            self.doc
-                                .get_attribute(node, "alt")
-                                .filter(|a| !a.is_empty())
-                                .map(|a| a.to_string())
-                        } else {
-                            None
-                        },
+                        alt: self.atomic_label(node, tag),
+                        border_width: st.border_width,
+                        border_color: st.border_color,
                         image: if is_img {
                             self.doc
                                 .get_attribute(node, "src")
@@ -4752,6 +4790,8 @@ enum Atom {
         link: Option<String>,
         font_weight: u16,
         font_italic: bool,
+        border_width: f64,
+        border_color: Color,
     },
     /// A fully laid-out inline-block subtree (laid out at a
     /// tentative origin, shifted into place at emit time).
@@ -5031,6 +5071,8 @@ fn emit_line(
                     link,
                     font_weight,
                     font_italic,
+                    border_width,
+                    border_color,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -5044,7 +5086,7 @@ fn emit_line(
                         },
                         margin: [0.0; 4],
                         padding: [0.0; 4],
-                        border_width: 0.0,
+                        border_width: *border_width,
                         suppress_edges: 0,
                         hidden: *hidden,
                         baseline: None,
@@ -5062,7 +5104,7 @@ fn emit_line(
                         outline_offset: 0.0,
                         outline_color: None,
                         link: link.clone(),
-                        border_color: Color::BLACK,
+                        border_color: *border_color,
                         background: if *gray_bg {
                             Some(Color {
                                 r: 238,
@@ -6292,6 +6334,30 @@ mod tests {
         let ws = weights("<p style=\"font:italic bold 20px serif\">styled</p>");
         assert_eq!(ws[0].1, 700, "shorthand weight: {ws:?}");
         assert!(ws[0].2, "shorthand italic: {ws:?}");
+    }
+
+    #[test]
+    fn form_control_labels_paint() {
+        let texts = |html: &str| -> Vec<String> {
+            let (_, root) = lay(html, 800.0);
+            paint(&root)
+                .iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(texts("<input value=\"hello\">").contains(&"hello".to_string()), "input value");
+        assert!(texts("<input placeholder=\"type here\">").iter().any(|t| t.contains("type here")), "placeholder");
+        assert!(texts("<button>Click me</button>").contains(&"Click me".to_string()), "button");
+        assert!(texts("<select><option>First</option><option>Second</option></select>").contains(&"First".to_string()), "select first option");
+        // UA chrome: an unstyled input paints the light
+        // background and a 1px border in some gray.
+        let (_, root) = lay("<input value=\"x\">", 800.0);
+        let os = paint(&root);
+        let fills: Vec<&PaintOp> = os.iter().filter(|o| matches!(o, PaintOp::Fill(..))).collect();
+        assert!(!fills.is_empty(), "UA control chrome: {os:?}");
     }
 
     #[test]

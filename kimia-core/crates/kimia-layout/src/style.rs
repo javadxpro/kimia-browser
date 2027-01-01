@@ -781,6 +781,11 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         "td" | "th" => {
             st.padding = [Length::Px(1.0); 4];
         }
+        "input" | "button" | "select" | "textarea" => {
+            st.background = Some(Color { r: 240, g: 240, b: 240, a: 255 });
+            st.border_width = 1.0;
+            st.border_color = Color { r: 118, g: 118, b: 118, a: 255 };
+        }
         _ => {}
     }
     match tag {
