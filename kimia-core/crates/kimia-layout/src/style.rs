@@ -450,6 +450,10 @@ pub struct ComputedStyle {
     /// percent resolves against the border-box width).
     pub border_radius: Length,
     pub border_color: Color,
+    /// `font-weight` (100-900; inherited).
+    pub font_weight: u16,
+    /// `font-style: italic/oblique` (inherited).
+    pub font_italic: bool,
     pub font_size: f64,
     pub line_height: f64, // factor of font_size
     pub color: Color,
@@ -534,6 +538,8 @@ impl ComputedStyle {
             border_width: 0.0,
             border_radius: Length::Px(0.0),
             border_color: Color::BLACK,
+            font_weight: 400,
+            font_italic: false,
             font_size: 16.0,
             line_height: 1.2,
             color: Color::BLACK,
@@ -620,6 +626,8 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         border_width: 0.0,
         border_radius: Length::Px(0.0),
         border_color: Color::BLACK,
+        font_weight: parent.font_weight,
+        font_italic: parent.font_italic,
         font_size: parent.font_size,
         line_height: parent.line_height,
         text_align: parent.text_align,
@@ -783,6 +791,11 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
     }
     if tag == "center" {
         st.text_align = TextAlign::Center;
+    }
+    match tag {
+        "b" | "strong" => st.font_weight = 700,
+        "i" | "em" => st.font_italic = true,
+        _ => {}
     }
     st
 }
@@ -2448,11 +2461,45 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
             }
         }
+        "font-weight" => {
+            let v = value.trim().to_ascii_lowercase();
+            let w = match v.as_str() {
+                "normal" => Some(400),
+                "bold" => Some(700),
+                // Relative to the inherited weight
+                // (subset of the CSS table).
+                "bolder" => Some(match parent.font_weight {
+                    0..=300 => 400,
+                    400..=500 => 700,
+                    _ => 900,
+                }),
+                "lighter" => Some(match parent.font_weight {
+                    0..=500 => 100,
+                    600..=700 => 400,
+                    _ => 700,
+                }),
+                _ => v.parse::<u16>().ok().map(|n| n.clamp(100, 900)),
+            };
+            if let Some(w) = w {
+                style.font_weight = w;
+            }
+        }
+        "font-style" => {
+            let v = value.trim().to_ascii_lowercase();
+            if v == "italic" || v == "oblique" {
+                style.font_italic = true;
+            } else if v == "normal" {
+                style.font_italic = false;
+            }
+        }
         "font" => {
             // Subset shorthand: [style/variant/weight]*
-            // <size>[/<line-height>] <family...>. Only size and
-            // line-height are modeled; line-height resets to
-            // normal when the slash part is absent.
+            // <size>[/<line-height>] <family...>. Size,
+            // line-height, weight and style are modeled;
+            // unmentioned weight/style/line-height reset to
+            // their initial values.
+            style.font_weight = 400;
+            style.font_italic = false;
             let mut size_set = false;
             for tok in value.split_whitespace() {
                 if size_set {
@@ -2463,6 +2510,18 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     None => (tok, None),
                 };
                 let low = size_part.to_ascii_lowercase();
+                match low.as_str() {
+                    "italic" | "oblique" => style.font_italic = true,
+                    "bold" => style.font_weight = 700,
+                    "normal" => {}
+                    _ => {
+                        if let Ok(n) = low.parse::<u16>() {
+                            if (100..=900).contains(&n) {
+                                style.font_weight = n;
+                            }
+                        }
+                    }
+                }
                 let keyword_px = match low.as_str() {
                     "xx-small" => Some(9.0),
                     "x-small" => Some(10.0),

@@ -119,6 +119,10 @@ pub struct LayoutBox {
     pub text_decoration: u8,
     /// `text-shadow` copies painted under Text fragments.
     pub text_shadow: std::rc::Rc<[TextShadow]>,
+    /// `font-weight`/`font-style` for Text fragments and
+    /// atomic placeholder text.
+    pub font_weight: u16,
+    pub font_italic: bool,
     /// `<img src>` value as written (host resolves and
     /// decodes; alt text remains the fallback paint).
     pub image: Option<String>,
@@ -194,6 +198,8 @@ pub enum PaintOp {
         text: String,
         color: Color,
         font_size: f64,
+        weight: u16,
+        italic: bool,
     },
     /// Clickable area of a link (metadata for the host view;
     /// not itself painted).
@@ -423,6 +429,8 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
                         text: text.clone(),
                         color: tint(sh.color),
                         font_size: b.font_size,
+                        weight: b.font_weight,
+                        italic: b.font_italic,
                     });
                 }
             }
@@ -431,6 +439,8 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
                 text: text.clone(),
                 color: tint(b.color),
                 font_size: b.font_size,
+                weight: b.font_weight,
+                italic: b.font_italic,
             });
         }
         if b.kind == BoxKind::Atomic {
@@ -1586,6 +1596,8 @@ impl<'a> Ctx<'a> {
             outline_width: style.outline_width,
             outline_offset: style.outline_offset,
             outline_color: style.outline_color,
+            font_weight: style.font_weight,
+            font_italic: style.font_italic,
             link: None,
             border_color: style.border_color,
             background: style.background,
@@ -1689,6 +1701,8 @@ impl<'a> Ctx<'a> {
                     text_shadow: Default::default(),
                     box_shadow: Default::default(),
                     image: None,
+                    font_weight: 400,
+                    font_italic: false,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -2624,6 +2638,8 @@ impl<'a> Ctx<'a> {
                                 text_shadow: Default::default(),
                                 box_shadow: Default::default(),
                                 image: None,
+                                font_weight: 400,
+                                font_italic: false,
                                 border_radius: Length::Px(0.0),
                                 outline_width: 0.0,
                                 outline_offset: 0.0,
@@ -3005,6 +3021,8 @@ impl<'a> Ctx<'a> {
                             text_shadow: Default::default(),
                             box_shadow: Default::default(),
                             image: None,
+                            font_weight: 400,
+                            font_italic: false,
                             border_radius: Length::Px(0.0),
                             outline_width: 0.0,
                             outline_offset: 0.0,
@@ -3654,6 +3672,8 @@ impl<'a> Ctx<'a> {
                         text_shadow: Default::default(),
                         box_shadow: Default::default(),
                         image: None,
+                        font_weight: 400,
+                        font_italic: false,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -4128,6 +4148,8 @@ impl<'a> Ctx<'a> {
                         link,
                         text_decoration,
                         text_shadow,
+                        font_weight,
+                        font_italic,
                     } if ww > width => {
                         let n = text.chars().count();
                         let per = ww / n.max(1) as f64;
@@ -4144,6 +4166,8 @@ impl<'a> Ctx<'a> {
                             link: link.clone(),
                             text_decoration,
                             text_shadow: text_shadow.clone(),
+                            font_weight,
+                            font_italic,
                         };
                         let mut rest = text.as_str();
                         while rest.chars().count() > take {
@@ -4597,6 +4621,8 @@ link,
                         } else {
                             None
                         },
+                        font_weight: st.font_weight,
+                        font_italic: st.font_italic,
                         gray_bg: is_img && st.background.is_none(),
                         background: st.background,
                         link: link.clone(),
@@ -4697,6 +4723,8 @@ enum Atom {
         link: Option<String>,
         text_decoration: u8,
         text_shadow: std::rc::Rc<[TextShadow]>,
+        font_weight: u16,
+        font_italic: bool,
     },
     Space {
         width: f64,
@@ -4722,6 +4750,8 @@ enum Atom {
         gray_bg: bool,
         background: Option<Color>,
         link: Option<String>,
+        font_weight: u16,
+        font_italic: bool,
     },
     /// A fully laid-out inline-block subtree (laid out at a
     /// tentative origin, shifted into place at emit time).
@@ -4946,6 +4976,8 @@ fn emit_line(
                     link,
                     text_decoration,
                     text_shadow,
+                    font_weight,
+                    font_italic,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -4968,8 +5000,12 @@ fn emit_line(
                         visual_offset: (0.0, 0.0),
                         text_decoration: *text_decoration,
                         text_shadow: text_shadow.clone(),
+                        font_weight: *font_weight,
+                        font_italic: *font_italic,
                         box_shadow: Default::default(),
                         image: None,
+                        font_weight: 400,
+                        font_italic: false,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -4995,6 +5031,8 @@ fn emit_line(
                     background,
                     font_size,
                     link,
+                    font_weight,
+                    font_italic,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -5019,6 +5057,8 @@ fn emit_line(
                         text_shadow: Default::default(),
                         box_shadow: Default::default(),
                         image: image.clone(),
+                        font_weight: *font_weight,
+                        font_italic: *font_italic,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -5091,6 +5131,8 @@ fn emit_line(
                     text_shadow: Default::default(),
                     box_shadow: Default::default(),
                     image: None,
+                    font_weight: 400,
+                    font_italic: false,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -5238,6 +5280,8 @@ fn make_word(
         link: link.clone(),
         text_decoration: style.text_decoration,
         text_shadow: style.text_shadow.clone(),
+        font_weight: style.font_weight,
+        font_italic: style.font_italic,
     }
 }
 
@@ -6218,6 +6262,38 @@ mod tests {
             os.iter().any(|o| matches!(o, PaintOp::Image(_, u) if u == "big.jpg")),
             "block img: {os:?}"
         );
+    }
+
+    #[test]
+    fn font_weight_and_style_reach_paint() {
+        let weights = |html: &str| -> Vec<(String, u16, bool)> {
+            let (_, root) = lay(html, 800.0);
+            paint(&root)
+                .iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { text, weight, italic, .. } => {
+                        Some((text.clone(), *weight, *italic))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // UA: <b>/<strong> bold, <i>/<em> italic.
+        let ws = weights("<p><b>bold</b> <strong>strong</strong> <i>it</i> <em>em</em> plain</p>");
+        let get = |t: &str| ws.iter().find(|(x, _, _)| x == t).unwrap();
+        assert_eq!(get("bold").1, 700, "b: {ws:?}");
+        assert_eq!(get("strong").1, 700, "strong: {ws:?}");
+        assert!(get("it").2 && get("em").2, "italic: {ws:?}");
+        assert_eq!(get("plain").1, 400);
+        assert!(!get("plain").2);
+        // Numeric weight + bolder (300 -> 400).
+        let ws = weights("<p style=\"font-weight:300\">light <span style=\"font-weight:bolder\">heavier</span></p>");
+        assert_eq!(ws[0].1, 300, "numeric: {ws:?}");
+        assert_eq!(ws[1].1, 400, "bolder of 300: {ws:?}");
+        // font shorthand carries weight/style before size.
+        let ws = weights("<p style=\"font:italic bold 20px serif\">styled</p>");
+        assert_eq!(ws[0].1, 700, "shorthand weight: {ws:?}");
+        assert!(ws[0].2, "shorthand italic: {ws:?}");
     }
 
     #[test]

@@ -118,7 +118,18 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                 text,
                 color,
                 font_size,
+                weight,
+                italic,
             } => {
+                // Font field encodes size[:weight[:i]] so
+                // older parsers still read the leading size.
+                let font_field = if *weight == 400 && !*italic {
+                    format!("{:.2}", font_size)
+                } else if *italic {
+                    format!("{:.2}:{}:i", font_size, weight)
+                } else {
+                    format!("{:.2}:{}", font_size, weight)
+                };
                 let mut esc = String::with_capacity(text.len());
                 for ch in text.chars() {
                     match ch {
@@ -131,8 +142,8 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                 }
                 let _ = writeln!(
                     out,
-                    "T {:.2} {:.2} {:.2} {:02X}{:02X}{:02X}{:02X} {}",
-                    rect.x, rect.y, font_size, color.r, color.g, color.b, color.a, esc
+                    "T {:.2} {:.2} {} {:02X}{:02X}{:02X}{:02X} {}",
+                    rect.x, rect.y, font_field, color.r, color.g, color.b, color.a, esc
                 );
             }
             kimia_layout::PaintOp::Link(r, url) => {
@@ -540,6 +551,19 @@ mod tests {
         assert!(
             img.lines().any(|l| l.starts_with("I ") && l.contains("pic.png")),
             "image line missing: {img}"
+        );
+        let bold = unsafe {
+            CStr::from_ptr(kimia_layout_paint(
+                CString::new("<b>heavy</b>").unwrap().as_ptr(),
+                800.0,
+            ))
+        }
+        .to_str()
+        .unwrap()
+        .to_string();
+        assert!(
+            bold.lines().any(|l| l.starts_with("T ") && l.contains(":700") && l.contains("heavy")),
+            "bold encoding missing: {bold}"
         );
         assert!(kimia_layout_paint(cs.as_ptr(), 0.0).is_null(), "zero width must fail");
         assert!(kimia_layout_paint(std::ptr::null(), 800.0).is_null(), "null must fail");
