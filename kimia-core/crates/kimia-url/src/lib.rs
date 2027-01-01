@@ -28,7 +28,43 @@ pub enum Host {
     Opaque(String),
 }
 
+/// Display (Unicode) form of an ASCII domain: `xn--` labels
+/// are punycode-decoded back to their Unicode spelling.
+/// Labels that fail to decode pass through unchanged.
+pub fn domain_to_unicode(domain: &str) -> String {
+    let mut out = String::with_capacity(domain.len());
+    for (i, label) in domain.split('.').enumerate() {
+        if i > 0 {
+            out.push('.');
+        }
+        let b = label.as_bytes();
+        let decoded = if b.len() > 4
+            && b[0].eq_ignore_ascii_case(&b'x')
+            && b[1].eq_ignore_ascii_case(&b'n')
+            && &b[2..4] == b"--"
+        {
+            punycode::decode(&label[4..]).ok()
+        } else {
+            None
+        };
+        match decoded {
+            Some(u) => out.push_str(&u),
+            None => out.push_str(label),
+        }
+    }
+    out
+}
+
 impl Host {
+    /// Unicode display form of this host (domain labels
+    /// decoded; IP forms serialize as usual).
+    pub fn to_unicode(&self) -> String {
+        match self {
+            Host::Domain(d) => domain_to_unicode(d),
+            other => other.serialize(),
+        }
+    }
+
     pub fn serialize(&self) -> String {
         match self {
             Host::Domain(d) => d.clone(),
@@ -155,6 +191,16 @@ impl std::error::Error for ParseError {}
 
 pub fn is_special_scheme(scheme: &str) -> bool {
     matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp" | "file")
+}
+
+/// Unicode display host of an absolute URL (punycode labels
+/// decoded). None on parse failure or when the URL has no host.
+pub fn unicode_host(input: &str) -> Option<String> {
+    let url = Url::parse(input).ok()?;
+    match &url.host {
+        Host::Empty => None,
+        h => Some(h.to_unicode()),
+    }
 }
 
 pub fn default_port(scheme: &str) -> Option<u16> {
@@ -925,6 +971,18 @@ mod tests {
 
     fn ser(input: &str) -> String {
         Url::parse(input).unwrap().serialize()
+    }
+
+    #[test]
+    fn unicode_host_display_form() {
+        assert_eq!(unicode_host("https://bücher.example/x"), Some("bücher.example".to_string()));
+        assert_eq!(unicode_host("https://xn--bcher-kva.example/"), Some("bücher.example".to_string()));
+        assert_eq!(unicode_host("https://faß.de/"), Some("faß.de".to_string()));
+        assert_eq!(unicode_host("https://example.com/"), Some("example.com".to_string()));
+        assert_eq!(unicode_host("http://127.0.0.1:8080/"), Some("127.0.0.1".to_string()));
+        assert_eq!(unicode_host("https://[2001:db8::1]/"), Some("[2001:db8::1]".to_string()));
+        assert_eq!(unicode_host("not a url"), None);
+        assert_eq!(unicode_host("https://😀.example/"), Some("😀.example".to_string()));
     }
 
     #[test]

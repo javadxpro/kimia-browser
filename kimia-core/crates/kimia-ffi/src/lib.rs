@@ -19,7 +19,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use kimia_dom::Document;
 use kimia_security::{Decision, SiteTrustPolicy};
-use kimia_url::{Host, Url};
+use kimia_url::{domain_to_unicode, Host, Url};
 
 // ----------------------------------------------------------------
 // Internal pure functions (shared by the C ABI and JNI wrappers)
@@ -33,6 +33,19 @@ fn url_host(s: &str) -> Option<String> {
     let url = Url::parse(s).ok()?;
     Some(match &url.host {
         Host::Domain(d) | Host::Opaque(d) => d.clone(),
+        Host::Ipv4(o) => o.iter().map(|b| b.to_string()).collect::<Vec<_>>().join("."),
+        Host::Ipv6(g) => g.iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(":"),
+        Host::Empty => String::new(),
+    })
+}
+
+/// Like `url_host`, but domain labels are punycode-decoded to
+/// their Unicode display form.
+fn url_unicode_host(s: &str) -> Option<String> {
+    let url = Url::parse(s).ok()?;
+    Some(match &url.host {
+        Host::Domain(d) => domain_to_unicode(d),
+        Host::Opaque(d) => d.clone(),
         Host::Ipv4(o) => o.iter().map(|b| b.to_string()).collect::<Vec<_>>().join("."),
         Host::Ipv6(g) => g.iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(":"),
         Host::Empty => String::new(),
@@ -184,6 +197,14 @@ pub extern "C" fn kimia_url_host(input: *const c_char) -> *mut c_char {
     catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
 }
 
+/// Unicode display host of an absolute URL (punycode labels
+/// decoded). Empty string for empty hosts; null on parse failure.
+#[no_mangle]
+pub extern "C" fn kimia_url_unicode_host(input: *const c_char) -> *mut c_char {
+    let run = AssertUnwindSafe(|| c_in(input).and_then(|s| url_unicode_host(&s)).map(c_out));
+    catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
+}
+
 /// Visible text content of an HTML document (DOM textContent of
 /// the root; comments excluded).
 #[no_mangle]
@@ -308,6 +329,11 @@ mod jni {
         string_fn(env, input, super::url_host)
     }
 
+    #[export_name = "Java_org_kimia_browser_core_KimiaCore_urlUnicodeHostNative"]
+    pub extern "C" fn url_unicode_host(env: JNIEnv, _this: JClass, input: JString) -> JString {
+        string_fn(env, input, super::url_unicode_host)
+    }
+
     #[export_name = "Java_org_kimia_browser_core_KimiaCore_htmlTextNative"]
     pub extern "C" fn html_text(env: JNIEnv, _this: JClass, input: JString) -> JString {
         string_fn(env, input, super::html_text)
@@ -378,6 +404,15 @@ mod tests {
             call1(kimia_url_host, "http://127.0.0.1:8080/").as_deref(),
             Some("127.0.0.1")
         );
+        assert_eq!(
+            call1(kimia_url_unicode_host, "https://xn--bcher-kva.example/").as_deref(),
+            Some("bücher.example")
+        );
+        assert_eq!(
+            call1(kimia_url_unicode_host, "https://Sub.Example.ORG/p").as_deref(),
+            Some("sub.example.org")
+        );
+        assert_eq!(call1(kimia_url_unicode_host, "not a url"), None);
         assert_eq!(call1(kimia_url_normalize, "://not a url"), None);
         assert!(kimia_url_normalize(std::ptr::null()).is_null());
     }

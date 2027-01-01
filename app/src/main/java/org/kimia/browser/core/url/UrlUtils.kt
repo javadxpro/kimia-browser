@@ -218,7 +218,13 @@ object UrlUtils {
     }
 
     /** Human readable host for display in the omnibox / tab UI. */
-    fun displayHost(url: String): String = hostOf(url) ?: url
+    /**
+     * Host for display: Unicode form (punycode decoded via the
+     * native core, e.g. `bücher.example`) when available, else
+     * the extracted ASCII host, else the URL itself.
+     */
+    fun displayHost(url: String): String =
+        KimiaCore.urlUnicodeHost(url)?.takeIf { it.isNotEmpty() } ?: hostOf(url) ?: url
 
     /** Strips tracking query parameters commonly appended by share sheets. */
     fun stripTrackingParams(url: String): String {

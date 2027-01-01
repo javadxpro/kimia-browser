@@ -47,6 +47,8 @@ object KimiaCore {
     @JvmStatic
     external fun urlHostNative(input: String): String?
 
+    external fun urlUnicodeHostNative(input: String): String?
+
     @JvmStatic
     external fun htmlTextNative(html: String): String?
 
@@ -69,6 +71,10 @@ object KimiaCore {
 
     fun urlHost(input: String): String? =
         if (!isAvailable) null else try { urlHostNative(input) } catch (t: Throwable) { null }
+
+    /** Unicode display host (punycode decoded), or null. */
+    fun urlUnicodeHost(input: String): String? =
+        if (!isAvailable) null else try { urlUnicodeHostNative(input) } catch (t: Throwable) { null }
 
     fun htmlText(html: String): String? =
         if (!isAvailable) null else try { htmlTextNative(html) } catch (t: Throwable) { null }

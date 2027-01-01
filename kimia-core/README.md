@@ -45,12 +45,15 @@ time comes, and no runtime on the parsing hot paths.
    toggle, off-thread layout, scrollable; WebView still loads
    pages in the background): clickable links, image placeholders,
    scroll-position preservation across re-renders, text scaling.
+   *(Done — links carry `href` paint areas including block-level
+   anchors; taps resolve against the page URL in Kotlin.)*
 2. Grow the native surface adopted by the Kotlin app beyond URL
    normalization, site-trust decisions and reader titles (done):
-   e.g. native-first host extraction (needs a Unicode host form for
-   display), history/bookmark URL canonicalization consistency, and
-   eventually rendering pages with the Rust layout engine behind
-   the JNI bridge.
+   native-first Unicode host extraction for display is done
+   (punycode labels decode in `kimia-url`; `displayHost` prefers
+   it). Next: history/bookmark URL canonicalization consistency,
+   and eventually rendering pages with the Rust layout engine
+   behind the JNI bridge.
 
 ## Build & test
 
