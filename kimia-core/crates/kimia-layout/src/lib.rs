@@ -1033,12 +1033,14 @@ impl<'a> Ctx<'a> {
             return;
         }
         let mut word = String::new();
+        let mut prev_cjk = false;
         for c in text.chars() {
             if is_collapsible_space(c) {
                 if !word.is_empty() {
                     out.push(make_word(std::mem::take(&mut word), &pst, owner));
                 }
                 *space_pending = true;
+                prev_cjk = false;
             } else {
                 if *space_pending && word.is_empty() {
                     out.push(Atom::Space {
@@ -1047,7 +1049,13 @@ impl<'a> Ctx<'a> {
                     });
                     *space_pending = false;
                 }
+                let cur_cjk = is_cjk(c);
+                if pst.word_break != WordBreak::KeepAll && !word.is_empty() && cur_cjk != prev_cjk
+                {
+                    out.push(make_word(std::mem::take(&mut word), &pst, owner));
+                }
                 word.push(c);
+                prev_cjk = cur_cjk;
             }
         }
         if !word.is_empty() {
@@ -4078,6 +4086,7 @@ impl<'a> Ctx<'a> {
                     }
                 } else {
                     let mut word = String::new();
+                    let mut prev_cjk = false;
                     for c in text.chars() {
                         if is_collapsible_space(c) {
                             if !word.is_empty() {
@@ -4088,6 +4097,7 @@ impl<'a> Ctx<'a> {
                                 ));
                             }
                             *space_pending = true;
+                            prev_cjk = false;
                         } else {
                             if *space_pending && word.is_empty() {
                                 out.push(Atom::Space {
@@ -4096,7 +4106,24 @@ impl<'a> Ctx<'a> {
                                 });
                                 *space_pending = false;
                             }
+                            // Break opportunities around CJK
+                            // runs: flush at CJK boundaries so
+                            // the breaker can wrap between any
+                            // two ideographs (suppressed by
+                            // word-break: keep-all).
+                            let cur_cjk = is_cjk(c);
+                            if parent_style.word_break != WordBreak::KeepAll
+                                && !word.is_empty()
+                                && cur_cjk != prev_cjk
+                            {
+                                out.push(make_word(
+                                    std::mem::take(&mut word),
+                                    parent_style,
+                                    owner,
+                                ));
+                            }
                             word.push(c);
+                            prev_cjk = cur_cjk;
                         }
                     }
                     if !word.is_empty() {
@@ -4654,6 +4681,22 @@ fn ellipsize_line(
     let ex = line.last().map(|(a, x)| x + a.width()).unwrap_or(lx);
     let ell = make_word("\u{2026}".to_string(), style, Some(owner));
     line.push((ell, ex));
+}
+
+/// Whether a character offers line-break opportunities on
+/// both sides by default (CJK ideographs, kana, hangul
+/// syllables/jamo, fullwidth forms).
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x11FF
+        | 0x2E80..=0x303F
+        | 0x3040..=0x30FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xAC00..=0xD7AF
+        | 0xF900..=0xFAFF
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6)
 }
 
 fn make_word(text: String, style: &ComputedStyle, owner: Option<NodeId>) -> Atom {
@@ -6642,6 +6685,47 @@ mod tests {
             ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if c.r == 255 && close(r.x, 18.0))),
             "nested translate accumulate: {ops:?}"
         );
+    }
+
+    #[test]
+    fn cjk_text_breaks_between_characters() {
+        let texts = |ops: &[PaintOp]| -> Vec<String> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Six ideographs at 9.6px in a 30px box: three per
+        // line (28.8px), so the div is two lines tall with
+        // one paint op per character.
+        let (doc, root) = lay("<div style=\"width: 30px\">\u{4f60}\u{597d}\u{4e16}\u{754c}\u{670b}\u{53cb}</div>", 800.0);
+        let ops = paint(&root);
+        let ts = texts(&ops);
+        assert_eq!(ts.len(), 6, "per-char ops: {ts:?}");
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.height, 38.4), "cjk height {}", d.rect.height);
+
+        // Mixed script: breaks at the latin/CJK boundaries
+        // ("ab" | CJK | CJK | "cd").
+        let (doc, root) = lay("<div style=\"width: 30px\">ab\u{4f60}\u{597d}cd</div>", 800.0);
+        let ts = texts(&paint(&root));
+        assert!(ts.contains(&"ab".to_string()), "mixed: {ts:?}");
+        assert!(ts.contains(&"cd".to_string()), "mixed: {ts:?}");
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.height, 38.4), "mixed height {}", d.rect.height);
+
+        // word-break: keep-all suppresses the breaks.
+        let (doc, root) = lay(
+            "<div style=\"width: 30px; word-break: keep-all\">\u{4f60}\u{597d}\u{4e16}\u{754c}\u{670b}\u{53cb}</div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        let ts = texts(&ops);
+        assert_eq!(ts.len(), 1, "keep-all single word: {ts:?}");
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.height, 19.2), "keep-all height {}", d.rect.height);
     }
 
     #[test]
