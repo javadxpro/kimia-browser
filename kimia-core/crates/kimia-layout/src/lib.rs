@@ -44,7 +44,7 @@ pub mod style;
 pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
     FloatSide, JustifyContent, Length, ListStyleType, OverflowWrap, Position, TextAlign,
-    TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
+    TextOverflow, TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -3646,6 +3646,57 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        // text-overflow: ellipsis — when a nowrap line in an
+        // overflow-clipped container overflows, truncate it
+        // and append "…" (single-line only, per spec).
+        if no_wrap
+            && parent_style.text_overflow == TextOverflow::Ellipsis
+            && parent_style.overflow_hidden
+            && !line.is_empty()
+        {
+            let ell_w = parent_style.char_width();
+            let total = line
+                .iter()
+                .map(|(a, x)| x + a.width())
+                .fold(0.0f64, f64::max)
+                - lx;
+            if total > lw && lw > ell_w {
+                let avail = lw - ell_w;
+                while let Some((atom, ax)) = line.last().map(|(a, x)| (a, *x)) {
+                    if ax + atom.width() - lx <= avail {
+                        break;
+                    }
+                    match atom {
+                        Atom::Word { text, width: ww, .. } => {
+                            let per = ww / text.chars().count().max(1) as f64;
+                            let keep =
+                                (((avail - (ax - lx)) / per).floor().max(0.0)) as usize;
+                            if keep == 0 {
+                                line.pop();
+                                continue;
+                            }
+                            let new_text: String = text.chars().take(keep).collect();
+                            if let Some((a, _)) = line.last_mut() {
+                                if let Atom::Word { text: t, width: w, .. } = a {
+                                    *t = new_text;
+                                    *w = keep as f64 * per;
+                                }
+                            }
+                            break;
+                        }
+                        _ => {
+                            line.pop();
+                        }
+                    }
+                }
+                while matches!(line.last(), Some((Atom::Space { .. }, _))) {
+                    line.pop();
+                }
+                let ex = line.last().map(|(a, x)| x + a.width()).unwrap_or(lx);
+                let ell = make_word("\u{2026}".to_string(), parent_style, Some(container_node));
+                line.push((ell, ex));
+            }
+        }
         let (off, extra) = align_params(&line, lx, lw, true);
         let lt0 = line_top;
         let ab = emit_line(
@@ -5948,6 +5999,38 @@ mod tests {
             2,
             "break-all chunks: {ts:?}"
         );
+    }
+
+    #[test]
+    fn text_overflow_ellipsis() {
+        let texts = |ops: &[PaintOp]| -> Vec<String> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // 20 chars (192px) in a 100px clipped nowrap box:
+        // 9 chars (86.4px) fit beside the ellipsis (9.6px).
+        let (_, root) = lay(
+            "<div style=\"width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis\">aaaaaaaaaaaaaaaaaaaa</div>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(ts.contains(&"aaaaaaaaa".to_string()), "truncated: {ts:?}");
+        assert!(ts.contains(&"\u{2026}".to_string()), "ellipsis: {ts:?}");
+        assert!(!ts.iter().any(|t| t.chars().count() == 20), "full word: {ts:?}");
+
+        // Without overflow:hidden there is no ellipsis (the
+        // text simply overflows visibly).
+        let (_, root) = lay(
+            "<div style=\"width: 100px; white-space: nowrap; text-overflow: ellipsis\">aaaaaaaaaaaaaaaaaaaa</div>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(ts.iter().any(|t| t.chars().count() == 20), "visible overflow: {ts:?}");
+        assert!(!ts.contains(&"\u{2026}".to_string()), "no ellipsis: {ts:?}");
     }
 
     #[test]

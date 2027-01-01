@@ -159,6 +159,13 @@ pub enum OverflowWrap {
     Anywhere,
 }
 
+/// `text-overflow` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TextOverflow {
+    Clip,
+    Ellipsis,
+}
+
 /// `word-break` values (subset).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WordBreak {
@@ -254,6 +261,8 @@ pub struct ComputedStyle {
     pub text_indent: Length,
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
+    /// `text-overflow` (not inherited).
+    pub text_overflow: TextOverflow,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -320,6 +329,7 @@ impl ComputedStyle {
             text_indent: Length::Auto,
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
+            text_overflow: TextOverflow::Clip,
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -427,6 +437,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         text_indent: parent.text_indent,
         overflow_wrap: parent.overflow_wrap,
         word_break: parent.word_break,
+        text_overflow: TextOverflow::Clip,
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -1657,6 +1668,13 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     break;
                 }
             }
+        }
+        "text-overflow" => {
+            style.text_overflow = match value.trim().to_ascii_lowercase().as_str() {
+                "ellipsis" => TextOverflow::Ellipsis,
+                "clip" => TextOverflow::Clip,
+                _ => style.text_overflow,
+            };
         }
         "overflow-wrap" | "word-wrap" => {
             style.overflow_wrap = match value.trim().to_ascii_lowercase().as_str() {
