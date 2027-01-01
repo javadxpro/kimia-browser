@@ -516,6 +516,9 @@ pub struct ComputedStyle {
     /// `column-span: all` — this box spans every column of a
     /// multi-column container instead of flowing into one.
     pub column_span_all: bool,
+    /// `break-inside: avoid` — keep the box intact across
+    /// multi-column breaks.
+    pub break_inside_avoid: bool,
     pub justify_items: AlignItems,
     pub justify_self: AlignItems,
     pub align_content: JustifyContent,
@@ -612,6 +615,7 @@ impl ComputedStyle {
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),
             column_span_all: false,
+            break_inside_avoid: false,
             grid_template_rows: Vec::new(),
             grid_col_start: None,
             grid_col_span: 1,
@@ -747,6 +751,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),
             column_span_all: false,
+            break_inside_avoid: false,
         grid_template_rows: Vec::new(),
         grid_col_start: None,
         grid_col_span: 1,
@@ -3247,6 +3252,11 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
                 rest = rest[open + close + 1..].trim_start();
             }
+        }
+        "break-inside" => {
+            let v = value.trim().to_ascii_lowercase();
+            style.break_inside_avoid =
+                v == "avoid" || v == "avoid-page" || v == "avoid-column";
         }
         "column-span" => {
             style.column_span_all =

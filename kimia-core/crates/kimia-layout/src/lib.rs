@@ -4360,6 +4360,26 @@ impl<'a> Ctx<'a> {
         if col_w < 1.0 {
             return None;
         }
+        // Nodes with break-inside: avoid (whole subtree walk
+        // carrying computed styles for the cascade).
+        let mut avoid_nodes: std::collections::HashSet<NodeId> =
+            std::collections::HashSet::new();
+        {
+            let mut stack: Vec<(NodeId, ComputedStyle)> =
+                vec![(node, style.clone())];
+            while let Some((n, pst)) = stack.pop() {
+                for child in self.doc.node(n).children.clone() {
+                    if self.doc.element_name(child).is_none() {
+                        continue;
+                    }
+                    let cs = self.style_of(child, &pst);
+                    if cs.break_inside_avoid {
+                        avoid_nodes.insert(child);
+                    }
+                    stack.push((child, cs));
+                }
+            }
+        }
         // Partition children into column-flow segments split
         // by `column-span: all` spanners. A definite container
         // height with spanners keeps the single-column
@@ -4432,7 +4452,7 @@ impl<'a> Ctx<'a> {
                         let mut cur_col = 0usize;
                         let mut bottoms: Vec<f64> = Vec::new();
                         for b in &mut seg_boxes {
-                            place(b, seg_top, col_h, col_w, gap, &mut cur_col, &mut bottoms);
+                            place(b, seg_top, col_h, col_w, gap, &mut cur_col, &mut bottoms, &avoid_nodes);
                         }
                         let used = bottoms.iter().copied().fold(0.0f64, f64::max);
                         boxes.append(&mut seg_boxes);
@@ -4492,10 +4512,11 @@ impl<'a> Ctx<'a> {
             gap: f64,
             cur_col: &mut usize,
             bottoms: &mut Vec<f64>,
+            avoid: &std::collections::HashSet<NodeId>,
         ) {
             if b.kind == BoxKind::Inline {
                 for c in &mut b.children {
-                    place(c, content_y, col_h, col_w, gap, cur_col, bottoms);
+                    place(c, content_y, col_h, col_w, gap, cur_col, bottoms, avoid);
                 }
                 if !b.children.is_empty() {
                     let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
@@ -4510,7 +4531,16 @@ impl<'a> Ctx<'a> {
                 }
                 return;
             }
-            let center_rel = (b.rect.y + b.rect.height / 2.0 - content_y).max(0.0);
+            // Avoid boxes key on their top edge so a box that
+            // starts in a column stays whole in it (possibly
+            // overflowing the column bottom); others key on
+            // their center.
+            let key_y = if avoid.contains(&b.node) {
+                b.rect.y
+            } else {
+                b.rect.y + b.rect.height / 2.0
+            };
+            let center_rel = (key_y - content_y).max(0.0);
             let mut col = (center_rel / col_h).floor() as usize;
             if col < *cur_col {
                 col = *cur_col;
@@ -4528,7 +4558,7 @@ impl<'a> Ctx<'a> {
         let mut cur_col = 0usize;
         let mut bottoms: Vec<f64> = Vec::new();
         for b in &mut boxes {
-            place(b, content_y, col_h, col_w, gap, &mut cur_col, &mut bottoms);
+            place(b, content_y, col_h, col_w, gap, &mut cur_col, &mut bottoms, &avoid_nodes);
         }
         let used_h = bottoms.iter().copied().fold(0.0f64, f64::max);
         Some((boxes, used_h, (n as u16, col_w, gap)))
@@ -6572,6 +6602,52 @@ mod tests {
             }
         }
         assert!(found_col1, "post-spanner text returns to column 1");
+    }
+
+    #[test]
+    fn multicol_break_inside_avoid_keeps_box_whole() {
+        // 12 words at 4/line in a 192px column = 3 lines * 20px
+        // = 60px; the 60px avoid box starts at y=60 (center 90
+        // would land in column 2 of the 80px columns).
+        let words = "aaaa ".repeat(12);
+        let html = format!(
+            "<div style=\"width:400px;height:80px;column-count:2;column-gap:16px;line-height:20px\">             <p style=\"margin:0\">{}</p>             <div style=\"break-inside:avoid;height:60px;margin:0\">keepwords</div></div>",
+            words
+        );
+        let (_doc, root) = lay(&html, 800.0);
+        let ops = paint(&root);
+        let y = ops
+            .iter()
+            .find_map(|op| match op {
+                PaintOp::Text { rect, text, .. } if text.contains("keepwords") => {
+                    Some(rect.y)
+                }
+                _ => None,
+            })
+            .expect("keepwords op");
+        assert!(
+            y > 55.0 && y < 80.0,
+            "avoid box stays in first column at its top (y={y})"
+        );
+
+        // Control: without break-inside the same box keys on
+        // its center and lands in the second column.
+        let html = format!(
+            "<div style=\"width:400px;height:80px;column-count:2;column-gap:16px;line-height:20px\">             <p style=\"margin:0\">{}</p>             <div style=\"height:60px;margin:0\">keepwords</div></div>",
+            words
+        );
+        let (_doc, root) = lay(&html, 800.0);
+        let ops = paint(&root);
+        let y2 = ops
+            .iter()
+            .find_map(|op| match op {
+                PaintOp::Text { rect, text, .. } if text.contains("keepwords") => {
+                    Some(rect.y)
+                }
+                _ => None,
+            })
+            .expect("keepwords op");
+        assert!(y2 < y - 40.0, "control box moved up into column 2 (y={y2} vs {y})");
     }
 
     #[test]
