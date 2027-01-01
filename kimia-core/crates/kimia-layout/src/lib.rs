@@ -94,6 +94,7 @@ pub struct LayoutBox {
     pub border_color: Color,
     /// Border-strip suppression for collapsed tables:
     /// bit 0 = suppress right edge, bit 1 = suppress bottom
+    /// edge, bit 2 = suppress left edge, bit 3 = suppress top
     /// edge (a neighbor draws the shared line instead).
     pub suppress_edges: u8,
     /// `visibility: hidden` — takes layout space but paints
@@ -223,17 +224,21 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>) {
     if bw > 0.0 {
         let (x, y, w, h) = (b.rect.x, b.rect.y, b.rect.width, b.rect.height);
         let inner_h = (h - 2.0 * bw).max(0.0);
-        ops.push(PaintOp::Fill(Rect { x, y, width: w, height: bw }, b.border_color));
+        if b.suppress_edges & 8 == 0 {
+            ops.push(PaintOp::Fill(Rect { x, y, width: w, height: bw }, b.border_color));
+        }
         if b.suppress_edges & 2 == 0 {
             ops.push(PaintOp::Fill(
                 Rect { x, y: y + h - bw, width: w, height: bw },
                 b.border_color,
             ));
         }
-        ops.push(PaintOp::Fill(
-            Rect { x, y: y + bw, width: bw, height: inner_h },
-            b.border_color,
-        ));
+        if b.suppress_edges & 4 == 0 {
+            ops.push(PaintOp::Fill(
+                Rect { x, y: y + bw, width: bw, height: inner_h },
+                b.border_color,
+            ));
+        }
         if b.suppress_edges & 1 == 0 {
             ops.push(PaintOp::Fill(
                 Rect { x: x + w - bw, y: y + bw, width: bw, height: inner_h },
@@ -1501,7 +1506,17 @@ impl<'a> Ctx<'a> {
             }
         }
         // Final layout at the computed positions; auto-height
-        // cells stretch to their spanned rows.
+        // cells stretch to their spanned rows. Under
+        // border-collapse each shared edge is drawn once by
+        // the thicker border (ties go to the right/bottom
+        // neighbor); losers suppress their strip.
+        let cell_at = |r: usize, c: usize| -> Option<&TableCellInfo> {
+            grid.rows
+                .get(r)?
+                .iter()
+                .find(|cell| c >= cell.col && c < cell.col + cell.span)
+        };
+        let mut extra_suppress: Vec<(NodeId, u8)> = Vec::new();
         for (r, row) in grid.rows.iter().enumerate() {
             for cell in row {
                 let mut b = self.layout_block(
@@ -1526,15 +1541,32 @@ impl<'a> Ctx<'a> {
                 }
                 if grid.collapse {
                     let mut se = 0u8;
-                    if cell.col + cell.span < grid.cols.len() {
-                        se |= 1;
+                    if let Some(right) = cell_at(r, cell.col + cell.span) {
+                        if cell.style.border_width > right.style.border_width {
+                            // This cell wins: neighbor drops its
+                            // left strip (bit 2).
+                            extra_suppress.push((right.node, 4));
+                        } else {
+                            se |= 1;
+                        }
                     }
-                    if r + cell.rowspan < nrows {
-                        se |= 2;
+                    if let Some(below) = cell_at(r + cell.rowspan, cell.col) {
+                        if cell.style.border_width > below.style.border_width {
+                            // This cell wins: neighbor drops its
+                            // top strip (bit 3).
+                            extra_suppress.push((below.node, 8));
+                        } else {
+                            se |= 2;
+                        }
                     }
                     b.suppress_edges = se;
                 }
                 boxes.push(b);
+            }
+        }
+        for (bnode, bit) in extra_suppress {
+            if let Some(bx) = boxes.iter_mut().find(|b| b.node == bnode) {
+                bx.suppress_edges |= bit;
             }
         }
         let total = sp_v + row_h.iter().sum::<f64>() + sp_v * nrows as f64;
@@ -5313,6 +5345,43 @@ mod tests {
         let divs = named(&doc, &root, "div");
         assert!(close(divs[5].rect.width, 40.0), "fr w {}", divs[5].rect.width);
         assert!(close(divs[6].rect.y, 18.0), "fr wrap y {}", divs[6].rect.y);
+    }
+
+    #[test]
+    fn table_border_collapse_thicker_border_wins() {
+        // Vertical edge: 4px red (left) beats 1px blue (right).
+        let (doc, root) = lay(
+            "<table style=\"border-collapse: collapse; width: 200px\">
+               <tr><td style=\"border: 4px solid #ff0000\">a</td>
+                   <td style=\"border: 1px solid #0000ff\">b</td></tr>
+             </table>",
+            800.0,
+        );
+        let ops = paint(&root);
+        let is_red = |c: &Color| c.r == 255 && c.g == 0 && c.b == 0;
+        let is_blue = |c: &Color| c.r == 0 && c.g == 0 && c.b == 255;
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if close(r.width, 4.0) && r.height > 10.0 && is_red(c))),
+            "thick red shared strip missing"
+        );
+        assert!(
+            !ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if close(r.width, 1.0) && r.height > 10.0 && is_blue(c))),
+            "thin blue shared strip drawn despite losing"
+        );
+        // Horizontal edge: 3px red (top row) beats 1px blue.
+        let (doc, root) = lay(
+            "<table style=\"border-collapse: collapse; width: 100px\">
+               <tr><td style=\"border: 3px solid #ff0000\">a</td></tr>
+               <tr><td style=\"border: 1px solid #0000ff\">b</td></tr>
+             </table>",
+            800.0,
+        );
+        let ops = paint(&root);
+        let red_strips = ops
+            .iter()
+            .filter(|op| matches!(op, PaintOp::Fill(r, c) if r.height <= 3.01 && r.width > 50.0 && is_red(c)))
+            .count();
+        assert_eq!(red_strips, 2, "top + shared red strips, ops {ops:?}");
     }
 
     #[test]
