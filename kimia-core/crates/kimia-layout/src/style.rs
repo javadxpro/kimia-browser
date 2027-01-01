@@ -151,6 +151,20 @@ pub enum WhiteSpace {
     PreLine,
 }
 
+/// `list-style-type` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ListStyleType {
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+    None,
+}
+
 /// One track size in a grid template (subset).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrackSize {
@@ -205,6 +219,8 @@ pub struct ComputedStyle {
     pub vertical_align: VerticalAlign,
     pub text_align: TextAlign,
     pub visibility_hidden: bool,
+    pub list_style_type: ListStyleType,
+    pub list_item: bool,
     pub clear: ClearSide,
     pub position: Position,
     /// Offsets for positioned boxes: [top, right, bottom, left].
@@ -261,6 +277,8 @@ impl ComputedStyle {
             vertical_align: VerticalAlign::Baseline,
             text_align: TextAlign::Left,
             visibility_hidden: false,
+            list_style_type: ListStyleType::Disc,
+            list_item: false,
             clear: ClearSide::None,
             position: Position::Static,
             top: Length::Auto,
@@ -335,6 +353,8 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         line_height: parent.line_height,
         text_align: parent.text_align,
         visibility_hidden: parent.visibility_hidden,
+        list_style_type: parent.list_style_type,
+        list_item: false,
         color: parent.color,
         background: None,
         white_space: parent.white_space,
@@ -456,6 +476,12 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         "td" | "th" => {
             st.padding = [Length::Px(1.0); 4];
         }
+        _ => {}
+    }
+    match tag {
+        "ul" | "menu" => st.list_style_type = ListStyleType::Disc,
+        "ol" => st.list_style_type = ListStyleType::Decimal,
+        "li" => st.list_item = true,
         _ => {}
     }
     if tag == "center" {
@@ -1378,6 +1404,10 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             "block" | "table-caption" => style.display = Display::Block,
             "inline" => style.display = Display::Inline,
             "inline-block" => style.display = Display::InlineBlock,
+            "list-item" => {
+                style.display = Display::Block;
+                style.list_item = true;
+            }
             "inline-flex" => style.display = Display::InlineFlex,
             "none" => style.display = Display::None,
             "table" => style.display = Display::Table,
@@ -1540,6 +1570,19 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 [a] => style.border_spacing = [*a, *a],
                 [a, b, ..] => style.border_spacing = [*a, *b],
                 _ => {}
+            }
+        }
+        "list-style-type" => {
+            if let Some(t) = parse_list_style_type(value) {
+                style.list_style_type = t;
+            }
+        }
+        "list-style" => {
+            for tok in value.split_whitespace() {
+                if let Some(t) = parse_list_style_type(tok) {
+                    style.list_style_type = t;
+                    break;
+                }
             }
         }
         "visibility" => {
@@ -1776,6 +1819,21 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
         }
         _ => {}
     }
+}
+
+fn parse_list_style_type(v: &str) -> Option<ListStyleType> {
+    Some(match v.trim().to_ascii_lowercase().as_str() {
+        "disc" => ListStyleType::Disc,
+        "circle" => ListStyleType::Circle,
+        "square" => ListStyleType::Square,
+        "decimal" => ListStyleType::Decimal,
+        "lower-alpha" | "lower-latin" => ListStyleType::LowerAlpha,
+        "upper-alpha" | "upper-latin" => ListStyleType::UpperAlpha,
+        "lower-roman" => ListStyleType::LowerRoman,
+        "upper-roman" => ListStyleType::UpperRoman,
+        "none" => ListStyleType::None,
+        _ => return None,
+    })
 }
 
 /// Computes the style of an element: UA defaults, then author rules

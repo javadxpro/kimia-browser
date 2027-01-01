@@ -43,8 +43,8 @@ pub mod style;
 
 pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
-    FloatSide, JustifyContent, Length, Position, TextAlign, TrackSize, VerticalAlign,
-    WhiteSpace,
+    FloatSide, JustifyContent, Length, ListStyleType, Position, TextAlign, TrackSize,
+    VerticalAlign, WhiteSpace,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -311,6 +311,62 @@ fn establishes_bfc(style: &ComputedStyle) -> bool {
 }
 
 /// Translates a box subtree (used for `position: relative`).
+/// Bijective base-26 label (1->a, 26->z, 27->aa).
+fn alpha_label(mut n: usize) -> String {
+    let mut s = Vec::new();
+    while n > 0 {
+        n -= 1;
+        s.push((b'a' + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    s.iter().rev().collect()
+}
+
+fn roman_label(mut n: usize) -> String {
+    if n == 0 || n > 3999 {
+        return n.to_string();
+    }
+    const TABLE: [(usize, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut out = String::new();
+    for (v, sym) in TABLE {
+        while n >= v {
+            out.push_str(sym);
+            n -= v;
+        }
+    }
+    out
+}
+
+/// Marker label for a list item; `index` is 1-based among
+/// list-item siblings (only ordered styles use it).
+fn list_marker_label(style_type: ListStyleType, index: usize) -> Option<String> {
+    Some(match style_type {
+        ListStyleType::None => return None,
+        ListStyleType::Disc => "\u{2022}".to_string(),
+        ListStyleType::Circle => "\u{25E6}".to_string(),
+        ListStyleType::Square => "\u{25AA}".to_string(),
+        ListStyleType::Decimal => format!("{index}."),
+        ListStyleType::LowerAlpha => format!("{}.", alpha_label(index)),
+        ListStyleType::UpperAlpha => format!("{}.", alpha_label(index).to_uppercase()),
+        ListStyleType::LowerRoman => format!("{}.", roman_label(index)),
+        ListStyleType::UpperRoman => format!("{}.", roman_label(index).to_uppercase()),
+    })
+}
+
 fn shift_subtree(b: &mut LayoutBox, dx: f64, dy: f64) {
     b.rect.x += dx;
     b.rect.y += dy;
@@ -862,6 +918,40 @@ impl<'a> Ctx<'a> {
         (content + extras).max(0.0)
     }
 
+    /// Marker label for a list item at [node]: ordered styles
+    /// count preceding list-item siblings (1-based). `start`
+    /// attributes and reversed lists are not modeled.
+    fn marker_label(&self, node: NodeId, style: &ComputedStyle) -> Option<String> {
+        if style.list_style_type == ListStyleType::None {
+            return None;
+        }
+        let ordered = matches!(
+            style.list_style_type,
+            ListStyleType::Decimal
+                | ListStyleType::LowerAlpha
+                | ListStyleType::UpperAlpha
+                | ListStyleType::LowerRoman
+                | ListStyleType::UpperRoman
+        );
+        let mut index = 1usize;
+        if ordered {
+            if let Some(parent) = self.doc.node(node).parent {
+                let initial = ComputedStyle::initial();
+                for sib in self.doc.node(parent).children.clone() {
+                    if sib == node {
+                        break;
+                    }
+                    if matches!(self.doc.node(sib).kind, NodeKind::Element { .. })
+                        && self.style_of(sib, &initial).list_item
+                    {
+                        index += 1;
+                    }
+                }
+            }
+        }
+        list_marker_label(style.list_style_type, index)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layout_block(
         &self,
@@ -1093,6 +1183,36 @@ impl<'a> Ctx<'a> {
                     self.layout_absolute(child, &cs, pad_rect, &mut extra);
                 }
                 bx.children.extend(extra);
+            }
+        }
+        // List marker: an outside marker box at the left of
+        // the first line (visual only; content is unaffected).
+        if style.list_item {
+            if let Some(label) = self.marker_label(node, style) {
+                let mw = label.chars().count() as f64 * style.char_width();
+                let marker = LayoutBox {
+                    node,
+                    kind: BoxKind::Text,
+                    rect: Rect {
+                        x: (content_x - mw - font * 0.35).max(0.0),
+                        y: content_y,
+                        width: mw,
+                        height: style.line_height_px(),
+                    },
+                    margin: [0.0; 4],
+                    padding: [0.0; 4],
+                    border_width: 0.0,
+                    suppress_edges: 0,
+                    hidden: style.visibility_hidden,
+                    baseline: None,
+                    border_color: Color::BLACK,
+                    background: None,
+                    color: style.color,
+                    font_size: font,
+                    text: Some(label),
+                    children: Vec::new(),
+                };
+                bx.children.insert(0, marker);
             }
         }
         // Sticky children: clamp each in-flow sticky child's
@@ -5383,6 +5503,43 @@ mod tests {
             .filter(|op| matches!(op, PaintOp::Fill(r, c) if r.height <= 3.01 && r.width > 50.0 && is_red(c)))
             .count();
         assert_eq!(red_strips, 2, "top + shared red strips, ops {ops:?}");
+    }
+
+    #[test]
+    fn list_markers_bullets_and_numbering() {
+        let (doc, root) = lay("<ul><li>one</li><li>two</li></ul>", 800.0);
+        let ops = paint(&root);
+        let bullet = |op: &PaintOp| matches!(op, PaintOp::Text { text, .. } if text == "\u{2022}");
+        assert_eq!(ops.iter().filter(|op| bullet(op)).count(), 2, "bullets: {ops:?}");
+        let lis = named(&doc, &root, "li");
+        // Content unaffected: li box starts after ul's 40px padding.
+        assert!(close(lis[0].rect.x, 48.0), "li x {}", lis[0].rect.x);
+        // Marker sits left of the content box (48 - 9.6 - 5.6).
+        let mx = ops.iter().find_map(|op| match op {
+            PaintOp::Text { rect, text, .. } if text == "\u{2022}" => Some(rect.x),
+            _ => None,
+        }).unwrap();
+        assert!(close(mx, 32.8), "marker x {mx}");
+
+        let (doc, root) = lay("<ol><li>a</li><li>b</li><li>c</li></ol>", 800.0);
+        let ops = paint(&root);
+        for label in ["1.", "2.", "3."] {
+            assert!(
+                ops.iter().any(|op| matches!(op, PaintOp::Text { text, .. } if text == label)),
+                "missing label {label}"
+            );
+        }
+
+        let (doc, root) = lay(
+            "<ul style=\"list-style: none\"><li>x</li></ul><ol style=\"list-style-type: lower-alpha\"><li>a</li><li>b</li></ol>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(
+            !ops.iter().any(|op| bullet(op)),
+            "list-style:none still drew a bullet"
+        );
+        assert!(ops.iter().any(|op| matches!(op, PaintOp::Text { text, .. } if text == "b.")));
     }
 
     #[test]
