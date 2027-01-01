@@ -5553,13 +5553,13 @@ mod tests {
 
     #[test]
     fn table_cell_vertical_align() {
-        fn find_text_y(b: &LayoutBox, t: &str) -> Option<f64> {
+        fn find_text(b: &LayoutBox, t: &str) -> Option<(f64, f64)> {
             if b.text.as_deref() == Some(t) {
-                return Some(b.rect.y);
+                return Some((b.rect.y, b.rect.height));
             }
             for c in &b.children {
-                if let Some(y) = find_text_y(c, t) {
-                    return Some(y);
+                if let Some(yh) = find_text(c, t) {
+                    return Some(yh);
                 }
             }
             None
@@ -5570,10 +5570,10 @@ mod tests {
             800.0,
         );
         let tds = named(&doc, &root, "td");
-        let base_y = find_text_y(&tds[0], "d").unwrap();
+        let (base_y, frag_h) = find_text(&tds[0], "d").unwrap();
         let inner_bottom =
             tds[0].rect.y + tds[0].rect.height - tds[0].border_width - tds[0].padding[2];
-        let slack = inner_bottom - (base_y + 19.2);
+        let slack = inner_bottom - (base_y + frag_h);
         assert!(slack > 10.0, "cell stretched: {:?} base_y {base_y}", tds[0].rect);
         // Middle: content shifts down by half the slack.
         let (doc, root) = lay(
@@ -5581,7 +5581,7 @@ mod tests {
             800.0,
         );
         let tds = named(&doc, &root, "td");
-        let my = find_text_y(&tds[0], "m").unwrap();
+        let (my, _) = find_text(&tds[0], "m").unwrap();
         assert!(close(my - base_y, slack / 2.0), "middle shift {} vs {}", my - base_y, slack / 2.0);
         // Bottom: content shifts by the full slack.
         let (doc, root) = lay(
@@ -5589,7 +5589,7 @@ mod tests {
             800.0,
         );
         let tds = named(&doc, &root, "td");
-        let by = find_text_y(&tds[0], "b").unwrap();
+        let (by, _) = find_text(&tds[0], "b").unwrap();
         assert!(close(by - base_y, slack), "bottom shift {} vs {slack}", by - base_y);
     }
 
