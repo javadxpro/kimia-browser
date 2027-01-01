@@ -2668,6 +2668,8 @@ impl<'a> Ctx<'a> {
                 },
                 TrackSize::Fr(_) => None,
                 TrackSize::Auto => None,
+                // Expanded away before sizing; defensive.
+                TrackSize::AutoRepeatLength(_) | TrackSize::AutoRepeatMinMax { .. } => None,
             }
         };
         for r in 0..nrows {
