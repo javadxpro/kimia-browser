@@ -120,6 +120,17 @@ impl CalcList {
     }
 }
 
+/// One `box-shadow`: offset, spread and color (blur is
+/// not modeled — the paint list has no blurred shapes).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoxShadow {
+    pub dx: f64,
+    pub dy: f64,
+    pub spread: f64,
+    pub inset: bool,
+    pub color: Color,
+}
+
 /// One `text-shadow`: offset and color (blur is not
 /// modeled — the paint list has no blurred text).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -397,6 +408,8 @@ pub struct ComputedStyle {
     pub order: i32,
     /// `caption-side: bottom` (not inherited).
     pub caption_side_bottom: bool,
+    /// `box-shadow` list (not inherited).
+    pub box_shadow: Rc<[BoxShadow]>,
     /// `outline` width in px (0 = none; not inherited).
     pub outline_width: f64,
     /// `outline-offset` in px (not inherited).
@@ -491,6 +504,7 @@ impl ComputedStyle {
             text_shadow: Rc::new([]),
             order: 0,
             caption_side_bottom: false,
+            box_shadow: Rc::new([]),
             outline_width: 0.0,
             outline_offset: 0.0,
             outline_color: None,
@@ -614,6 +628,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         text_shadow: parent.text_shadow.clone(),
         order: 0,
         caption_side_bottom: false,
+        box_shadow: Rc::new([]),
         outline_width: 0.0,
         outline_offset: 0.0,
         outline_color: None,
@@ -2685,6 +2700,46 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
             }
             style.text_decoration = bits;
+        }
+        "box-shadow" => {
+            if value.trim().eq_ignore_ascii_case("none") {
+                style.box_shadow = Rc::new([]);
+            } else {
+                let mut shadows = Vec::new();
+                for part in split_top_level_commas(value) {
+                    let mut lengths: Vec<f64> = Vec::new();
+                    let mut color: Option<Color> = None;
+                    let mut inset = false;
+                    for tok in part.split_whitespace() {
+                        if tok.eq_ignore_ascii_case("inset") {
+                            inset = true;
+                            continue;
+                        }
+                        if color.is_none() {
+                            if let Some(c) = parse_color(tok) {
+                                color = Some(c);
+                                continue;
+                            }
+                        }
+                        if let Some(l) = parse_length(tok) {
+                            if let Some(px) = l.resolve(style.font_size, None) {
+                                lengths.push(px);
+                            }
+                        }
+                    }
+                    // <dx> <dy> [<blur>] [<spread>] [<color>] [inset]
+                    if lengths.len() >= 2 {
+                        shadows.push(BoxShadow {
+                            dx: lengths[0],
+                            dy: lengths[1],
+                            spread: if lengths.len() >= 4 { lengths[3] } else { 0.0 },
+                            inset,
+                            color: color.unwrap_or(style.color),
+                        });
+                    }
+                }
+                style.box_shadow = shadows.into();
+            }
         }
         "grid-auto-flow" => {
             style.grid_auto_flow_dense = value

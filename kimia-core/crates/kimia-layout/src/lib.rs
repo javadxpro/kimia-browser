@@ -45,7 +45,7 @@ pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
     FloatSide, JustifyContent, Length, ListStyleType, OverflowWrap, Position, PseudoElt,
     TextAlign,
-    TextOverflow, TextShadow, TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
+    BoxShadow, TextOverflow, TextShadow, TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -119,6 +119,8 @@ pub struct LayoutBox {
     pub text_decoration: u8,
     /// `text-shadow` copies painted under Text fragments.
     pub text_shadow: std::rc::Rc<[TextShadow]>,
+    /// `box-shadow` copies painted under the border box.
+    pub box_shadow: std::rc::Rc<[BoxShadow]>,
     /// Outline ring (outside the border box; paint only).
     pub outline_width: f64,
     pub outline_offset: f64,
@@ -300,6 +302,19 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
         }
         return;
     }
+    // box-shadow (outset) paints under everything; inset
+    // would clip inside the border box — approximated here
+    // by the same offset rect, painted over the background
+    // but under the border (later in this function).
+    for sh in b.box_shadow.iter().filter(|sh| !sh.inset) {
+        let r = Rect {
+            x: b.rect.x + dx + sh.dx - sh.spread,
+            y: b.rect.y + dy + sh.dy - sh.spread,
+            width: (b.rect.width + 2.0 * sh.spread).max(0.0),
+            height: (b.rect.height + 2.0 * sh.spread).max(0.0),
+        };
+        ops.push(PaintOp::Fill(r, tint(sh.color)));
+    }
     if let Some(bg) = b.background {
         ops.push(PaintOp::Fill(shifted(b.rect, dx, dy), tint(bg)));
     }
@@ -328,6 +343,15 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
                 tint(b.border_color),
             ));
         }
+    }
+    for sh in b.box_shadow.iter().filter(|sh| sh.inset) {
+        let r = Rect {
+            x: b.rect.x + dx + sh.dx,
+            y: b.rect.y + dy + sh.dy,
+            width: b.rect.width,
+            height: b.rect.height,
+        };
+        ops.push(PaintOp::Fill(r, tint(sh.color)));
     }
     if b.outline_width > 0.0 {
         // Outline ring outside the border box (styles other
@@ -1522,6 +1546,7 @@ impl<'a> Ctx<'a> {
             visual_offset: (0.0, 0.0),
             text_decoration: 0,
             text_shadow: Default::default(),
+            box_shadow: style.box_shadow.clone(),
             outline_width: style.outline_width,
             outline_offset: style.outline_offset,
             outline_color: style.outline_color,
@@ -1621,6 +1646,7 @@ impl<'a> Ctx<'a> {
                     visual_offset: (0.0, 0.0),
                     text_decoration: 0,
                     text_shadow: Default::default(),
+                    box_shadow: Default::default(),
                     outline_width: 0.0,
                     outline_offset: 0.0,
                     outline_color: None,
@@ -2553,6 +2579,7 @@ impl<'a> Ctx<'a> {
                                 visual_offset: (0.0, 0.0),
                                 text_decoration: 0,
                                 text_shadow: Default::default(),
+                                box_shadow: Default::default(),
                                 outline_width: 0.0,
                                 outline_offset: 0.0,
                                 outline_color: None,
@@ -2931,6 +2958,7 @@ impl<'a> Ctx<'a> {
                             visual_offset: (0.0, 0.0),
                             text_decoration: 0,
                             text_shadow: Default::default(),
+                            box_shadow: Default::default(),
                             outline_width: 0.0,
                             outline_offset: 0.0,
                             outline_color: None,
@@ -3577,6 +3605,7 @@ impl<'a> Ctx<'a> {
                         visual_offset: (0.0, 0.0),
                         text_decoration: 0,
                         text_shadow: Default::default(),
+                        box_shadow: Default::default(),
                         outline_width: 0.0,
                         outline_offset: 0.0,
                         outline_color: None,
@@ -4840,6 +4869,7 @@ fn emit_line(
                         visual_offset: (0.0, 0.0),
                         text_decoration: *text_decoration,
                         text_shadow: text_shadow.clone(),
+                        box_shadow: Default::default(),
                         outline_width: 0.0,
                         outline_offset: 0.0,
                         outline_color: None,
@@ -4885,6 +4915,7 @@ fn emit_line(
                         visual_offset: (0.0, 0.0),
                         text_decoration: 0,
                         text_shadow: Default::default(),
+                        box_shadow: Default::default(),
                         outline_width: 0.0,
                         outline_offset: 0.0,
                         outline_color: None,
@@ -4954,6 +4985,7 @@ fn emit_line(
                     visual_offset: (0.0, 0.0),
                     text_decoration: 0,
                     text_shadow: Default::default(),
+                    box_shadow: Default::default(),
                     outline_width: 0.0,
                     outline_offset: 0.0,
                     outline_color: None,
@@ -5951,6 +5983,39 @@ mod tests {
         let fs = fills(&paint(&root));
         let greens = fs.iter().filter(|(_, c)| c.g == 255 && c.r == 0 && c.b == 0).count();
         assert_eq!(greens, 4, "currentColor outline: {fs:?}");
+    }
+
+    #[test]
+    fn box_shadow_paints_offset_rect_under_box() {
+        let fills = |ops: &[PaintOp]| -> Vec<(Rect, Color)> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Fill(r, c) => Some((*r, *c)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (doc, root) = lay(
+            "<div style=\"width:100px;height:50px;margin:10px;background:#0000ff;box-shadow:5px 6px 0 2px #ff0000\">x</div>",
+            800.0,
+        );
+        let fs = fills(&paint(&root));
+        assert_eq!(fs.len(), 2, "shadow then bg: {fs:?}");
+        let divs = named(&doc, &root, "div");
+        // Shadow: offset 5/6, spread 2 expands the border box.
+        assert!(close(fs[0].0.x, divs[0].rect.x + 3.0), "shadow x: {:?}", fs[0].0);
+        assert!(close(fs[0].0.y, divs[0].rect.y + 4.0), "shadow y: {:?}", fs[0].0);
+        assert!(close(fs[0].0.width, 104.0) && close(fs[0].0.height, 54.0), "spread: {:?}", fs[0].0);
+        assert_eq!((fs[0].1.r, fs[0].1.g, fs[0].1.b), (255, 0, 0), "shadow color");
+        assert_eq!((fs[1].1.r, fs[1].1.g, fs[1].1.b), (0, 0, 255), "bg after shadow");
+        // currentColor + inset paints inside over the background.
+        let (_, root) = lay(
+            "<div style=\"width:100px;height:20px;color:#00ff00;background:#ffffff;box-shadow:inset 0 0\">x</div>",
+            800.0,
+        );
+        let fs = fills(&paint(&root));
+        assert_eq!(fs.len(), 2, "inset over bg: {fs:?}");
+        assert_eq!((fs[1].1.r, fs[1].1.g, fs[1].1.b), (0, 255, 0), "inset currentColor");
     }
 
     #[test]
