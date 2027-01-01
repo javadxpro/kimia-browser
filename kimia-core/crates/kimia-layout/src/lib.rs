@@ -900,6 +900,58 @@ impl<'a> Ctx<'a> {
     /// Intrinsic size (width, height) of a replaced element: CSS,
     /// then HTML attributes, then UA defaults.
 
+    /// Picks an `<img>` candidate from `srcset` for a slot
+    /// [slot_w] CSS px wide: smallest `Nw` candidate that
+    /// covers the slot (else the largest); density-only
+    /// lists pick the highest `Nx` up to 2 (else the
+    /// smallest). None when no usable candidate exists.
+    fn pick_src(&self, node: NodeId, slot_w: f64) -> Option<String> {
+        let srcset = self.doc.get_attribute(node, "srcset")?;
+        let mut by_width: Vec<(f64, &str)> = Vec::new();
+        let mut by_density: Vec<(f64, &str)> = Vec::new();
+        let mut first_url: Option<&str> = None;
+        for cand in srcset.split(',') {
+            let mut toks = cand.split_whitespace();
+            let Some(url) = toks.next() else { continue };
+            if first_url.is_none() {
+                first_url = Some(url);
+            }
+            match toks.next() {
+                Some(d) if d.ends_with('w') => {
+                    if let Ok(w) = d[..d.len() - 1].parse::<f64>() {
+                        by_width.push((w, url));
+                    }
+                }
+                Some(d) if d.ends_with('x') => {
+                    if let Ok(x) = d[..d.len() - 1].parse::<f64>() {
+                        by_density.push((x, url));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !by_width.is_empty() {
+            by_width.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let pick = by_width
+                .iter()
+                .find(|(w, _)| *w >= slot_w.max(1.0))
+                .or_else(|| by_width.last())
+                .unwrap();
+            return Some(pick.1.to_string());
+        }
+        if !by_density.is_empty() {
+            by_density.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let pick = by_density
+                .iter()
+                .filter(|(x, _)| *x <= 2.0)
+                .last()
+                .or_else(|| by_density.first())
+                .unwrap();
+            return Some(pick.1.to_string());
+        }
+        first_url.map(|u| u.to_string())
+    }
+
     /// Display text for replaced elements: img alt, input
     /// value/placeholder, button/textarea text, first
     /// option of a select (whitespace collapsed).
@@ -1716,11 +1768,12 @@ impl<'a> Ctx<'a> {
             // Image: the host decodes `src`; alt text paints
             // inside a light-gray box underneath until a
             // bitmap is available (or forever, if it fails).
-            bx.image = self
-                .doc
-                .get_attribute(node, "src")
-                .filter(|a| !a.is_empty())
-                .map(|a| a.to_string());
+            bx.image = self.pick_src(node, content_w).or_else(|| {
+                self.doc
+                    .get_attribute(node, "src")
+                    .filter(|a| !a.is_empty())
+                    .map(|a| a.to_string())
+            });
         }
         if atomic.is_some() && tag == "video" {
             bx.image = self
@@ -4724,10 +4777,12 @@ link,
                         border_width: st.border_width,
                         border_color: st.border_color,
                         image: if is_img {
-                            self.doc
-                                .get_attribute(node, "src")
-                                .filter(|a| !a.is_empty())
-                                .map(|a| a.to_string())
+                            self.pick_src(node, w).or_else(|| {
+                                self.doc
+                                    .get_attribute(node, "src")
+                                    .filter(|a| !a.is_empty())
+                                    .map(|a| a.to_string())
+                            })
                         } else if tag == "video" {
                             // Video poster frame (the video
                             // itself does not play natively).
@@ -6517,6 +6572,38 @@ mod tests {
         // Degree angle.
         let (a, _) = grads("<div style=\"background:linear-gradient(45deg,#000,#fff);width:10px;height:10px\"></div>").unwrap();
         assert!(close(a, 45.0), "45deg {a}");
+        // srcset picks the smallest candidate covering the slot.
+        let pick = |html: &str| -> Option<String> {
+            let (_, root) = lay(html, 800.0);
+            paint(&root).iter().find_map(|op| match op {
+                PaintOp::Image(_, u, _) => Some(u.clone()),
+                _ => None,
+            })
+        };
+        let ss = "srcset=\"s.jpg 400w, m.jpg 800w, l.jpg 1600w\"";
+        assert_eq!(
+            pick(&format!("<img {ss} style=\"width:300px\">")).as_deref(),
+            Some("s.jpg"),
+            "300px slot -> 400w"
+        );
+        assert_eq!(
+            pick(&format!("<img {ss} style=\"width:900px\">")).as_deref(),
+            Some("l.jpg"),
+            "900px slot -> 1600w"
+        );
+        assert_eq!(
+            pick(&format!("<img {ss} src=\"fallback.jpg\" style=\"width:5000px\">")).as_deref(),
+            Some("l.jpg"),
+            "oversized slot -> largest candidate"
+        );
+        // No slot width (default 300) still picks by width.
+        assert_eq!(pick(&format!("<img {ss}>")).as_deref(), Some("s.jpg"), "default slot");
+        // Density-only list.
+        assert_eq!(
+            pick("<img srcset=\"a.jpg 1x, b.jpg 3x\">").as_deref(),
+            Some("a.jpg"),
+            "density <=2"
+        );
         // Video poster paints as an image slot.
         let os = {
             let (_, root) = lay("<video poster=\"thumb.jpg\" width=\"320\" height=\"180\"></video>", 800.0);
