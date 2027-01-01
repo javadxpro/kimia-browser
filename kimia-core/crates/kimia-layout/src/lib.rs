@@ -4069,7 +4069,7 @@ impl<'a> Ctx<'a> {
                                             std::mem::take(&mut word),
                                             parent_style,
                                             owner,
-\slink,
+link,
                                         ));
                                     }
                                     spaces += 1;
@@ -4123,7 +4123,7 @@ impl<'a> Ctx<'a> {
                                         std::mem::take(&mut word),
                                         parent_style,
                                         owner,
-\slink,
+link,
                                     ));
                                 }
                                 pending = true;
@@ -4153,7 +4153,7 @@ impl<'a> Ctx<'a> {
                                     std::mem::take(&mut word),
                                     parent_style,
                                     owner,
-\slink,
+link,
                                 ));
                             }
                             *space_pending = true;
@@ -4181,7 +4181,7 @@ impl<'a> Ctx<'a> {
                                     std::mem::take(&mut word),
                                     parent_style,
                                     owner,
-\slink,
+link,
                                 ));
                             }
                             word.push(c);
