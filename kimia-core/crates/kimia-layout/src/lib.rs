@@ -1169,7 +1169,15 @@ impl<'a> Ctx<'a> {
                     style.box_sizing_border,
                 )
             }),
-        };
+        }
+        .or_else(|| match (style.aspect_ratio, width_def) {
+            // aspect-ratio transfers a definite width to the
+            // height (the ratio is in box-sizing space).
+            (Some(r), Some(w)) if r > 0.0 => {
+                Some(((w + extras_x) / r - extras_y).max(0.0))
+            }
+            _ => None,
+        });
         let height_auto = definite_h.is_none();
         let collapse_top = !is_root
             && !separated_top
@@ -6085,6 +6093,42 @@ mod tests {
             }),
             "default opaque: {ops:?}"
         );
+    }
+
+    #[test]
+    fn aspect_ratio_transfers_width_to_height() {
+        let (doc, root) = lay("<div style=\"width: 200px; aspect-ratio: 2\"></div>", 800.0);
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.width, 200.0) && close(d.rect.height, 100.0), "ratio 2: {d:?}");
+
+        // Ratio is in box-sizing space: border-box width 220
+        // -> border-box height 110 (padding included).
+        let (doc, root) = lay(
+            "<div style=\"box-sizing: border-box; width: 220px; padding: 10px; aspect-ratio: 2\"></div>",
+            800.0,
+        );
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.width, 220.0) && close(d.rect.height, 110.0), "bb ratio: {d:?}");
+
+        // `auto 16/9`: 160 wide -> 90 high.
+        let (doc, root) = lay("<div style=\"width: 160px; aspect-ratio: auto 16/9\"></div>", 800.0);
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.height, 90.0), "auto 16/9 height {}", d.rect.height);
+
+        // The derived height is definite for percentage
+        // children (50% of 100 = 50).
+        let (doc, root) = lay(
+            "<div style=\"width: 200px; aspect-ratio: 2\"><div style=\"height: 50%; background: #00ff00\"></div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.height, 50.0), "pct child {}", divs[1].rect.height);
+
+        // Definite height + auto width: block width still
+        // fills the container (ratio does not shrink it).
+        let (doc, root) = lay("<div style=\"height: 50px; aspect-ratio: 2\"></div>", 800.0);
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.width, 784.0) && close(d.rect.height, 50.0), "fill width: {d:?}");
     }
 
     #[test]

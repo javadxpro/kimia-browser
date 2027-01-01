@@ -265,6 +265,8 @@ pub struct ComputedStyle {
     pub text_overflow: TextOverflow,
     /// `opacity` (not inherited; groups apply).
     pub opacity: f64,
+    /// `aspect-ratio` as width/height (not inherited).
+    pub aspect_ratio: Option<f64>,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -333,6 +335,7 @@ impl ComputedStyle {
             word_break: WordBreak::Normal,
             text_overflow: TextOverflow::Clip,
             opacity: 1.0,
+            aspect_ratio: None,
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -442,6 +445,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         word_break: parent.word_break,
         text_overflow: TextOverflow::Clip,
         opacity: 1.0,
+        aspect_ratio: None,
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -1374,6 +1378,26 @@ fn parse_grid_line(value: &str) -> (Option<i32>, i32) {
     }
 }
 
+/// Parses `aspect-ratio`: `auto` (no ratio), a number
+/// (`2` = 2/1), a fraction (`16/9`), or `auto` followed by a
+/// fraction (the fraction is used for sizing here).
+fn parse_aspect_ratio(value: &str) -> Option<f64> {
+    let v = value.trim().to_ascii_lowercase();
+    let v = v.strip_prefix("auto").map(str::trim).unwrap_or(v.as_str());
+    if v.is_empty() {
+        return None;
+    }
+    if let Some((w, h)) = v.split_once('/') {
+        let w: f64 = w.trim().parse().ok()?;
+        let h: f64 = h.trim().parse().ok()?;
+        return if w > 0.0 && h > 0.0 { Some(w / h) } else { None };
+    }
+    match v.parse::<f64>() {
+        Ok(n) if n > 0.0 => Some(n),
+        _ => None,
+    }
+}
+
 fn parse_align(value: &str) -> Option<AlignItems> {
     Some(match value.trim().to_ascii_lowercase().as_str() {
         "stretch" => AlignItems::Stretch,
@@ -1700,6 +1724,9 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     break;
                 }
             }
+        }
+        "aspect-ratio" => {
+            style.aspect_ratio = parse_aspect_ratio(value);
         }
         "opacity" => {
             let v = value.trim();
