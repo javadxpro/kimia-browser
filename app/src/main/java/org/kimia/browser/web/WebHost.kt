@@ -68,6 +68,8 @@ class WebHost(
     private val nativeViews = HashMap<String, NativePaintView>()
     private val nativeScrollViews = HashMap<String, ScrollView>()
     private val nativeRenderSeq = HashMap<String, Int>()
+    /** URL of the last applied native render, per tab (scroll policy). */
+    private val nativeRenderUrls = HashMap<String, String>()
 
     /**
      * Last page URL per tab, updated only on the main thread (load /
@@ -207,7 +209,27 @@ class WebHost(
                 app.appScope.launch {
                     val payload = KimiaCore.layoutPaintList(html, width.toDouble())
                     withContext(Dispatchers.Main) {
-                        if (nativeRenderSeq[tabId] == seq) view.setPaintList(payload)
+                        if (nativeRenderSeq[tabId] == seq) {
+                            val sv = nativeScrollViews[tabId]
+                            val urlNow = wv.url ?: ""
+                            val samePage = nativeRenderUrls[tabId] == urlNow && urlNow.isNotEmpty()
+                            // Reading position as a fraction of the
+                            // scrollable range, captured before the
+                            // new content replaces the old.
+                            val rangeBefore = sv?.computeVerticalScrollRange() ?: 0
+                            val maxBefore = (rangeBefore - (sv?.height ?: 0)).coerceAtLeast(0)
+                            val fraction = if (maxBefore > 0) sv!!.scrollY.toFloat() / maxBefore else 0f
+                            view.setPaintList(payload)
+                            nativeRenderUrls[tabId] = urlNow
+                            if (sv != null) {
+                                sv.post {
+                                    val rangeAfter = sv.computeVerticalScrollRange()
+                                    val maxAfter = (rangeAfter - sv.height).coerceAtLeast(0)
+                                    val target = if (samePage) (maxAfter * fraction).toInt() else 0
+                                    sv.scrollTo(0, target)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -228,6 +250,7 @@ class WebHost(
         val scroll = nativeScrollViews.remove(tabId)
         (scroll?.parent as? ViewGroup)?.removeView(scroll)
         nativeRenderSeq.remove(tabId)
+        nativeRenderUrls.remove(tabId)
         lastKnownUrls.remove(tabId)
         val wv = webViews.remove(tabId) ?: return
         clients.remove(tabId)
