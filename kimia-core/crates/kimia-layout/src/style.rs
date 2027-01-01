@@ -1833,6 +1833,70 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
             }
         }
+        "font" => {
+            // Subset shorthand: [style/variant/weight]*
+            // <size>[/<line-height>] <family...>. Only size and
+            // line-height are modeled; line-height resets to
+            // normal when the slash part is absent.
+            let mut size_set = false;
+            for tok in value.split_whitespace() {
+                if size_set {
+                    break;
+                }
+                let (size_part, lh_part) = match tok.split_once('/') {
+                    Some((a, b)) => (a, Some(b)),
+                    None => (tok, None),
+                };
+                let low = size_part.to_ascii_lowercase();
+                let keyword_px = match low.as_str() {
+                    "xx-small" => Some(9.0),
+                    "x-small" => Some(10.0),
+                    "small" => Some(13.0),
+                    "medium" => Some(16.0),
+                    "large" => Some(18.0),
+                    "x-large" => Some(24.0),
+                    "xx-large" => Some(32.0),
+                    _ => None,
+                };
+                if let Some(px) = keyword_px {
+                    style.font_size = px;
+                    size_set = true;
+                } else if let Some(pct) = low.strip_suffix('%') {
+                    if let Ok(n) = pct.parse::<f64>() {
+                        style.font_size = parent.font_size * n / 100.0;
+                        size_set = true;
+                    }
+                } else if let Some(l) = parse_length(size_part) {
+                    if let Some(px) = l.resolve(parent.font_size, None) {
+                        style.font_size = px;
+                        size_set = true;
+                    }
+                }
+                if size_set {
+                    match lh_part {
+                        Some(lh) => {
+                            let lhl = lh.to_ascii_lowercase();
+                            if lhl == "normal" {
+                                style.line_height = 1.2;
+                            } else if let Ok(f) = lhl.parse::<f64>() {
+                                style.line_height = f;
+                            } else if let Some(l) = parse_length(lh) {
+                                let px = match l {
+                                    Length::Percent(p) => Some(style.font_size * p / 100.0),
+                                    _ => l.resolve(style.font_size, None),
+                                };
+                                if let Some(px) = px {
+                                    if style.font_size > 0.0 {
+                                        style.line_height = px / style.font_size;
+                                    }
+                                }
+                            }
+                        }
+                        None => style.line_height = 1.2,
+                    }
+                }
+            }
+        }
         "font-size" => {
             let v = value.trim().to_ascii_lowercase();
             if let Some(pct) = v.strip_suffix('%') {

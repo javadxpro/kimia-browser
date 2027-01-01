@@ -7229,6 +7229,25 @@ mod tests {
     }
 
     #[test]
+    fn font_shorthand_size_and_line_height() {
+        // font: <size>/<line-height>: style/weight/family tokens
+        // before the size are skipped.
+        let (doc, root) = lay("<p style=\"font:italic bold 20px/1.5 serif\">tall</p>", 800.0);
+        let ps = named(&doc, &root, "p");
+        assert!(close(ps[0].font_size, 20.0), "size: {}", ps[0].font_size);
+        assert!(close(ps[0].rect.height, 30.0), "lh 1.5*20: {:?}", ps[0].rect);
+        // No slash part: line-height resets to normal (1.2).
+        let (doc, root) = lay("<p style=\"font:10px serif\">s</p>", 800.0);
+        let ps = named(&doc, &root, "p");
+        assert!(close(ps[0].font_size, 10.0), "size10: {}", ps[0].font_size);
+        assert!(close(ps[0].rect.height, 12.0), "lh normal: {:?}", ps[0].rect);
+        // Absolute-size keyword.
+        let (doc, root) = lay("<p style=\"font:small serif\">s</p>", 800.0);
+        let ps = named(&doc, &root, "p");
+        assert!(close(ps[0].font_size, 13.0), "small=13: {}", ps[0].font_size);
+    }
+
+    #[test]
     fn stylesheet_margin_override() {
         let (doc, root) = lay("<style>p{margin-top:0}</style><p>x</p>", 800.0);
         let p = named(&doc, &root, "p")[0];
