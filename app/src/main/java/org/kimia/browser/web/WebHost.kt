@@ -172,7 +172,7 @@ class WebHost(
                 inner.linkClickHandler = { href ->
                     val resolved = resolveNativeLink(tab.id, href)
                     if (resolved != null) {
-                        val cur = currentUrl(tab.id)
+                        val cur = currentUrl(tab.id) ?: 
                         val frag = resolved.substringAfter('#', "")
                         val samePage = resolved.substringBefore('#') == cur.substringBefore('#')
                         if (samePage && frag.isNotEmpty()) {
