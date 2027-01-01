@@ -4133,7 +4133,24 @@ impl<'a> Ctx<'a> {
                     .map(|(a, x)| x + a.width())
                     .fold(0.0f64, f64::max);
                 let leftover = (lx + lw - content_end).max(0.0);
-                match parent_style.text_align {
+                let align = match parent_style.text_align {
+                    TextAlign::Start => {
+                        if parent_style.direction_rtl {
+                            TextAlign::Right
+                        } else {
+                            TextAlign::Left
+                        }
+                    }
+                    TextAlign::End => {
+                        if parent_style.direction_rtl {
+                            TextAlign::Left
+                        } else {
+                            TextAlign::Right
+                        }
+                    }
+                    other => other,
+                };
+                match align {
                     TextAlign::Right => (leftover, 0.0),
                     TextAlign::Center => (leftover / 2.0, 0.0),
                     TextAlign::Justify if !last => (0.0, leftover),
@@ -4155,8 +4172,13 @@ impl<'a> Ctx<'a> {
                 .resolve(parent_style.font_size, Some(width))
                 .unwrap_or(0.0);
             if ind != 0.0 {
-                lx += ind;
-                lw = (lw - ind).max(0.0);
+                if parent_style.direction_rtl {
+                    // Indent from the right edge.
+                    lw = (lw - ind).max(0.0);
+                } else {
+                    lx += ind;
+                    lw = (lw - ind).max(0.0);
+                }
             }
         }
         let mut pen = lx;
@@ -4181,6 +4203,7 @@ impl<'a> Ctx<'a> {
                         parent_style.font_size,
                         off,
                         extra,
+                        parent_style.direction_rtl,
                         container_node,
                     );
                     if !line.is_empty() {
@@ -4227,6 +4250,7 @@ impl<'a> Ctx<'a> {
                                 parent_style.font_size,
                                 off,
                                 extra,
+                                parent_style.direction_rtl,
                                 container_node,
                             );
                             if !line.is_empty() {
@@ -4245,6 +4269,7 @@ impl<'a> Ctx<'a> {
                             parent_style.font_size,
                             off,
                             extra,
+                            parent_style.direction_rtl,
                             container_node,
                         );
                         last_base = Some((lt0 - top) + ab);
@@ -4282,6 +4307,7 @@ impl<'a> Ctx<'a> {
                             parent_style.font_size,
                             off,
                             extra,
+                            parent_style.direction_rtl,
                             container_node,
                         );
         if !line.is_empty() {
@@ -4696,6 +4722,7 @@ fn emit_line(
     container_font: f64,
     start_offset: f64,
     justify_extra: f64,
+    rtl: bool,
     container_node: NodeId,
 ) -> f64 {
     // Vertical alignment (subset): line box height is the
@@ -4826,6 +4853,19 @@ fn emit_line(
         for i in 0..line.len() {
             acc += gaps[i] * scale;
             v.push(line[i].1 + acc);
+        }
+        if rtl && !v.is_empty() {
+            // RTL: reverse the visual order of atoms within
+            // the line extent (word-level bidi; each atom's
+            // internal text stays in logical order for the
+            // host shaper).
+            let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = (0..line.len())
+                .map(|i| v[i] + line[i].0.width())
+                .fold(f64::NEG_INFINITY, f64::max);
+            for i in 0..line.len() {
+                v[i] = lo + hi - (v[i] + line[i].0.width());
+            }
         }
         v
     };
@@ -6016,6 +6056,48 @@ mod tests {
         let fs = fills(&paint(&root));
         assert_eq!(fs.len(), 2, "inset over bg: {fs:?}");
         assert_eq!((fs[1].1.r, fs[1].1.g, fs[1].1.b), (0, 255, 0), "inset currentColor");
+    }
+
+    #[test]
+    fn direction_rtl_mirrors_words_and_start_aligns_right() {
+        let words = |root: &LayoutBox| -> Vec<(String, Rect)> {
+            paint(root)
+                .iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { rect, text, .. } => Some((text.clone(), *rect)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // dir=rtl attribute: first word rightmost, flush right.
+        let (doc, root) = lay("<p dir=\"rtl\">one two three</p>", 800.0);
+        let ws = words(&root);
+        assert_eq!(ws.len(), 3, "words: {ws:?}");
+        assert!(ws[0].1.x > ws[2].1.x, "rtl order: {ws:?}");
+        let p = named(&doc, &root, "p")[0];
+        assert!(
+            close(ws[0].1.right(), p.rect.right() - p.padding[1]),
+            "flush right: {ws:?} p={:?}",
+            p.rect
+        );
+        // direction property works the same.
+        let (_, root) = lay("<p style=\"direction:rtl\">one two</p>", 800.0);
+        let ws = words(&root);
+        assert!(ws[0].1.x > ws[1].1.x, "rtl prop: {ws:?}");
+        // text-align:start in rtl = right.
+        let (doc, root) = lay("<p style=\"direction:rtl;text-align:start\">hi</p>", 800.0);
+        let ws = words(&root);
+        let p = named(&doc, &root, "p")[0];
+        assert!(close(ws[0].1.right(), p.rect.right() - p.padding[1]), "start=right: {ws:?}");
+        // Explicit left in rtl stays left.
+        let (doc, root) = lay("<p style=\"direction:rtl;text-align:left\">hi</p>", 800.0);
+        let ws = words(&root);
+        let p = named(&doc, &root, "p")[0];
+        assert!(close(ws[0].1.x, p.rect.x + p.padding[3]), "explicit left: {ws:?}");
+        // LTR unaffected.
+        let (_, root) = lay("<p>one two three</p>", 800.0);
+        let ws = words(&root);
+        assert!(ws[0].1.x < ws[2].1.x, "ltr order: {ws:?}");
     }
 
     #[test]

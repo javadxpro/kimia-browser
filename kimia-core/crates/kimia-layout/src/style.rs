@@ -269,6 +269,10 @@ pub enum TextAlign {
     Right,
     Center,
     Justify,
+    /// Logical start (left in LTR, right in RTL).
+    Start,
+    /// Logical end (right in LTR, left in RTL).
+    End,
 }
 
 /// `white-space` modes (subset; `break-spaces` ≈ `pre-wrap`).
@@ -380,6 +384,9 @@ pub struct ComputedStyle {
     pub float: FloatSide,
     pub vertical_align: VerticalAlign,
     pub text_align: TextAlign,
+    /// `direction: rtl` (inherited). Inline layout mirrors
+    /// line atoms in RTL; per-atom `dir` is not modeled.
+    pub direction_rtl: bool,
     pub visibility_hidden: bool,
     pub list_style_type: ListStyleType,
     pub list_item: bool,
@@ -485,7 +492,8 @@ impl ComputedStyle {
             padding: [Length::Px(0.0); 4],
             float: FloatSide::None,
             vertical_align: VerticalAlign::Baseline,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
+            direction_rtl: false,
             visibility_hidden: false,
             list_style_type: ListStyleType::Disc,
             list_item: false,
@@ -610,6 +618,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         font_size: parent.font_size,
         line_height: parent.line_height,
         text_align: parent.text_align,
+        direction_rtl: parent.direction_rtl,
         visibility_hidden: parent.visibility_hidden,
         list_style_type: parent.list_style_type,
         list_item: false,
@@ -2864,12 +2873,18 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
         }
         "text-align" => {
             style.text_align = match value.trim().to_ascii_lowercase().as_str() {
-                "right" | "end" => TextAlign::Right,
+                "right" => TextAlign::Right,
+                "left" => TextAlign::Left,
+                "start" => TextAlign::Start,
+                "end" => TextAlign::End,
                 "center" => TextAlign::Center,
                 "justify" => TextAlign::Justify,
                 "match-parent" => parent.text_align,
                 _ => TextAlign::Left,
             };
+        }
+        "direction" => {
+            style.direction_rtl = value.trim().eq_ignore_ascii_case("rtl");
         }
         "vertical-align" => {
             let v = value.trim().to_ascii_lowercase();
@@ -3218,6 +3233,14 @@ pub(crate) fn computed_style(
                 }
             }
         }
+    }
+    // The `dir` attribute maps to `direction` (lower
+    // priority than inline style/authors rules applied
+    // after it would be ideal; applied last here).
+    match doc.get_attribute(node, "dir") {
+        Some("rtl") => style.direction_rtl = true,
+        Some("ltr") => style.direction_rtl = false,
+        _ => {}
     }
     style
 }
