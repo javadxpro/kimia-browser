@@ -57,6 +57,20 @@ class NativePaintTest {
     }
 
     @Test
+    fun parse_round_stroke_line() {
+        val ops = NativePaintParser.parse(
+            "K 8.00 10.00 100.00 50.00 12.00 3.00 FF0000FF",
+        )
+        assertEquals(1, ops.size)
+        val k = ops[0] as PaintCommand.RoundStroke
+        assertEquals(8f, k.x, 0.001f)
+        assertEquals(12f, k.radius, 0.001f)
+        assertEquals(3f, k.strokeWidth, 0.001f)
+        assertEquals(0xFF0000, k.argb and 0xFFFFFF)
+        assertEquals(60f, NativePaintParser.contentHeight(ops), 0.001f)
+    }
+
+    @Test
     fun parse_text_font_field_weight_italic() {
         val ops = NativePaintParser.parse(
             "T 1.00 2.00 16.00:700:i FF0000 bolditalic\n" +

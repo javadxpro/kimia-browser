@@ -43,6 +43,17 @@ sealed interface PaintCommand {
         val argb: Int,
     ) : PaintCommand
 
+    /** Rounded-rect border stroke (border box dims). */
+    data class RoundStroke(
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val radius: Float,
+        val strokeWidth: Float,
+        val argb: Int,
+    ) : PaintCommand
+
     /**
      * `<img src>` slot; [url] is the src as written in the
      * page (unresolved). Metadata for the view, which
@@ -141,6 +152,22 @@ object NativePaintParser {
                             unescape(parts[5]),
                         )
                     }
+                    "K" -> if (parts.size >= 6) {
+                        // Split limit is 6: radius, width
+                        // and color share parts[5].
+                        val rwc = parts[5].split(' ')
+                        if (rwc.size >= 3) {
+                            out += PaintCommand.RoundStroke(
+                                parts[1].toFloat(),
+                                parts[2].toFloat(),
+                                parts[3].toFloat(),
+                                parts[4].toFloat(),
+                                rwc[0].toFloat(),
+                                rwc[1].toFloat(),
+                                argb(rwc[2]),
+                            )
+                        }
+                    }
                     "S" -> out += PaintCommand.Save
                     "R" -> out += PaintCommand.Restore
                     "C" -> if (parts.size >= 5) {
@@ -234,6 +261,7 @@ object NativePaintParser {
                 is PaintCommand.Fill -> op.y + op.height
                 is PaintCommand.RoundFill -> op.y + op.height
                 is PaintCommand.Image -> op.y + op.height
+                is PaintCommand.RoundStroke -> op.y + op.height
                 is PaintCommand.Text -> op.y + op.fontSize * 1.2f
                 is PaintCommand.Clip -> op.y + op.height
                 is PaintCommand.Link -> op.y + op.height
@@ -371,6 +399,9 @@ class NativePaintView @JvmOverloads constructor(
     var baseUrl: String? = null
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
     private val boldTypeface: Typeface =
         Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     private val italicTypeface: Typeface =
@@ -505,6 +536,18 @@ class NativePaintView @JvmOverloads constructor(
                     canvas.drawRoundRect(
                         op.x, op.y, op.x + op.width, op.y + op.height,
                         op.radius, op.radius, fillPaint,
+                    )
+                }
+                is PaintCommand.RoundStroke -> {
+                    strokePaint.color = op.argb
+                    strokePaint.strokeWidth = op.strokeWidth
+                    val half = op.strokeWidth / 2f
+                    canvas.drawRoundRect(
+                        op.x + half, op.y + half,
+                        op.x + op.width - half, op.y + op.height - half,
+                        (op.radius - half).coerceAtLeast(0f),
+                        (op.radius - half).coerceAtLeast(0f),
+                        strokePaint,
                     )
                 }
                 is PaintCommand.Image -> {
