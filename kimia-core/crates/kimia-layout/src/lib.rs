@@ -2073,6 +2073,7 @@ impl<'a> Ctx<'a> {
             shrink: f64,
             align: AlignItems,
             base: f64,
+            order: i32,
         }
         let zero_item = |run: Vec<NodeId>| Item {
             node: None,
@@ -2089,6 +2090,7 @@ impl<'a> Ctx<'a> {
             shrink: 0.0,
             align: AlignItems::Auto,
             base: 0.0,
+            order: 0,
         };
 
         let mut items: Vec<Item> = Vec::new();
@@ -2138,6 +2140,7 @@ impl<'a> Ctx<'a> {
                         grow: fs.flex_grow,
                         shrink: fs.flex_shrink,
                         align: fs.align_self,
+                        order: fs.order,
                         style: Some(fs),
                         run: Vec::new(),
                         base: 0.0,
@@ -2147,6 +2150,10 @@ impl<'a> Ctx<'a> {
             }
         }
         flush_run!();
+
+        // Order-modified document order (stable: DOM order
+        // breaks ties; anonymous run items sort as order 0).
+        items.sort_by_key(|it| it.order);
 
         let gap_col = style
             .gap[1]
@@ -2859,6 +2866,7 @@ impl<'a> Ctx<'a> {
             row_span: usize,
             justify_self: AlignItems,
             align_self: AlignItems,
+            order: i32,
             // resolved during layout
             col: usize,
             row: usize,
@@ -2889,6 +2897,7 @@ impl<'a> Ctx<'a> {
                         row_start: None, row_span: 1,
                         justify_self: AlignItems::Auto,
                         align_self: AlignItems::Auto,
+                        order: 0,
                         col: 0, row: 0, width: 0.0, height_auto: true,
                     });
                 } else {
@@ -2935,6 +2944,7 @@ impl<'a> Ctx<'a> {
                         row_span: fs.grid_row_span.max(1) as usize,
                         justify_self: fs.justify_self,
                         align_self: fs.align_self,
+                        order: fs.order,
                         style: Some(fs),
                         run: Vec::new(),
                         col: 0, row: 0, width: 0.0, height_auto: true,
@@ -2944,6 +2954,8 @@ impl<'a> Ctx<'a> {
             }
         }
         flush_run!();
+        // Auto-placement follows order-modified document order.
+        items.sort_by_key(|it| it.order);
         if items.is_empty() {
             return (Vec::new(), 0.0);
         }
@@ -7135,6 +7147,29 @@ mod tests {
         );
         let p = named(&doc, &root, "p")[0];
         assert_eq!((p.color.r, p.color.g, p.color.b), (0, 0, 255), ":where zero specificity loses");
+    }
+
+    #[test]
+    fn order_property_reorders_flex_and_grid_items() {
+        // Flex: c(order 0) first, then a(1), then b(2).
+        let (doc, root) = lay(
+            "<div style=\"display:flex;width:300px\"><div style=\"order:2;width:50px\">b</div><div style=\"order:1;width:50px\">a</div><div style=\"width:50px\">c</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // divs[0]=container, [1]=b, [2]=a, [3]=c (document order).
+        assert!(close(divs[3].rect.x, 8.0), "c first: {:?}", divs[3].rect);
+        assert!(close(divs[2].rect.x, 58.0), "a second: {:?}", divs[2].rect);
+        assert!(close(divs[1].rect.x, 108.0), "b third: {:?}", divs[1].rect);
+        // Grid auto-placement follows the same ordering.
+        let (doc, root) = lay(
+            "<div style=\"display:grid;grid-template-columns:50px 50px 50px;width:150px\"><div style=\"order:3\">c</div><div style=\"order:1\">a</div><div style=\"order:2\">b</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[2].rect.x, 8.0), "grid a col0: {:?}", divs[2].rect);
+        assert!(close(divs[3].rect.x, 58.0), "grid b col1: {:?}", divs[3].rect);
+        assert!(close(divs[1].rect.x, 108.0), "grid c col2: {:?}", divs[1].rect);
     }
 
     #[test]

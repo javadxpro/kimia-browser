@@ -272,6 +272,8 @@ pub struct ComputedStyle {
     /// `text-decoration` bits: 1 underline, 2 overline,
     /// 4 line-through (inherited; propagates to inlines).
     pub text_decoration: u8,
+    /// `order` for flex/grid items (not inherited).
+    pub order: i32,
     /// Raw `content` value (pseudo-elements only; resolved
     /// at layout time). Not inherited.
     pub content: Option<String>,
@@ -350,6 +352,7 @@ impl ComputedStyle {
             aspect_ratio: None,
             line_clamp: None,
             text_decoration: 0,
+            order: 0,
             content: None,
             translate_x: Vec::new(),
             translate_y: Vec::new(),
@@ -465,6 +468,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         aspect_ratio: None,
         line_clamp: None,
         text_decoration: parent.text_decoration,
+        order: 0,
         content: None,
         translate_x: Vec::new(),
         translate_y: Vec::new(),
@@ -2042,6 +2046,11 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
             }
             style.text_decoration = bits;
+        }
+        "order" => {
+            if let Ok(n) = value.trim().parse::<i32>() {
+                style.order = n;
+            }
         }
         "text-overflow" => {
             style.text_overflow = match value.trim().to_ascii_lowercase().as_str() {
