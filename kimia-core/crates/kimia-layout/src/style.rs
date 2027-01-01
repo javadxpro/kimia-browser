@@ -272,6 +272,10 @@ pub struct ComputedStyle {
     /// Raw `content` value (pseudo-elements only; resolved
     /// at layout time). Not inherited.
     pub content: Option<String>,
+    /// `transform: translate(...)` components (visual only;
+    /// other transform functions are ignored). Not inherited.
+    pub translate_x: Vec<Length>,
+    pub translate_y: Vec<Length>,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -343,6 +347,8 @@ impl ComputedStyle {
             aspect_ratio: None,
             line_clamp: None,
             content: None,
+            translate_x: Vec::new(),
+            translate_y: Vec::new(),
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -455,6 +461,8 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         aspect_ratio: None,
         line_clamp: None,
         content: None,
+        translate_x: Vec::new(),
+        translate_y: Vec::new(),
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -1811,6 +1819,45 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     style.list_style_type = t;
                     break;
                 }
+            }
+        }
+        "transform" => {
+            // Only translations are modeled (visual offset);
+            // other functions are skipped. Percentages
+            // resolve against the border box at layout time.
+            let mut rest = value.trim();
+            while let Some(open) = rest.find('(') {
+                let fname = rest[..open].trim().to_ascii_lowercase();
+                let Some(close) = rest[open..].find(')') else {
+                    break;
+                };
+                let args = &rest[open + 1..open + close];
+                let mut lens: Vec<Length> = args
+                    .split(',')
+                    .filter_map(|a| parse_length(a.trim()))
+                    .collect();
+                match fname.as_str() {
+                    "translate" => {
+                        if let Some(x) = lens.first().copied() {
+                            style.translate_x.push(x);
+                        }
+                        if let Some(y) = lens.get(1).copied() {
+                            style.translate_y.push(y);
+                        }
+                    }
+                    "translatex" => {
+                        if let Some(x) = lens.pop() {
+                            style.translate_x.push(x);
+                        }
+                    }
+                    "translatey" => {
+                        if let Some(y) = lens.pop() {
+                            style.translate_y.push(y);
+                        }
+                    }
+                    _ => {}
+                }
+                rest = rest[open + close + 1..].trim_start();
             }
         }
         "content" => {

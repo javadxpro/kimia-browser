@@ -111,6 +111,10 @@ pub struct LayoutBox {
     /// Opacity of this box's group; paint multiplies it down
     /// the tree (approximation of spec group opacity).
     pub opacity: f64,
+    /// Visual offset from `transform: translate(...)`:
+    /// layout is unaffected; paint shifts this box's whole
+    /// subtree by it (accumulated down the tree).
+    pub visual_offset: (f64, f64),
     pub background: Option<Color>,
     pub color: Color,
     pub font_size: f64,
@@ -214,30 +218,39 @@ pub fn layout_document(doc: &Document, viewport_width: f64) -> LayoutBox {
 /// then text, depth-first in document order).
 pub fn paint(root: &LayoutBox) -> Vec<PaintOp> {
     let mut ops = Vec::new();
-    paint_into(root, &mut ops, 1.0);
+    paint_into(root, &mut ops, 1.0, 0.0, 0.0);
     ops
 }
 
-fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64) {
+fn shifted(r: Rect, dx: f64, dy: f64) -> Rect {
+    Rect {
+        x: r.x + dx,
+        y: r.y + dy,
+        ..r
+    }
+}
+
+fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f64) {
     // opacity acts on the whole group: accumulate down the
     // tree and stamp the resulting alpha on every primitive.
     let alpha = alpha * b.opacity.clamp(0.0, 1.0);
     let a8 = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
     let tint = |c: Color| Color { a: a8, ..c };
+    let (dx, dy) = (dx + b.visual_offset.0, dy + b.visual_offset.1);
     if b.hidden {
         // visibility:hidden — no background/border/text of its
         // own, but children may be visible again.
         for child in &b.children {
-            paint_into(child, ops, alpha);
+            paint_into(child, ops, alpha, dx, dy);
         }
         return;
     }
     if let Some(bg) = b.background {
-        ops.push(PaintOp::Fill(b.rect, tint(bg)));
+        ops.push(PaintOp::Fill(shifted(b.rect, dx, dy), tint(bg)));
     }
     let bw = b.border_width;
     if bw > 0.0 {
-        let (x, y, w, h) = (b.rect.x, b.rect.y, b.rect.width, b.rect.height);
+        let (x, y, w, h) = (b.rect.x + dx, b.rect.y + dy, b.rect.width, b.rect.height);
         let inner_h = (h - 2.0 * bw).max(0.0);
         if b.suppress_edges & 8 == 0 {
             ops.push(PaintOp::Fill(Rect { x, y, width: w, height: bw }, tint(b.border_color)));
@@ -264,7 +277,7 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64) {
     if b.kind == BoxKind::Text {
         if let Some(text) = &b.text {
             ops.push(PaintOp::Text {
-                rect: b.rect,
+                rect: shifted(b.rect, dx, dy),
                 text: text.clone(),
                 color: tint(b.color),
                 font_size: b.font_size,
@@ -277,18 +290,18 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64) {
         ops.push(PaintOp::Save);
         let bw = b.border_width;
         ops.push(PaintOp::Clip(Rect {
-            x: b.rect.x + bw,
-            y: b.rect.y + bw,
+            x: b.rect.x + dx + bw,
+            y: b.rect.y + dy + bw,
             width: (b.rect.width - 2.0 * bw).max(0.0),
             height: (b.rect.height - 2.0 * bw).max(0.0),
         }));
         for child in &b.children {
-            paint_into(child, ops, alpha);
+            paint_into(child, ops, alpha, dx, dy);
         }
         ops.push(PaintOp::Restore);
     } else {
         for child in &b.children {
-            paint_into(child, ops, alpha);
+            paint_into(child, ops, alpha, dx, dy);
         }
     }
 }
@@ -1370,6 +1383,7 @@ impl<'a> Ctx<'a> {
             baseline: content_baseline.map(|b| border + pad[0] + b),
             clip: style.overflow_hidden,
             opacity: style.opacity,
+            visual_offset: (0.0, 0.0),
             border_color: style.border_color,
             background: style.background,
             color: style.color,
@@ -1377,6 +1391,19 @@ impl<'a> Ctx<'a> {
             text: None,
             children,
         };
+        if !style.translate_x.is_empty() || !style.translate_y.is_empty() {
+            let vx: f64 = style
+                .translate_x
+                .iter()
+                .map(|l| l.resolve(font, Some(bx.rect.width)).unwrap_or(0.0))
+                .sum();
+            let vy: f64 = style
+                .translate_y
+                .iter()
+                .map(|l| l.resolve(font, Some(bx.rect.height)).unwrap_or(0.0))
+                .sum();
+            bx.visual_offset = (vx, vy);
+        }
         if positioned {
             // Place collected absolutely-positioned descendants
             // against this box's padding box (before any relative
@@ -1418,6 +1445,7 @@ impl<'a> Ctx<'a> {
                     baseline: None,
                     clip: false,
                     opacity: 1.0,
+                    visual_offset: (0.0, 0.0),
                     border_color: Color::BLACK,
                     background: None,
                     color: style.color,
@@ -2284,6 +2312,7 @@ impl<'a> Ctx<'a> {
                                 baseline: None,
                                 clip: false,
                                 opacity: 1.0,
+                                visual_offset: (0.0, 0.0),
                                 border_color: Color::BLACK,
                                 background: None,
                                 color: style.color,
@@ -2630,6 +2659,7 @@ impl<'a> Ctx<'a> {
                             baseline: None,
                             clip: false,
                             opacity: 1.0,
+                            visual_offset: (0.0, 0.0),
                             border_color: Color::BLACK,
                             background: None,
                             color: style.color,
@@ -3259,6 +3289,7 @@ impl<'a> Ctx<'a> {
                         baseline: None,
                         clip: false,
                         opacity: 1.0,
+                        visual_offset: (0.0, 0.0),
                         border_color: Color::BLACK,
                         background: None,
                         color: style.color,
@@ -4430,6 +4461,7 @@ fn emit_line(
                         baseline: None,
                         clip: false,
                         opacity: 1.0,
+                        visual_offset: (0.0, 0.0),
                         border_color: Color::BLACK,
                         background: None,
                         color: *color,
@@ -4462,6 +4494,7 @@ fn emit_line(
                         baseline: None,
                         clip: false,
                         opacity: 1.0,
+                        visual_offset: (0.0, 0.0),
                         border_color: Color::BLACK,
                         background: None,
                         color: Color::BLACK,
@@ -4515,6 +4548,7 @@ fn emit_line(
                     baseline: None,
                     clip: false,
                     opacity: 1.0,
+                    visual_offset: (0.0, 0.0),
                     border_color: Color::BLACK,
                     background: None,
                     color: Color::BLACK,
@@ -6565,6 +6599,48 @@ mod tests {
         assert!(
             ts.contains(&"high".to_string()) && !ts.contains(&"low".to_string()),
             "specificity: {ts:?}"
+        );
+    }
+
+    #[test]
+    fn transform_translate_shifts_paint_only() {
+        // Layout position is unchanged (visual offset only):
+        // the following sibling does not move.
+        let (doc, root) = lay(
+            "<div style=\"width: 100px; height: 50px; background: #ff0000; transform: translate(10px, 20px)\"></div><div style=\"height: 10px; background: #00ff00\"></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.x, 8.0) && close(divs[0].rect.y, 8.0), "layout rect stays: {divs:?}");
+        assert!(close(divs[1].rect.y, 58.0), "sibling unaffected y {}", divs[1].rect.y);
+        let ops = paint(&root);
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if c.r == 255 && close(r.x, 18.0) && close(r.y, 28.0))),
+            "painted shifted: {ops:?}"
+        );
+
+        // Percentages resolve against the border box
+        // (50% of 200 = 100), and offsets accumulate through
+        // nesting (parent 5 + child 5 = 10).
+        let (doc, root) = lay(
+            "<div style=\"width: 200px\"><div style=\"transform: translate(50%, 0)\"><div style=\"height: 10px; background: #ff0000\"></div></div></div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if c.r == 255 && close(r.x, 108.0))),
+            "pct translate paint x: {ops:?}"
+        );
+        let _ = doc;
+
+        let (_, root) = lay(
+            "<div style=\"transform: translateX(5px)\"><div style=\"transform: translateX(5px); height: 10px; background: #ff0000\"></div></div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if c.r == 255 && close(r.x, 18.0))),
+            "nested translate accumulate: {ops:?}"
         );
     }
 
