@@ -27,15 +27,15 @@ pub struct Color {
     pub r: u8,
     pub g: u8,
     pub b: u8,
+    pub a: u8,
 }
 
 impl Color {
-    pub const BLACK: Color = Color { r: 0, g: 0, b: 0 };
+    pub const BLACK: Color = Color { r: 0, g: 0, b: 0, a: 255 };
     pub const WHITE: Color = Color {
         r: 255,
         g: 255,
-        b: 255,
-    };
+        b: 255, a: 255 };
 }
 
 /// A CSS length before resolution against font size / percentages.
@@ -263,6 +263,8 @@ pub struct ComputedStyle {
     pub word_break: WordBreak,
     /// `text-overflow` (not inherited).
     pub text_overflow: TextOverflow,
+    /// `opacity` (not inherited; groups apply).
+    pub opacity: f64,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -330,6 +332,7 @@ impl ComputedStyle {
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             text_overflow: TextOverflow::Clip,
+            opacity: 1.0,
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -438,6 +441,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         overflow_wrap: parent.overflow_wrap,
         word_break: parent.word_break,
         text_overflow: TextOverflow::Clip,
+        opacity: 1.0,
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -1404,25 +1408,25 @@ fn parse_length(value: &str) -> Option<Length> {
 fn parse_color(value: &str) -> Option<Color> {
     let v = value.trim().to_ascii_lowercase();
     let named: Option<Color> = match v.as_str() {
-        "black" => Some(Color { r: 0, g: 0, b: 0 }),
-        "white" => Some(Color { r: 255, g: 255, b: 255 }),
-        "red" => Some(Color { r: 255, g: 0, b: 0 }),
-        "green" => Some(Color { r: 0, g: 128, b: 0 }),
-        "blue" => Some(Color { r: 0, g: 0, b: 255 }),
-        "yellow" => Some(Color { r: 255, g: 255, b: 0 }),
-        "gray" | "grey" => Some(Color { r: 128, g: 128, b: 128 }),
-        "silver" => Some(Color { r: 192, g: 192, b: 192 }),
-        "maroon" => Some(Color { r: 128, g: 0, b: 0 }),
-        "purple" => Some(Color { r: 128, g: 0, b: 128 }),
-        "fuchsia" | "magenta" => Some(Color { r: 255, g: 0, b: 255 }),
-        "lime" => Some(Color { r: 0, g: 255, b: 0 }),
-        "olive" => Some(Color { r: 128, g: 128, b: 0 }),
-        "navy" => Some(Color { r: 0, g: 0, b: 128 }),
-        "aqua" | "cyan" => Some(Color { r: 0, g: 255, b: 255 }),
-        "teal" => Some(Color { r: 0, g: 128, b: 128 }),
-        "orange" => Some(Color { r: 255, g: 165, b: 0 }),
-        "pink" => Some(Color { r: 255, g: 192, b: 203 }),
-        "brown" => Some(Color { r: 165, g: 42, b: 42 }),
+        "black" => Some(Color { r: 0, g: 0, b: 0, a: 255 }),
+        "white" => Some(Color { r: 255, g: 255, b: 255, a: 255 }),
+        "red" => Some(Color { r: 255, g: 0, b: 0, a: 255 }),
+        "green" => Some(Color { r: 0, g: 128, b: 0, a: 255 }),
+        "blue" => Some(Color { r: 0, g: 0, b: 255, a: 255 }),
+        "yellow" => Some(Color { r: 255, g: 255, b: 0, a: 255 }),
+        "gray" | "grey" => Some(Color { r: 128, g: 128, b: 128, a: 255 }),
+        "silver" => Some(Color { r: 192, g: 192, b: 192, a: 255 }),
+        "maroon" => Some(Color { r: 128, g: 0, b: 0, a: 255 }),
+        "purple" => Some(Color { r: 128, g: 0, b: 128, a: 255 }),
+        "fuchsia" | "magenta" => Some(Color { r: 255, g: 0, b: 255, a: 255 }),
+        "lime" => Some(Color { r: 0, g: 255, b: 0, a: 255 }),
+        "olive" => Some(Color { r: 128, g: 128, b: 0, a: 255 }),
+        "navy" => Some(Color { r: 0, g: 0, b: 128, a: 255 }),
+        "aqua" | "cyan" => Some(Color { r: 0, g: 255, b: 255, a: 255 }),
+        "teal" => Some(Color { r: 0, g: 128, b: 128, a: 255 }),
+        "orange" => Some(Color { r: 255, g: 165, b: 0, a: 255 }),
+        "pink" => Some(Color { r: 255, g: 192, b: 203, a: 255 }),
+        "brown" => Some(Color { r: 165, g: 42, b: 42, a: 255 }),
         _ => None,
     };
     if named.is_some() {
@@ -1434,14 +1438,43 @@ fn parse_color(value: &str) -> Option<Color> {
             return Some(Color {
                 r: d(0) * 17,
                 g: d(1) * 17,
-                b: d(2) * 17,
-            });
+                b: d(2) * 17, a: 255 });
         }
         if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
             if let (Some(r), Some(g), Some(b)) = (pair(0), pair(2), pair(4)) {
-                return Some(Color { r, g, b });
+                return Some(Color { r, g, b, a: 255 });
             }
+        }
+        return None;
+    }
+    if let Some(inner) = v.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
+        let parts: Vec<&str> = inner.split(',').collect();
+        if parts.len() == 4 {
+            let mut rgba = [0u8; 4];
+            for (i, part) in parts.iter().enumerate() {
+                let part = part.trim();
+                if i == 3 {
+                    let a: f64 = if let Some(pct) = part.strip_suffix('%') {
+                        pct.parse().ok()? / 100.0
+                    } else {
+                        part.parse().ok()?
+                    };
+                    rgba[i] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+                } else if let Some(pct) = part.strip_suffix('%') {
+                    let n: f64 = pct.parse().ok()?;
+                    rgba[i] = (n / 100.0 * 255.0).round().clamp(0.0, 255.0) as u8;
+                } else {
+                    let n: i32 = part.parse().ok()?;
+                    rgba[i] = n.clamp(0, 255) as u8;
+                }
+            }
+            return Some(Color {
+                r: rgba[0],
+                g: rgba[1],
+                b: rgba[2],
+                a: rgba[3],
+            });
         }
         return None;
     }
@@ -1462,8 +1495,7 @@ fn parse_color(value: &str) -> Option<Color> {
             return Some(Color {
                 r: rgb[0],
                 g: rgb[1],
-                b: rgb[2],
-            });
+                b: rgb[2], a: 255 });
         }
     }
     None
@@ -1667,6 +1699,17 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     style.list_style_type = t;
                     break;
                 }
+            }
+        }
+        "opacity" => {
+            let v = value.trim();
+            let parsed = if let Some(p) = v.strip_suffix('%') {
+                p.trim().parse::<f64>().ok().map(|n| n / 100.0)
+            } else {
+                v.parse::<f64>().ok()
+            };
+            if let Some(o) = parsed {
+                style.opacity = o.clamp(0.0, 1.0);
             }
         }
         "text-overflow" => {

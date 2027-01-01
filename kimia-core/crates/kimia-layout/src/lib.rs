@@ -4518,12 +4518,12 @@ mod tests {
         let ops = paint(&root);
         assert!(ops.iter().any(|op| matches!(
             op,
-            PaintOp::Fill(r, c) if *c == Color { r: 255, g: 0, b: 0 } && close(r.width, 10.0)
+            PaintOp::Fill(r, c) if *c == Color { r: 255, g: 0, b: 0, a: 255 } && close(r.width, 10.0)
         )));
         assert!(ops.iter().any(|op| matches!(
             op,
             PaintOp::Text { text, color, .. }
-                if text == "hi" && *color == Color { r: 0, g: 0, b: 255 }
+                if text == "hi" && *color == Color { r: 0, g: 0, b: 255, a: 255 }
         )));
     }
 
