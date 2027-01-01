@@ -237,6 +237,18 @@ fn shifted(r: Rect, dx: f64, dy: f64) -> Rect {
     }
 }
 
+/// Stamps [url] onto every box in the subtree that does not
+/// already carry a (closer) link. Used for block-level anchors,
+/// whose inline runs are flattened without a link context.
+fn stamp_link(bx: &mut LayoutBox, url: &str) {
+    if bx.link.is_none() {
+        bx.link = Some(url.to_string());
+    }
+    for c in &mut bx.children {
+        stamp_link(c, url);
+    }
+}
+
 fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f64) {
     // opacity acts on the whole group: accumulate down the
     // tree and stamp the resulting alpha on every primitive.
@@ -1453,6 +1465,19 @@ impl<'a> Ctx<'a> {
                     b: 238,
                     a: 255,
                 });
+            }
+        }
+        if tag == "a" {
+            // Block-level (or blockified) anchor: its inline
+            // runs were flattened without a link context, so
+            // stamp the href onto the laid-out subtree.
+            if let Some(href) = self
+                .doc
+                .get_attribute(node, "href")
+                .filter(|h| !h.is_empty())
+            {
+                let href = href.to_string();
+                stamp_link(&mut bx, &href);
             }
         }
         if positioned {
@@ -4281,7 +4306,10 @@ link,
                             (pref - extras - ml - mr).clamp(0.0, cb_width.max(0.0));
                         fs.width = Length::Px(bb_value(shrink, extras, fs.box_sizing_border));
                     }
-                    let bx = self.layout_block(node, &fs, 0.0, cb_width, 0.0, false, &[], cb_height);
+                    let mut bx = self.layout_block(node, &fs, 0.0, cb_width, 0.0, false, &[], cb_height);
+                    if let Some(u) = &my_link {
+                        stamp_link(&mut bx, u);
+                    }
                     let margin = bx.margin;
                     let (w, h) = (
                         bx.rect.width + margin[1] + margin[3],
@@ -6917,6 +6945,25 @@ mod tests {
         let (_, root) = lay("<p><a href=\"https://example.com/i\"><img width=\"10\" height=\"10\"></a></p>", 800.0);
         let ls = links(&paint(&root));
         assert_eq!(ls.len(), 1, "img link: {ls:?}");
+
+        // Block-level anchor (display:block): the laid-out
+        // subtree is stamped with the href.
+        let (_, root) = lay(
+            "<p><a href=\"https://example.com/b\" style=\"display:block\">blocky</a></p>",
+            800.0,
+        );
+        let ls = links(&paint(&root));
+        assert_eq!(ls.len(), 1, "block link: {ls:?}");
+        assert_eq!(ls[0].1, "https://example.com/b");
+
+        // Inline-block inside an inline anchor inherits it.
+        let (_, root) = lay(
+            "<p><a href=\"https://example.com/c\"><span style=\"display:inline-block\">ib</span></a></p>",
+            800.0,
+        );
+        let ls = links(&paint(&root));
+        assert_eq!(ls.len(), 1, "inline-block link: {ls:?}");
+        assert_eq!(ls[0].1, "https://example.com/c");
 
         // Plain text: no link ops.
         let (_, root) = lay("<p>plain</p>", 800.0);
