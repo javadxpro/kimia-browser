@@ -1331,7 +1331,7 @@ fn parse_declarations(block: &str) -> Vec<(String, String)> {
 /// comma-separated alternatives, and the width features
 /// `min-width`, `max-width`, `width` (in px). Unknown features
 /// make their alternative fail.
-fn media_matches(query: &str, viewport_width: f64) -> bool {
+pub(crate) fn media_matches(query: &str, viewport_width: f64) -> bool {
     fn media_length(v: &str) -> Option<f64> {
         let v = v.trim().to_ascii_lowercase();
         let num = v.strip_suffix("px").unwrap_or(&v);

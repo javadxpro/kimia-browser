@@ -926,6 +926,37 @@ impl<'a> Ctx<'a> {
     /// Intrinsic size (width, height) of a replaced element: CSS,
     /// then HTML attributes, then UA defaults.
 
+    /// `<picture>` source selection: the first `<source>`
+    /// child of a wrapping `<picture>` whose media query
+    /// matches the viewport (SVG-typed sources skipped —
+    /// the host cannot decode them). Its srcset is picked
+    /// like an img srcset.
+    fn pick_picture_src(&self, node: NodeId, slot_w: f64) -> Option<String> {
+        let parent = self.doc.node(node).parent?;
+        if self.doc.element_name(parent) != Some("picture") {
+            return None;
+        }
+        for child in self.doc.node(parent).children.clone() {
+            if self.doc.element_name(child) != Some("source") {
+                continue;
+            }
+            if let Some(media) = self.doc.get_attribute(child, "media") {
+                if !style::media_matches(media, self.viewport_width) {
+                    continue;
+                }
+            }
+            if let Some(t) = self.doc.get_attribute(child, "type") {
+                if t.to_ascii_lowercase().contains("svg") {
+                    continue;
+                }
+            }
+            if let Some(u) = self.pick_src(child, slot_w) {
+                return Some(u);
+            }
+        }
+        None
+    }
+
     /// Picks an `<img>` candidate from `srcset` for a slot
     /// [slot_w] CSS px wide: smallest `Nw` candidate that
     /// covers the slot (else the largest); density-only
@@ -1796,7 +1827,10 @@ impl<'a> Ctx<'a> {
             // Image: the host decodes `src`; alt text paints
             // inside a light-gray box underneath until a
             // bitmap is available (or forever, if it fails).
-            bx.image = self.pick_src(node, content_w).or_else(|| {
+            bx.image = self
+                .pick_picture_src(node, content_w)
+                .or_else(|| self.pick_src(node, content_w))
+                .or_else(|| {
                 self.doc
                     .get_attribute(node, "src")
                     .filter(|a| !a.is_empty())
@@ -4813,7 +4847,9 @@ link,
                         border_width: st.border_width,
                         border_color: st.border_color,
                         image: if is_img {
-                            self.pick_src(node, w).or_else(|| {
+                            self.pick_picture_src(node, w)
+                                .or_else(|| self.pick_src(node, w))
+                                .or_else(|| {
                                 self.doc
                                     .get_attribute(node, "src")
                                     .filter(|a| !a.is_empty())
@@ -6640,6 +6676,25 @@ mod tests {
         );
         // No slot width (default 300) still picks by width.
         assert_eq!(pick(&format!("<img {ss}>")).as_deref(), Some("s.jpg"), "default slot");
+        // <picture>: media-matched source wins over img src.
+        let pic = "<picture><source media=\"(max-width: 600px)\" srcset=\"small.jpg\"><source srcset=\"big.jpg\"><img src=\"fallback.jpg\" style=\"width:100px\"></picture>";
+        let pick_at = |w: f64| -> Option<String> {
+            let (_, root) = lay(pic, w);
+            paint(&root).iter().find_map(|op| match op {
+                PaintOp::Image(_, u, _) => Some(u.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(pick_at(400.0).as_deref(), Some("small.jpg"), "narrow viewport");
+        assert_eq!(pick_at(1200.0).as_deref(), Some("big.jpg"), "wide viewport");
+        // SVG-typed source skipped even when media matches.
+        let pic2 = "<picture><source type=\"image/svg+xml\" srcset=\"vec.svg\"><img src=\"raster.jpg\"></picture>";
+        let (_, root) = lay(pic2, 800.0);
+        let got = paint(&root).iter().find_map(|op| match op {
+            PaintOp::Image(_, u, _) => Some(u.clone()),
+            _ => None,
+        });
+        assert_eq!(got.as_deref(), Some("raster.jpg"), "svg skipped");
         // Density-only list.
         assert_eq!(
             pick("<img srcset=\"a.jpg 1x, b.jpg 3x\">").as_deref(),
