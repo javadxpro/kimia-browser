@@ -58,6 +58,28 @@ class NativePaintTest {
     }
 
     @Test
+    fun image_position_parsed_and_applied() {
+        // New protocol: fit, posX, posY (percent*100), url.
+        val ops = NativePaintParser.parse(
+            "I 8.00 10.00 100.00 50.00 2 10000 0 bg.png",
+        )
+        val img = ops[0] as PaintCommand.Image
+        assertEquals(10000, img.posX)
+        assertEquals(0, img.posY)
+        assertEquals("bg.png", img.url)
+        assertEquals(2, img.fit)
+        // Cover crop pinned to the right edge at posX=1.
+        val coverRight = NativePaintParser.fitRects(400f, 200f, 1f, 100f, 100f, 2, 1f, 0f)
+        assertEquals(200f, coverRight[0], 0.001f)
+        assertEquals(400f, coverRight[2], 0.001f)
+        // Contain at top-left.
+        val containTl = NativePaintParser.fitRects(400f, 200f, 1f, 100f, 100f, 1, 0f, 0f)
+        assertEquals(0f, containTl[4], 0.001f)
+        assertEquals(0f, containTl[5], 0.001f)
+        assertEquals(50f, containTl[7], 0.001f)
+    }
+
+    @Test
     fun fit_rects_cover_contain_none() {
         // Cover: 400x200 into 100x100 crops width to 200 centered.
         val cover = NativePaintParser.fitRects(400f, 200f, 1f, 100f, 100f, 2)

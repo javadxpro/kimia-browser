@@ -83,6 +83,9 @@ sealed interface PaintCommand {
         val url: String,
         /** 0 fill, 1 contain, 2 cover, 3 none, 4 scale-down. */
         val fit: Int = 0,
+        /** Alignment position, percent*100 (5000 = center). */
+        val posX: Int = 5000,
+        val posY: Int = 5000,
     ) : PaintCommand
 
     data class Text(
@@ -174,21 +177,40 @@ object NativePaintParser {
                         }
                     }
                     "I" -> if (parts.size >= 6) {
-                        // Remainder is "<fit> <url>"; a
-                        // missing fit token means fill.
+                        // Remainder is "<fit> <posX> <posY>
+                        // <url>" (pos percent*100); older
+                        // cores emit "<fit> <url>".
                         val rest = parts[5]
-                        val sp = rest.indexOf(' ')
-                        val fitTok = if (sp > 0) rest.substring(0, sp) else ""
-                        val fitVal = fitTok.toIntOrNull()
-                        val urlTok = if (fitVal != null && sp > 0) rest.substring(sp + 1) else rest
-                        out += PaintCommand.Image(
-                            parts[1].toFloat(),
-                            parts[2].toFloat(),
-                            parts[3].toFloat(),
-                            parts[4].toFloat(),
-                            unescape(urlTok),
-                            fitVal ?: 0,
-                        )
+                        val toks = rest.split(' ', limit = 4)
+                        val fitVal = toks.getOrNull(0)?.toIntOrNull()
+                        val posX = toks.getOrNull(1)?.toIntOrNull()
+                        val posY = toks.getOrNull(2)?.toIntOrNull()
+                        if (fitVal != null && posX != null && posY != null && toks.size >= 4) {
+                            out += PaintCommand.Image(
+                                parts[1].toFloat(),
+                                parts[2].toFloat(),
+                                parts[3].toFloat(),
+                                parts[4].toFloat(),
+                                unescape(toks[3]),
+                                fitVal,
+                                posX,
+                                posY,
+                            )
+                        } else {
+                            val sp = rest.indexOf(' ')
+                            val fitTok = if (sp > 0) rest.substring(0, sp) else ""
+                            val fv = fitTok.toIntOrNull()
+                            val urlTok =
+                                if (fv != null && sp > 0) rest.substring(sp + 1) else rest
+                            out += PaintCommand.Image(
+                                parts[1].toFloat(),
+                                parts[2].toFloat(),
+                                parts[3].toFloat(),
+                                parts[4].toFloat(),
+                                unescape(urlTok),
+                                fv ?: 0,
+                            )
+                        }
                     }
                     "K" -> if (parts.size >= 6) {
                         // Split limit is 6: radius, width
@@ -346,6 +368,9 @@ object NativePaintParser {
         dstW: Float,
         dstH: Float,
         fit: Int,
+        /** Alignment fractions: 0 = start, 0.5 = center, 1 = end. */
+        posX: Float = 0.5f,
+        posY: Float = 0.5f,
     ): FloatArray {
         if (bmpW <= 0f || bmpH <= 0f || dstW <= 0f || dstH <= 0f) {
             return floatArrayOf(0f, 0f, bmpW, bmpH, 0f, 0f, dstW, dstH)
@@ -358,15 +383,15 @@ object NativePaintParser {
             } else {
                 dstW to dstW / aspect
             }
-            val x0 = (dstW - w) / 2f
-            val y0 = (dstH - h) / 2f
+            val x0 = (dstW - w) * posX
+            val y0 = (dstH - h) * posY
             return floatArrayOf(0f, 0f, bmpW, bmpH, x0, y0, x0 + w, y0 + h)
         }
         fun none(): FloatArray {
             val w = bmpW * bmpToCss
             val h = bmpH * bmpToCss
-            val x0 = (dstW - w) / 2f
-            val y0 = (dstH - h) / 2f
+            val x0 = (dstW - w) * posX
+            val y0 = (dstH - h) * posY
             return floatArrayOf(0f, 0f, bmpW, bmpH, x0, y0, x0 + w, y0 + h)
         }
         return when (fit) {
@@ -380,13 +405,13 @@ object NativePaintParser {
                 if (aspect > dstAspect) {
                     sw = bmpH * dstAspect
                     sh = bmpH
-                    sx0 = (bmpW - sw) / 2f
+                    sx0 = (bmpW - sw) * posX
                     sy0 = 0f
                 } else {
                     sw = bmpW
                     sh = bmpW / dstAspect
                     sx0 = 0f
-                    sy0 = (bmpH - sh) / 2f
+                    sy0 = (bmpH - sh) * posY
                 }
                 floatArrayOf(sx0, sy0, sx0 + sw, sy0 + sh, 0f, 0f, dstW, dstH)
             }
@@ -758,6 +783,7 @@ class NativePaintView @JvmOverloads constructor(
                         val r = NativePaintParser.fitRects(
                             bmp.width.toFloat(), bmp.height.toFloat(),
                             1f / scale, op.width, op.height, op.fit,
+                            op.posX / 10000f, op.posY / 10000f,
                         )
                         imageSrc.set(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt())
                         imageDst.set(op.x + r[4], op.y + r[5], op.x + r[6], op.y + r[7])
