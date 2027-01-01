@@ -7106,6 +7106,38 @@ mod tests {
     }
 
     #[test]
+    fn is_and_where_selectors() {
+        // :is matches any argument.
+        let (doc, root) = lay(
+            "<style>:is(h1, .pick){color:#ff0000}</style><h1>t</h1><p class=\"pick\">x</p><p>y</p>",
+            800.0,
+        );
+        let h1 = named(&doc, &root, "h1")[0];
+        assert_eq!((h1.color.r, h1.color.g, h1.color.b), (255, 0, 0), "h1 via :is");
+        let ps = named(&doc, &root, "p");
+        assert_eq!((ps[0].color.r, ps[0].color.g, ps[0].color.b), (255, 0, 0), ".pick via :is");
+        assert_eq!((ps[1].color.r, ps[1].color.g, ps[1].color.b), (0, 0, 0), "plain p unstyled");
+        // :is specificity = max argument: (1,0,0) from #hero
+        // beats a later plain #hero-less class rule (0,1,0)
+        // only via the id argument... here: :is(#hero) vs .x
+        // both match; id wins regardless of order.
+        let (doc, root) = lay(
+            "<style>:is(#hero.x){color:#ff0000} .x{color:#0000ff}</style><p id=\"hero\" class=\"x\">t</p>",
+            800.0,
+        );
+        let p = named(&doc, &root, "p")[0];
+        assert_eq!((p.color.r, p.color.g, p.color.b), (255, 0, 0), ":is id specificity wins");
+        // :where adds zero specificity: a later type selector
+        // (0,0,1) beats :where(#hero) (0,0,0).
+        let (doc, root) = lay(
+            "<style>:where(#hero){color:#ff0000} p{color:#0000ff}</style><p id=\"hero\">t</p>",
+            800.0,
+        );
+        let p = named(&doc, &root, "p")[0];
+        assert_eq!((p.color.r, p.color.g, p.color.b), (0, 0, 255), ":where zero specificity loses");
+    }
+
+    #[test]
     fn stylesheet_margin_override() {
         let (doc, root) = lay("<style>p{margin-top:0}</style><p>x</p>", 800.0);
         let p = named(&doc, &root, "p")[0];

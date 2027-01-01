@@ -633,6 +633,10 @@ enum Pseudo {
     Empty,
     /// `:not(<compound>)` — matches when the inner compound does not.
     Not(Box<Compound>),
+    /// `:is(<compound list>)` — matches when any argument does.
+    Is(Vec<Compound>),
+    /// `:where(<compound list>)` — like `:is`, zero specificity.
+    Where(Vec<Compound>),
 }
 
 /// Pseudo-elements with generated content (subset).
@@ -722,6 +726,27 @@ fn parse_nth(expr: &str) -> Option<(i32, i32)> {
     Some((a, b))
 }
 
+/// Splits on commas that are not nested inside parentheses
+/// (for `:is()`/`:where()` argument lists).
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
 fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
     let name = name.to_ascii_lowercase();
     let nth = |arg: Option<&str>| -> Option<(i32, i32)> { parse_nth(arg?) };
@@ -744,6 +769,24 @@ fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
                 return None;
             }
             Pseudo::Not(Box::new(inner))
+        }
+        "is" | "where" => {
+            let mut compounds = Vec::new();
+            for part in split_top_level_commas(arg?) {
+                let compound = parse_compound(part.trim())?;
+                if compound.pseudo_elt.is_some() {
+                    return None;
+                }
+                compounds.push(compound);
+            }
+            if compounds.is_empty() {
+                return None;
+            }
+            if name == "is" {
+                Pseudo::Is(compounds)
+            } else {
+                Pseudo::Where(compounds)
+            }
         }
         _ => return None,
     })
@@ -875,6 +918,17 @@ fn compound_specificity(compound: &Compound) -> (u32, u32, u32) {
                 s.1 += b;
                 s.2 += c;
             }
+            Pseudo::Is(args) => {
+                let best = args
+                    .iter()
+                    .map(compound_specificity)
+                    .max()
+                    .unwrap_or((0, 0, 0));
+                s.0 += best.0;
+                s.1 += best.1;
+                s.2 += best.2;
+            }
+            Pseudo::Where(_) => {}
             _ => s.1 += 1,
         }
     }
@@ -1245,6 +1299,9 @@ fn pseudo_matches(doc: &Document, node: NodeId, pseudo: &Pseudo) -> bool {
             .all(|&id| matches!(&doc.node(id).kind, kimia_dom::NodeKind::Text(t) if !t.is_empty()) == false
                 && !matches!(&doc.node(id).kind, kimia_dom::NodeKind::Element { .. })),
         Pseudo::Not(inner) => !compound_matches(doc, node, inner),
+        Pseudo::Is(args) | Pseudo::Where(args) => {
+            args.iter().any(|c| compound_matches(doc, node, c))
+        }
         _ => {
             let siblings = element_siblings(doc, node);
             let pos = siblings.iter().position(|&id| id == node);
@@ -1270,7 +1327,9 @@ fn pseudo_matches(doc: &Document, node: NodeId, pseudo: &Pseudo) -> bool {
                 Pseudo::NthLastChild(a, b) => nth_matches(from_end, *a, *b),
                 Pseudo::NthOfType(a, b) => nth_matches(t_from_start, *a, *b),
                 Pseudo::NthLastOfType(a, b) => nth_matches(t_from_end, *a, *b),
-                Pseudo::Root | Pseudo::Empty | Pseudo::Not(_) => unreachable!(),
+                Pseudo::Root | Pseudo::Empty | Pseudo::Not(_) | Pseudo::Is(_) | Pseudo::Where(_) => {
+                    unreachable!()
+                }
             }
         }
     }
