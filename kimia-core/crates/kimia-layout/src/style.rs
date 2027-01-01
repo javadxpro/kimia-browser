@@ -767,6 +767,20 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         _ => {}
     }
     match tag {
+        "sub" => {
+            st.vertical_align = VerticalAlign::Sub;
+            st.font_size = parent.font_size * 0.8;
+        }
+        "sup" => {
+            st.vertical_align = VerticalAlign::Super;
+            st.font_size = parent.font_size * 0.8;
+        }
+        "rt" => {
+            st.font_size = parent.font_size * 0.5;
+        }
+        "small" => {
+            st.font_size = parent.font_size * 0.8;
+        }
         "body" => {
             st.margin = [Length::Px(8.0); 4];
         }

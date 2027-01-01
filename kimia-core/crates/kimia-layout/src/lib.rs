@@ -6088,6 +6088,54 @@ mod tests {
     }
 
     #[test]
+    fn sub_sup_rt_small_ua_styles() {
+        let find = |ops: &[PaintOp], needle: &str| -> (f64, f64) {
+            ops.iter()
+                .find_map(|op| match op {
+                    PaintOp::Text {
+                        rect,
+                        text,
+                        font_size,
+                        ..
+                    } if text.contains(needle) => {
+                        Some((rect.y, *font_size))
+                    }
+                    _ => None,
+                })
+                .expect("text op")
+        };
+
+        let (_doc, root) = lay("<p>base<sup>suptext</sup>tail</p>", 800.0);
+        let ops = paint(&root);
+        let (base_y, base_fs) = find(&ops, "base");
+        let (sup_y, sup_fs) = find(&ops, "suptext");
+        assert!(sup_y < base_y, "sup raised: {sup_y} vs {base_y}");
+        assert!(sup_fs < base_fs, "sup smaller font");
+
+        let (_doc, root) = lay("<p>base<sub>subtext</sub>tail</p>", 800.0);
+        let ops = paint(&root);
+        let (base_y, _) = find(&ops, "base");
+        let (sub_y, sub_fs) = find(&ops, "subtext");
+        assert!(sub_y > base_y, "sub lowered: {sub_y} vs {base_y}");
+        assert!(sub_fs < base_fs, "sub smaller font");
+
+        let (_doc, root) = lay(
+            "<p><ruby>baseword<rt>noteword</rt></ruby></p>",
+            800.0,
+        );
+        let ops = paint(&root);
+        let (_y, base_fs) = find(&ops, "baseword");
+        let (_y, rt_fs) = find(&ops, "noteword");
+        assert!(rt_fs < base_fs, "rt smaller: {rt_fs} vs {base_fs}");
+
+        let (_doc, root) = lay("<p>normal<small>smalltext</small></p>", 800.0);
+        let ops = paint(&root);
+        let (_y, base_fs) = find(&ops, "normal");
+        let (_y, sm_fs) = find(&ops, "smalltext");
+        assert!(sm_fs < base_fs, "small element smaller font");
+    }
+
+    #[test]
     fn stylesheet_specificity_and_order() {
         let (doc, root) = lay(
             "<style>div{width:100px} .w{width:200px} #i{width:300px}</style><div class=\"w\" id=\"i\">x</div><div class=\"w\">y</div>",
