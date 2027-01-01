@@ -100,6 +100,19 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                     r.x, r.y, r.width, r.height, rad, c.r, c.g, c.b, c.a
                 );
             }
+            kimia_layout::PaintOp::Image(r, url) => {
+                let mut esc = String::with_capacity(url.len());
+                for ch in url.chars() {
+                    match ch {
+                        '\\' => esc.push_str("\\\\"),
+                        '\n' => esc.push_str("\\n"),
+                        '\r' => esc.push_str("\\r"),
+                        '\t' => esc.push_str("\\t"),
+                        _ => esc.push(ch),
+                    }
+                }
+                let _ = writeln!(out, "I {:.2} {:.2} {:.2} {:.2} {}", r.x, r.y, r.width, r.height, esc);
+            }
             kimia_layout::PaintOp::Text {
                 rect,
                 text,
@@ -520,6 +533,17 @@ mod tests {
         assert!(text.contains("FF0000"), "fill color missing: {text}");
         assert!(text.lines().any(|l| l.starts_with("T ") && l.contains("Hi")), "text Hi missing: {text}");
         assert!(text.lines().any(|l| l.starts_with("T ") && l.contains("there")), "text there missing");
+        let img = CStr::from_ptr(kimia_layout_paint(
+            CString::new("<img src=\"pic.png\" alt=\"x\">").unwrap().as_ptr(),
+            800.0,
+        ))
+        .to_str()
+        .unwrap()
+        .to_string();
+        assert!(
+            img.lines().any(|l| l.starts_with("I ") && l.contains("pic.png")),
+            "image line missing: {img}"
+        );
         assert!(kimia_layout_paint(cs.as_ptr(), 0.0).is_null(), "zero width must fail");
         assert!(kimia_layout_paint(std::ptr::null(), 800.0).is_null(), "null must fail");
     }

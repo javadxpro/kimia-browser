@@ -119,6 +119,9 @@ pub struct LayoutBox {
     pub text_decoration: u8,
     /// `text-shadow` copies painted under Text fragments.
     pub text_shadow: std::rc::Rc<[TextShadow]>,
+    /// `<img src>` value as written (host resolves and
+    /// decodes; alt text remains the fallback paint).
+    pub image: Option<String>,
     /// Corner radius for background/shadow fills.
     pub border_radius: Length,
     /// `box-shadow` copies painted under the border box.
@@ -183,6 +186,9 @@ pub enum PaintOp {
     Fill(Rect, Color),
     /// Rounded-rect fill (border radius; rx == ry).
     RoundFill(Rect, f64, Color),
+    /// Decoded-image slot (`<img src>`); the URL is as
+    /// written in the page (the host resolves it).
+    Image(Rect, String),
     Text {
         rect: Rect,
         text: String,
@@ -426,6 +432,13 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
                 color: tint(b.color),
                 font_size: b.font_size,
             });
+        }
+        if b.kind == BoxKind::Atomic {
+            if let Some(src) = &b.image {
+                // After the gray fill and alt text above, so
+                // a decoded bitmap covers the placeholder.
+                ops.push(PaintOp::Image(shifted(trect, dx, dy), src.clone()));
+            }
         }
         if b.kind == BoxKind::Text && b.text_decoration != 0 {
             let t = (b.font_size * 0.06).max(1.0);
@@ -1569,6 +1582,7 @@ impl<'a> Ctx<'a> {
             text_shadow: Default::default(),
             box_shadow: style.box_shadow.clone(),
             border_radius: style.border_radius,
+            image: None,
             outline_width: style.outline_width,
             outline_offset: style.outline_offset,
             outline_color: style.outline_color,
@@ -1594,9 +1608,14 @@ impl<'a> Ctx<'a> {
             bx.visual_offset = (vx, vy);
         }
         if atomic.is_some() && tag == "img" {
-            // Image placeholder (the native paint list has no
-            // decoded images yet): alt text paints inside a
-            // light-gray box unless CSS set a background.
+            // Image: the host decodes `src`; alt text paints
+            // inside a light-gray box underneath until a
+            // bitmap is available (or forever, if it fails).
+            bx.image = self
+                .doc
+                .get_attribute(node, "src")
+                .filter(|a| !a.is_empty())
+                .map(|a| a.to_string());
             bx.text = self
                 .doc
                 .get_attribute(node, "alt")
@@ -1669,6 +1688,7 @@ impl<'a> Ctx<'a> {
                     text_decoration: 0,
                     text_shadow: Default::default(),
                     box_shadow: Default::default(),
+                    image: None,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -2603,6 +2623,7 @@ impl<'a> Ctx<'a> {
                                 text_decoration: 0,
                                 text_shadow: Default::default(),
                                 box_shadow: Default::default(),
+                                image: None,
                                 border_radius: Length::Px(0.0),
                                 outline_width: 0.0,
                                 outline_offset: 0.0,
@@ -2983,6 +3004,7 @@ impl<'a> Ctx<'a> {
                             text_decoration: 0,
                             text_shadow: Default::default(),
                             box_shadow: Default::default(),
+                            image: None,
                             border_radius: Length::Px(0.0),
                             outline_width: 0.0,
                             outline_offset: 0.0,
@@ -3631,6 +3653,7 @@ impl<'a> Ctx<'a> {
                         text_decoration: 0,
                         text_shadow: Default::default(),
                         box_shadow: Default::default(),
+                        image: None,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -4566,6 +4589,14 @@ link,
                         } else {
                             None
                         },
+                        image: if is_img {
+                            self.doc
+                                .get_attribute(node, "src")
+                                .filter(|a| !a.is_empty())
+                                .map(|a| a.to_string())
+                        } else {
+                            None
+                        },
                         gray_bg: is_img && st.background.is_none(),
                         background: st.background,
                         link: link.clone(),
@@ -4681,9 +4712,11 @@ enum Atom {
         owner: Option<NodeId>,
         valign: VerticalAlign,
         hidden: bool,
-        /// img alt text for the placeholder (native paint
-        /// has no decoded images yet).
+        /// img alt text for the placeholder (shown until
+        /// the host decodes `image`).
         alt: Option<String>,
+        /// img `src` as written, if any.
+        image: Option<String>,
         /// Draw the light-gray placeholder box behind the
         /// alt text (img without a CSS background).
         gray_bg: bool,
@@ -4936,6 +4969,7 @@ fn emit_line(
                         text_decoration: *text_decoration,
                         text_shadow: text_shadow.clone(),
                         box_shadow: Default::default(),
+                        image: image.clone(),
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -4956,6 +4990,7 @@ fn emit_line(
                     hidden,
                     color,
                     alt,
+                    image,
                     gray_bg,
                     background,
                     font_size,
@@ -4983,6 +5018,7 @@ fn emit_line(
                         text_decoration: 0,
                         text_shadow: Default::default(),
                         box_shadow: Default::default(),
+                        image: None,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -5054,6 +5090,7 @@ fn emit_line(
                     text_decoration: 0,
                     text_shadow: Default::default(),
                     box_shadow: Default::default(),
+                    image: None,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -6154,6 +6191,33 @@ mod tests {
         let os = ops("<div style=\"width:100px;height:50px;background:#ff0000\">x</div>");
         assert!(os.iter().any(|o| matches!(o, PaintOp::Fill(..))), "square: {os:?}");
         assert!(!os.iter().any(|o| matches!(o, PaintOp::RoundFill(..))), "no round: {os:?}");
+    }
+
+    #[test]
+    fn img_src_emits_image_op_over_placeholder() {
+        let ops_of = |html: &str| {
+            let (_, root) = lay(html, 800.0);
+            paint(&root)
+        };
+        // Inline img with src: Image op after alt text.
+        let os = ops_of("<p><img src=\"pic.png\" alt=\"a cat\"></p>");
+        let img_at = os.iter().position(|o| matches!(o, PaintOp::Image(..)));
+        let alt_at = os.iter().position(|o| matches!(o, PaintOp::Text { text, .. } if text == "a cat"));
+        assert!(img_at.is_some(), "image op: {os:?}");
+        assert!(alt_at.is_some() && alt_at < img_at, "alt under image: {os:?}");
+        match &os[img_at.unwrap()] {
+            PaintOp::Image(_, url) => assert_eq!(url, "pic.png"),
+            _ => unreachable!(),
+        }
+        // No src: no Image op (placeholder only).
+        let os = ops_of("<p><img alt=\"a cat\"></p>");
+        assert!(!os.iter().any(|o| matches!(o, PaintOp::Image(..))), "no src: {os:?}");
+        // Block-level img also carries the src.
+        let os = ops_of("<div><img src=\"big.jpg\" style=\"display:block\"></div>");
+        assert!(
+            os.iter().any(|o| matches!(o, PaintOp::Image(_, u) if u == "big.jpg")),
+            "block img: {os:?}"
+        );
     }
 
     #[test]
