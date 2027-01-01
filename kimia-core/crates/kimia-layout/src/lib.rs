@@ -127,6 +127,10 @@ pub struct LayoutBox {
     pub image_fit: u8,
     /// `background-size` code for `background_image` paint.
     pub background_fit: u8,
+    /// `transform: scale()` factors (paint only).
+    pub transform_scale: (f64, f64),
+    /// `transform: rotate()` degrees (paint only).
+    pub transform_rotate: f64,
     /// `linear-gradient` background, if any.
     pub background_gradient: Option<Gradient>,
     /// `background-image` URL as written (host resolves
@@ -206,6 +210,10 @@ pub enum PaintOp {
     /// stroke width). Emitted instead of the four strips
     /// when radius > 0 and no edges are suppressed.
     RoundStroke(Rect, f64, f64, Color),
+    /// Scale/rotate about a point (CSS px, in the
+    /// already-offset paint space), wrapped in
+    /// Save/Restore by the emitter.
+    Transform { cx: f64, cy: f64, sx: f64, sy: f64, deg: f64 },
     /// Decoded-image slot (`<img src>` or a
     /// `background-image`); the URL is as written in the
     /// page (the host resolves it). Fit: 0 fill, 1
@@ -328,11 +336,26 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
     let a8 = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
     let tint = |c: Color| Color { a: a8, ..c };
     let (dx, dy) = (dx + b.visual_offset.0, dy + b.visual_offset.1);
+    let transformed =
+        b.transform_scale != (1.0, 1.0) || b.transform_rotate != 0.0;
+    if transformed {
+        ops.push(PaintOp::Save);
+        ops.push(PaintOp::Transform {
+            cx: b.rect.x + dx + b.rect.width / 2.0,
+            cy: b.rect.y + dy + b.rect.height / 2.0,
+            sx: b.transform_scale.0,
+            sy: b.transform_scale.1,
+            deg: b.transform_rotate,
+        });
+    }
     if b.hidden {
         // visibility:hidden — no background/border/text of its
         // own, but children may be visible again.
         for child in &b.children {
             paint_into(child, ops, alpha, dx, dy);
+        }
+        if transformed {
+            ops.push(PaintOp::Restore);
         }
         return;
     }
@@ -541,6 +564,9 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
         for child in &b.children {
             paint_into(child, ops, alpha, dx, dy);
         }
+    }
+    if transformed {
+        ops.push(PaintOp::Restore);
     }
 }
 
@@ -1737,6 +1763,8 @@ impl<'a> Ctx<'a> {
             outline_width: style.outline_width,
             outline_offset: style.outline_offset,
             outline_color: style.outline_color,
+            transform_scale: (style.transform_scale_x, style.transform_scale_y),
+            transform_rotate: style.transform_rotate_deg,
             background_gradient: style.background_gradient.clone(),
             background_image: style.background_image.clone(),
             image_fit: style.object_fit,
@@ -1856,6 +1884,8 @@ impl<'a> Ctx<'a> {
                     font_italic: false,
                     background_image: None,
                     image_fit: 0,
+                    transform_scale: (1.0, 1.0),
+                    transform_rotate: 0.0,
                     background_gradient: None,
                     background_fit: 0,
                     border_radius: Length::Px(0.0),
@@ -2797,6 +2827,8 @@ impl<'a> Ctx<'a> {
                                 font_italic: false,
                                 background_image: None,
                                 image_fit: 0,
+                                transform_scale: (1.0, 1.0),
+                                transform_rotate: 0.0,
                                 background_gradient: None,
                                 background_fit: 0,
                                 border_radius: Length::Px(0.0),
@@ -3184,6 +3216,8 @@ impl<'a> Ctx<'a> {
                             font_italic: false,
                             background_image: None,
                             image_fit: 0,
+                            transform_scale: (1.0, 1.0),
+                            transform_rotate: 0.0,
                             background_gradient: None,
                             background_fit: 0,
                             border_radius: Length::Px(0.0),
@@ -3839,6 +3873,8 @@ impl<'a> Ctx<'a> {
                         font_italic: false,
                         background_image: None,
                         image_fit: 0,
+                        transform_scale: (1.0, 1.0),
+                        transform_rotate: 0.0,
                         background_gradient: None,
                         background_fit: 0,
                         border_radius: Length::Px(0.0),
@@ -5181,6 +5217,8 @@ fn emit_line(
                         image: None,
                         background_image: None,
                         image_fit: 0,
+                        transform_scale: (1.0, 1.0),
+                        transform_rotate: 0.0,
                         background_gradient: None,
                         background_fit: 0,
                         border_radius: Length::Px(0.0),
@@ -5240,6 +5278,8 @@ fn emit_line(
                         image_fit: *image_fit,
                         font_weight: *font_weight,
                         font_italic: *font_italic,
+                        transform_scale: (1.0, 1.0),
+                        transform_rotate: 0.0,
                         background_gradient: None,
                         background_image: None,
                         background_fit: 0,
@@ -5319,6 +5359,8 @@ fn emit_line(
                     font_italic: false,
                     background_image: None,
                     image_fit: 0,
+                    transform_scale: (1.0, 1.0),
+                    transform_rotate: 0.0,
                     background_gradient: None,
                     background_fit: 0,
                     border_radius: Length::Px(0.0),
@@ -6613,6 +6655,48 @@ mod tests {
             os.iter().any(|o| matches!(o, PaintOp::Image(_, u, _) if u == "thumb.jpg")),
             "video poster: {os:?}"
         );
+    }
+
+    #[test]
+    fn transform_scale_rotate_wrap_paint() {
+        let forms = |html: &str| -> Vec<(f64, f64, f64, f64, f64)> {
+            let (_, root) = lay(html, 800.0);
+            paint(&root)
+                .iter()
+                .filter_map(|op| match op {
+                    PaintOp::Transform { cx, cy, sx, sy, deg } => {
+                        Some((*cx, *cy, *sx, *sy, *deg))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // scale(2): one transform about the div center.
+        let (doc, root) = lay(
+            "<div style=\"width:100px;height:50px;margin:10px;transform:scale(2)\">x</div>",
+            800.0,
+        );
+        let fs = forms("<div style=\"width:100px;height:50px;margin:10px;transform:scale(2)\">x</div>");
+        assert_eq!(fs.len(), 1, "scale forms: {fs:?}");
+        let divs = named(&doc, &root, "div");
+        assert!(close(fs[0].2, 2.0) && close(fs[0].3, 2.0), "scale factors: {fs:?}");
+        assert!(
+            close(fs[0].0, divs[0].rect.x + 50.0) && close(fs[0].1, divs[0].rect.y + 25.0),
+            "center: {fs:?} box {:?}",
+            divs[0].rect
+        );
+        // Save/Restore balance around the transform.
+        let os = paint(&root);
+        let saves = os.iter().filter(|o| matches!(o, PaintOp::Save)).count();
+        let restores = os.iter().filter(|o| matches!(o, PaintOp::Restore)).count();
+        assert_eq!(saves, restores, "balanced: saves={saves} restores={restores}");
+        // rotate + non-uniform scale.
+        let fs = forms("<div style=\"width:10px;height:10px;transform:rotate(90deg) scale(2, 0.5)\">x</div>");
+        assert_eq!(fs.len(), 1);
+        assert!(close(fs[0].4, 90.0), "rotate: {fs:?}");
+        assert!(close(fs[0].2, 2.0) && close(fs[0].3, 0.5), "scale xy: {fs:?}");
+        // No transform -> no op.
+        assert!(forms("<div style=\"width:10px;height:10px\">x</div>").is_empty());
     }
 
     #[test]

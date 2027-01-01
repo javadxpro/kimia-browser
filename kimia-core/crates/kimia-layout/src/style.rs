@@ -435,6 +435,11 @@ pub struct ComputedStyle {
     pub content: Option<String>,
     /// `transform: translate(...)` components (visual only;
     /// other transform functions are ignored). Not inherited.
+    /// `transform: scale()` factors (visual only).
+    pub transform_scale_x: f64,
+    pub transform_scale_y: f64,
+    /// `transform: rotate()` angle in degrees (visual).
+    pub transform_rotate_deg: f64,
     pub translate_x: Vec<Length>,
     pub translate_y: Vec<Length>,
     pub overflow_hidden: bool,
@@ -538,6 +543,9 @@ impl ComputedStyle {
             grid_auto_flow_dense: false,
             custom_props: Rc::new(Vec::new()),
             content: None,
+            transform_scale_x: 1.0,
+            transform_scale_y: 1.0,
+            transform_rotate_deg: 0.0,
             translate_x: Vec::new(),
             translate_y: Vec::new(),
             overflow_hidden: false,
@@ -673,6 +681,9 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         grid_auto_flow_dense: false,
         custom_props: parent.custom_props.clone(),
         content: None,
+        transform_scale_x: 1.0,
+        transform_scale_y: 1.0,
+        transform_rotate_deg: 0.0,
         translate_x: Vec::new(),
         translate_y: Vec::new(),
         overflow_hidden: false,
@@ -2929,9 +2940,15 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             }
         }
         "transform" => {
-            // Only translations are modeled (visual offset);
-            // other functions are skipped. Percentages
-            // resolve against the border box at layout time.
+            // Translations become the visual offset;
+            // scale/rotate paint around the border-box
+            // center. Percentages for translate resolve
+            // against the border box at layout time. A
+            // transform declaration replaces scale/rotate
+            // from earlier declarations.
+            style.transform_scale_x = 1.0;
+            style.transform_scale_y = 1.0;
+            style.transform_rotate_deg = 0.0;
             let mut rest = value.trim();
             while let Some(open) = rest.find('(') {
                 let fname = rest[..open].trim().to_ascii_lowercase();
@@ -2960,6 +2977,40 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     "translatey" => {
                         if let Some(y) = lens.pop() {
                             style.translate_y.push(y);
+                        }
+                    }
+                    "scale" | "scalex" | "scaley" => {
+                        let num = |a: &str| -> Option<f64> {
+                            let a = a.trim();
+                            if let Some(p) = a.strip_suffix('%') {
+                                p.parse::<f64>().ok().map(|n| n / 100.0)
+                            } else {
+                                a.parse::<f64>().ok()
+                            }
+                        };
+                        let parts: Vec<&str> = args.split(',').collect();
+                        if fname == "scalex" {
+                            if let Some(v) = parts.first().and_then(|a| num(a)) {
+                                style.transform_scale_x *= v;
+                            }
+                        } else if fname == "scaley" {
+                            if let Some(v) = parts.first().and_then(|a| num(a)) {
+                                style.transform_scale_y *= v;
+                            }
+                        } else {
+                            if let Some(v) = parts.first().and_then(|a| num(a)) {
+                                style.transform_scale_x *= v;
+                                style.transform_scale_y *= if parts.len() > 1 {
+                                    parts[1].trim().parse::<f64>().unwrap_or(1.0)
+                                } else {
+                                    v
+                                };
+                            }
+                        }
+                    }
+                    "rotate" => {
+                        if let Some(a) = parse_gradient_angle(args.trim()) {
+                            style.transform_rotate_deg += a;
                         }
                     }
                     _ => {}

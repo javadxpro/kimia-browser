@@ -136,6 +136,13 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                 out.push_str(&line);
                 out.push('\n');
             }
+            kimia_layout::PaintOp::Transform { cx, cy, sx, sy, deg } => {
+                let _ = writeln!(
+                    out,
+                    "X {:.2} {:.2} {:.2} {:.2} {:.2}",
+                    cx, cy, sx, sy, deg
+                );
+            }
             kimia_layout::PaintOp::Text {
                 rect,
                 text,
