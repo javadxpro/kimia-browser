@@ -5152,7 +5152,6 @@ fn emit_line(
                         font_weight: *font_weight,
                         font_italic: *font_italic,
                         background_image: None,
-                        image_fit: 0,
                         background_fit: 0,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
