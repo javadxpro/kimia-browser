@@ -4360,6 +4360,106 @@ impl<'a> Ctx<'a> {
         if col_w < 1.0 {
             return None;
         }
+        // Partition children into column-flow segments split
+        // by `column-span: all` spanners. A definite container
+        // height with spanners keeps the single-column
+        // fallback (not modeled).
+        enum Seg {
+            Cols(Vec<NodeId>),
+            Span(NodeId),
+        }
+        let mut segs: Vec<Seg> = vec![Seg::Cols(Vec::new())];
+        let mut has_spanner = false;
+        for child in self.doc.node(node).children.clone() {
+            let spanner = match self.doc.node(child).kind.clone() {
+                NodeKind::Element { .. } => {
+                    let cs = self.style_of(child, style);
+                    cs.column_span_all
+                        && !matches!(
+                            cs.display,
+                            Display::None
+                                | Display::Inline
+                                | Display::InlineBlock
+                                | Display::InlineFlex
+                        )
+                }
+                _ => false,
+            };
+            if spanner {
+                has_spanner = true;
+                segs.push(Seg::Span(child));
+                segs.push(Seg::Cols(Vec::new()));
+            } else if let Some(Seg::Cols(kids)) = segs.last_mut() {
+                kids.push(child);
+            }
+        }
+        if has_spanner && definite_h.is_some() {
+            return None;
+        }
+        if has_spanner {
+            // Each segment balances independently (starting
+            // below the previous segment/spanner); spanners
+            // lay out at the full content width. Margins at
+            // segment boundaries do not collapse (subset).
+            let mut boxes: Vec<LayoutBox> = Vec::new();
+            let mut seg_top = content_y;
+            let mut first_seg = true;
+            for seg in &segs {
+                match seg {
+                    Seg::Cols(kids) => {
+                        if kids.is_empty() {
+                            continue;
+                        }
+                        let (mut seg_boxes, seg_h, _) = self.layout_children_kids(
+                            node,
+                            style,
+                            content_x,
+                            seg_top,
+                            col_w,
+                            collapse_top && first_seg,
+                            false,
+                            bfc,
+                            ambient_floats,
+                            None,
+                            kids.clone(),
+                        );
+                        first_seg = false;
+                        if seg_boxes.is_empty() || seg_h <= 0.0 {
+                            boxes.append(&mut seg_boxes);
+                            continue;
+                        }
+                        let col_h = (seg_h / n as f64).ceil().max(1.0);
+                        let mut cur_col = 0usize;
+                        let mut bottoms: Vec<f64> = Vec::new();
+                        for b in &mut seg_boxes {
+                            place(b, seg_top, col_h, col_w, gap, &mut cur_col, &mut bottoms);
+                        }
+                        let used = bottoms.iter().copied().fold(0.0f64, f64::max);
+                        boxes.append(&mut seg_boxes);
+                        seg_top += used;
+                    }
+                    Seg::Span(kid) => {
+                        let (mut span_boxes, span_h, _) = self.layout_children_kids(
+                            node,
+                            style,
+                            content_x,
+                            seg_top,
+                            content_w,
+                            false,
+                            false,
+                            bfc,
+                            ambient_floats,
+                            None,
+                            vec![*kid],
+                        );
+                        first_seg = false;
+                        boxes.append(&mut span_boxes);
+                        seg_top += span_h;
+                    }
+                }
+            }
+            return Some((boxes, seg_top - content_y, (n as u16, col_w, gap)));
+        }
         let (mut boxes, total_h, _) = self.layout_children(
             node,
             style,
@@ -4447,6 +4547,36 @@ impl<'a> Ctx<'a> {
         ambient_floats: &[FloatRect],
         cb_height: Option<f64>,
     ) -> (Vec<LayoutBox>, f64, Option<f64>) {
+        let child_ids: Vec<NodeId> = self.doc.node(node).children.clone();
+        self.layout_children_kids(
+            node,
+            style,
+            content_x,
+            content_top,
+            content_w,
+            collapse_top,
+            collapse_bottom,
+            include_floats,
+            ambient_floats,
+            cb_height,
+            child_ids,
+        )
+    }
+
+    fn layout_children_kids(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        content_x: f64,
+        content_top: f64,
+        content_w: f64,
+        collapse_top: bool,
+        collapse_bottom: bool,
+        include_floats: bool,
+        ambient_floats: &[FloatRect],
+        cb_height: Option<f64>,
+        child_ids: Vec<NodeId>,
+    ) -> (Vec<LayoutBox>, f64, Option<f64>) {
         let mut boxes: Vec<LayoutBox> = Vec::new();
         // Counter scope: values visible entering these
         // children are restored when they finish, so a reset
@@ -4493,7 +4623,6 @@ impl<'a> Ctx<'a> {
             };
         }
 
-        let child_ids: Vec<NodeId> = self.doc.node(node).children.clone();
         // A closed <details> renders only its first <summary>
         // child; everything else is skipped.
         let details_closed = self.doc.element_name(node) == Some("details")
@@ -6397,6 +6526,52 @@ mod tests {
         all_texts(&root, &mut texts);
         assert!(texts.contains("[2]first"), "4-2=2: {texts}");
         assert!(texts.contains("[0]second"), "2-2=0: {texts}");
+    }
+
+    #[test]
+    fn multicol_spanner_spans_all_columns() {
+        let many = "aaaa ".repeat(24);
+        let html = format!(
+            "<div style=\"width:400px;column-count:2;column-gap:16px\">{}<h2 style=\"column-span:all\">spanwords here</h2>{}</div>",
+            many, many
+        );
+        let (doc, root) = lay(&html, 800.0);
+        let h2 = named(&doc, &root, "h2");
+        assert_eq!(h2.len(), 1);
+        assert!(
+            h2[0].rect.width > 380.0,
+            "spanner spans full width: {}",
+            h2[0].rect.width
+        );
+        // The spanner sits below the first balanced segment,
+        // and post-spanner text flows back in the first column.
+        let ops = paint(&root);
+        let text_op = |needle: &str| -> (f64, f64) {
+            ops.iter()
+                .find_map(|op| match op {
+                    PaintOp::Text { rect, text, .. } if text.contains(needle) => {
+                        Some((rect.x, rect.y))
+                    }
+                    _ => None,
+                })
+                .expect("text op")
+        };
+        let (_first_x, first_y) = text_op("aaaa");
+        let (_span_x, span_y) = text_op("spanwords");
+        assert!(span_y > first_y + 10.0, "spanner below first segment");
+        let after = ops.iter().filter_map(|op| match op {
+            PaintOp::Text { rect, text, .. } if text.contains("aaaa") && rect.y > span_y + 5.0 => {
+                Some(rect.x)
+            }
+            _ => None,
+        });
+        let mut found_col1 = false;
+        for x in after {
+            if x < 208.0 {
+                found_col1 = true;
+            }
+        }
+        assert!(found_col1, "post-spanner text returns to column 1");
     }
 
     #[test]

@@ -513,6 +513,9 @@ pub struct ComputedStyle {
     pub counter_reset: Vec<(String, i64)>,
     /// `counter-increment` (name, delta) pairs, in order.
     pub counter_increment: Vec<(String, i64)>,
+    /// `column-span: all` — this box spans every column of a
+    /// multi-column container instead of flowing into one.
+    pub column_span_all: bool,
     pub justify_items: AlignItems,
     pub justify_self: AlignItems,
     pub align_content: JustifyContent,
@@ -608,6 +611,7 @@ impl ComputedStyle {
             grid_area_name: None,
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),
+            column_span_all: false,
             grid_template_rows: Vec::new(),
             grid_col_start: None,
             grid_col_span: 1,
@@ -742,6 +746,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
             grid_area_name: None,
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),
+            column_span_all: false,
         grid_template_rows: Vec::new(),
         grid_col_start: None,
         grid_col_span: 1,
@@ -3242,6 +3247,10 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
                 rest = rest[open + close + 1..].trim_start();
             }
+        }
+        "column-span" => {
+            style.column_span_all =
+                value.trim().eq_ignore_ascii_case("all");
         }
         "counter-reset" => {
             style.counter_reset = parse_counter_list(value, 0);
