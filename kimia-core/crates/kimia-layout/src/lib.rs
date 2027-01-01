@@ -43,7 +43,7 @@ pub mod style;
 
 pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
-    FloatSide, JustifyContent, Length, Position, TrackSize,
+    FloatSide, JustifyContent, Length, Position, TrackSize, VerticalAlign,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
