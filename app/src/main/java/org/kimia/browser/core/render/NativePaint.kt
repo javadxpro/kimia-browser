@@ -201,10 +201,11 @@ object NativePaintParser {
     private fun argb(hex: String): Int {
         val s = hex.trim()
         return if (s.length >= 8) {
-            // RRGGBBAA -> ARGB
-            val v = s.toInt(16)
-            val a = v and 0xFF
-            (a shl 24) or (v ushr 8)
+            // RRGGBBAA -> ARGB. Parse as Long: 8-digit values
+            // exceed the signed Int range.
+            val v = s.toLong(16)
+            val a = (v and 0xFF).toInt()
+            (a shl 24) or ((v ushr 8).toInt())
         } else {
             (0xFF shl 24) or s.toInt(16)
         }
