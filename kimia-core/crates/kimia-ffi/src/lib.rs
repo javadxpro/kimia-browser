@@ -72,8 +72,8 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
             kimia_layout::PaintOp::Fill(r, c) => {
                 let _ = writeln!(
                     out,
-                    "F {:.2} {:.2} {:.2} {:.2} {:02X}{:02X}{:02X}",
-                    r.x, r.y, r.width, r.height, c.r, c.g, c.b
+                    "F {:.2} {:.2} {:.2} {:.2} {:02X}{:02X}{:02X}{:02X}",
+                    r.x, r.y, r.width, r.height, c.r, c.g, c.b, c.a
                 );
             }
             kimia_layout::PaintOp::Text {
@@ -94,8 +94,8 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                 }
                 let _ = writeln!(
                     out,
-                    "T {:.2} {:.2} {:.2} {:02X}{:02X}{:02X} {}",
-                    rect.x, rect.y, font_size, color.r, color.g, color.b, esc
+                    "T {:.2} {:.2} {:.2} {:02X}{:02X}{:02X}{:02X} {}",
+                    rect.x, rect.y, font_size, color.r, color.g, color.b, color.a, esc
                 );
             }
         }

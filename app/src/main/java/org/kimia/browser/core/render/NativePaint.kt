@@ -199,8 +199,15 @@ object NativePaintParser {
     }
 
     private fun argb(hex: String): Int {
-        val rgb = hex.trim().toInt(16)
-        return (0xFF shl 24) or rgb
+        val s = hex.trim()
+        return if (s.length >= 8) {
+            // RRGGBBAA -> ARGB
+            val v = s.toInt(16)
+            val a = v and 0xFF
+            (a shl 24) or (v ushr 8)
+        } else {
+            (0xFF shl 24) or s.toInt(16)
+        }
     }
 }
 

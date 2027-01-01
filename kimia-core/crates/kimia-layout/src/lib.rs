@@ -107,6 +107,9 @@ pub struct LayoutBox {
     /// `overflow: hidden` — paint clips descendants to the
     /// padding box. Never set on generated boxes.
     pub clip: bool,
+    /// Opacity of this box's group; paint multiplies it down
+    /// the tree (approximation of spec group opacity).
+    pub opacity: f64,
     pub background: Option<Color>,
     pub color: Color,
     pub font_size: f64,
@@ -210,45 +213,50 @@ pub fn layout_document(doc: &Document, viewport_width: f64) -> LayoutBox {
 /// then text, depth-first in document order).
 pub fn paint(root: &LayoutBox) -> Vec<PaintOp> {
     let mut ops = Vec::new();
-    paint_into(root, &mut ops);
+    paint_into(root, &mut ops, 1.0);
     ops
 }
 
-fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>) {
+fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64) {
+    // opacity acts on the whole group: accumulate down the
+    // tree and stamp the resulting alpha on every primitive.
+    let alpha = alpha * b.opacity.clamp(0.0, 1.0);
+    let a8 = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let tint = |c: Color| Color { a: a8, ..c };
     if b.hidden {
         // visibility:hidden — no background/border/text of its
         // own, but children may be visible again.
         for child in &b.children {
-            paint_into(child, ops);
+            paint_into(child, ops, alpha);
         }
         return;
     }
     if let Some(bg) = b.background {
-        ops.push(PaintOp::Fill(b.rect, bg));
+        ops.push(PaintOp::Fill(b.rect, tint(bg)));
     }
     let bw = b.border_width;
     if bw > 0.0 {
         let (x, y, w, h) = (b.rect.x, b.rect.y, b.rect.width, b.rect.height);
         let inner_h = (h - 2.0 * bw).max(0.0);
         if b.suppress_edges & 8 == 0 {
-            ops.push(PaintOp::Fill(Rect { x, y, width: w, height: bw }, b.border_color));
+            ops.push(PaintOp::Fill(Rect { x, y, width: w, height: bw }, tint(b.border_color));
         }
         if b.suppress_edges & 2 == 0 {
             ops.push(PaintOp::Fill(
                 Rect { x, y: y + h - bw, width: w, height: bw },
-                b.border_color,
+                tint(b.border_color),
             ));
         }
         if b.suppress_edges & 4 == 0 {
             ops.push(PaintOp::Fill(
                 Rect { x, y: y + bw, width: bw, height: inner_h },
-                b.border_color,
+                tint(b.border_color),
             ));
         }
         if b.suppress_edges & 1 == 0 {
             ops.push(PaintOp::Fill(
                 Rect { x: x + w - bw, y: y + bw, width: bw, height: inner_h },
-                b.border_color,
+                tint(b.border_color),
             ));
         }
     }
@@ -257,7 +265,7 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>) {
             ops.push(PaintOp::Text {
                 rect: b.rect,
                 text: text.clone(),
-                color: b.color,
+                color: tint(b.color),
                 font_size: b.font_size,
             });
         }
@@ -274,12 +282,12 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>) {
             height: (b.rect.height - 2.0 * bw).max(0.0),
         }));
         for child in &b.children {
-            paint_into(child, ops);
+            paint_into(child, ops, alpha);
         }
         ops.push(PaintOp::Restore);
     } else {
         for child in &b.children {
-            paint_into(child, ops);
+            paint_into(child, ops, alpha);
         }
     }
 }
@@ -1242,6 +1250,7 @@ impl<'a> Ctx<'a> {
             hidden: style.visibility_hidden,
             baseline: content_baseline.map(|b| border + pad[0] + b),
             clip: style.overflow_hidden,
+            opacity: style.opacity,
             border_color: style.border_color,
             background: style.background,
             color: style.color,
@@ -1289,6 +1298,7 @@ impl<'a> Ctx<'a> {
                     hidden: style.visibility_hidden,
                     baseline: None,
                     clip: false,
+                    opacity: 1.0,
                     border_color: Color::BLACK,
                     background: None,
                     color: style.color,
@@ -2138,6 +2148,7 @@ impl<'a> Ctx<'a> {
                                 hidden: false,
                                 baseline: None,
                                 clip: false,
+                                opacity: 1.0,
                                 border_color: Color::BLACK,
                                 background: None,
                                 color: style.color,
@@ -2469,6 +2480,7 @@ impl<'a> Ctx<'a> {
                             hidden: false,
                             baseline: None,
                             clip: false,
+                            opacity: 1.0,
                             border_color: Color::BLACK,
                             background: None,
                             color: style.color,
@@ -3095,6 +3107,7 @@ impl<'a> Ctx<'a> {
                         hidden: false,
                         baseline: None,
                         clip: false,
+                        opacity: 1.0,
                         border_color: Color::BLACK,
                         background: None,
                         color: style.color,
@@ -4197,6 +4210,7 @@ fn emit_line(
                         hidden: *hidden,
                         baseline: None,
                         clip: false,
+                        opacity: 1.0,
                         border_color: Color::BLACK,
                         background: None,
                         color: *color,
@@ -4228,6 +4242,7 @@ fn emit_line(
                         hidden: *hidden,
                         baseline: None,
                         clip: false,
+                        opacity: 1.0,
                         border_color: Color::BLACK,
                         background: None,
                         color: Color::BLACK,
@@ -4280,6 +4295,7 @@ fn emit_line(
                     hidden: false,
                     baseline: None,
                     clip: false,
+                    opacity: 1.0,
                     border_color: Color::BLACK,
                     background: None,
                     color: Color::BLACK,
@@ -6031,6 +6047,44 @@ mod tests {
         let ts = texts(&paint(&root));
         assert!(ts.iter().any(|t| t.chars().count() == 20), "visible overflow: {ts:?}");
         assert!(!ts.contains(&"\u{2026}".to_string()), "no ellipsis: {ts:?}");
+    }
+
+    #[test]
+    fn opacity_accumulates_as_group_alpha() {
+        let (_, root) = lay(
+            "<div style=\"opacity: 0.5; background: #ff0000\">x</div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Fill(_, c) if c.r == 255 && c.a == 128)),
+            "bg alpha: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Text { color, .. } if color.a == 128)),
+            "text alpha: {ops:?}"
+        );
+        // Nested groups multiply: 0.5 * 0.5 = 0.25 -> 64.
+        let (_, root) = lay(
+            "<div style=\"opacity: 0.5\"><div style=\"opacity: 0.5; background: #00ff00\">y</div></div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Fill(_, c) if c.g == 255 && c.a == 64)),
+            "nested alpha: {ops:?}"
+        );
+        // Default is fully opaque.
+        let (_, root) = lay("<div style=\"background: #ff0000\">z</div>", 800.0);
+        let ops = paint(&root);
+        assert!(
+            ops.iter().all(|op| match op {
+                PaintOp::Fill(_, c) => c.a == 255,
+                PaintOp::Text { color, .. } => color.a == 255,
+                _ => true,
+            }),
+            "default opaque: {ops:?}"
+        );
     }
 
     #[test]
