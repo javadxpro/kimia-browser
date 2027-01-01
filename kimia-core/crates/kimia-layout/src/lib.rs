@@ -2030,6 +2030,7 @@ impl<'a> Ctx<'a> {
                                 content_y,
                                 ambient_floats,
                                 definite_h,
+                                true,
                             );
                             self.abs_rollback(&snap);
                             h
@@ -2119,6 +2120,7 @@ impl<'a> Ctx<'a> {
                                 line_y + item.mt,
                                 ambient_floats,
                                 definite_h,
+                                true,
                             );
                             LayoutBox {
                                 node,
@@ -2266,6 +2268,7 @@ impl<'a> Ctx<'a> {
                         content_y,
                         ambient_floats,
                         definite_h,
+                        true,
                     );
                     self.abs_rollback(&snap);
                     h
@@ -2448,6 +2451,7 @@ impl<'a> Ctx<'a> {
                             y + item.mt,
                             ambient_floats,
                             definite_h,
+                            true,
                         );
                         LayoutBox {
                             node,
@@ -2962,6 +2966,7 @@ impl<'a> Ctx<'a> {
                         content_y,
                         ambient_floats,
                         definite_h,
+                        true,
                     );
                     self.abs_rollback(&snap);
                     h
@@ -3072,6 +3077,7 @@ impl<'a> Ctx<'a> {
                         my + it.mt,
                         ambient_floats,
                         definite_h,
+                        true,
                     );
                     LayoutBox {
                         node,
@@ -3162,6 +3168,7 @@ impl<'a> Ctx<'a> {
                         cursor,
                         &floats,
                         cb_height,
+                        first,
                     );
                     last_baseline = rb.map(|b| (run_top - content_top) + b);
                     cursor += h;
@@ -3449,6 +3456,7 @@ impl<'a> Ctx<'a> {
         top: f64,
         floats: &[FloatRect],
         cb_height: Option<f64>,
+        indent_first: bool,
     ) -> (Vec<LayoutBox>, f64, Option<f64>) {
         let mut atoms: Vec<Atom> = Vec::new();
         let mut pending_space = false;
@@ -3511,6 +3519,19 @@ impl<'a> Ctx<'a> {
         // Baseline of the last emitted line, offset from `top`.
         let mut last_base: Option<f64> = None;
         let (mut lx, mut lw) = bounds(line_top, container_lh);
+        if indent_first {
+            // text-indent: shift the first line box (a
+            // negative indent shifts it left), shrinking the
+            // width available to it by the same amount.
+            let ind = parent_style
+                .text_indent
+                .resolve(parent_style.font_size, Some(width))
+                .unwrap_or(0.0);
+            if ind != 0.0 {
+                lx += ind;
+                lw = (lw - ind).max(0.0);
+            }
+        }
         let mut pen = lx;
         for atom in atoms {
             match atom {
@@ -5788,6 +5809,46 @@ mod tests {
             _ => None,
         }).expect("b op");
         assert!(close(b_x, 47.2), "word-spacing b x {b_x}");
+    }
+
+    #[test]
+    fn text_indent_first_line_only() {
+        let word_x = |ops: &[PaintOp], word: &str| -> f64 {
+            ops.iter()
+                .find_map(|op| match op {
+                    PaintOp::Text { rect, text, .. } if text == word => Some(rect.x),
+                    _ => None,
+                })
+                .unwrap_or(-1.0)
+        };
+        // 30px indent in a 100px box: line 1 starts at 8+30;
+        // "aaaa bbbb" no longer fits (38.4+9.6+38.4 > 70), so
+        // "bbbb" wraps to an unindented second line at x=8.
+        let (_, root) = lay(
+            "<div style=\"width: 100px; text-indent: 30px\">aaaa bbbb cccc</div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(close(word_x(&ops, "aaaa"), 38.0), "aaaa x {}", word_x(&ops, "aaaa"));
+        assert!(close(word_x(&ops, "bbbb"), 8.0), "bbbb x {}", word_x(&ops, "bbbb"));
+
+        // Percentage indent resolves against the containing
+        // block width (25% of 200 = 50 -> x 58).
+        let (_, root) = lay(
+            "<div style=\"width: 200px; text-indent: 25%\">x</div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(close(word_x(&ops, "x"), 58.0), "pct indent x {}", word_x(&ops, "x"));
+
+        // A preceding block child consumes the first-line
+        // indent: the later run starts flush.
+        let (_, root) = lay(
+            "<div style=\"text-indent: 40px\"><p>block</p>tail</div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(close(word_x(&ops, "tail"), 8.0), "tail x {}", word_x(&ops, "tail"));
     }
 
     #[test]
