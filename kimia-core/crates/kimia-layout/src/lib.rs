@@ -1951,6 +1951,20 @@ impl<'a> Ctx<'a> {
                     }
                     _ => self.run_preferred_width(&item.run, style, content_w),
                 };
+                // min/max-width clamp the flex base size
+                // (limits are in box-sizing space).
+                if let Some(fs) = &item.style {
+                    let ex = item.pad_h + 2.0 * item.border;
+                    let mn = fs
+                        .min_width
+                        .resolve(fs.font_size, Some(content_w))
+                        .map(|v| bb_content(v, ex, fs.box_sizing_border));
+                    let mx = fs
+                        .max_width
+                        .resolve(fs.font_size, Some(content_w))
+                        .map(|v| bb_content(v, ex, fs.box_sizing_border));
+                    item.base = clamp_len(item.base, mn, mx);
+                }
             }
             let outer = |it: &Item| it.base + it.pad_h + 2.0 * it.border + it.ml + it.mr;
 
@@ -2293,6 +2307,18 @@ impl<'a> Ctx<'a> {
                     h
                 }
             };
+            if let Some(fs) = &item.style {
+                let ex = item.pad_v + 2.0 * item.border;
+                let mn = fs
+                    .min_height
+                    .resolve(fs.font_size, definite_h)
+                    .map(|v| bb_content(v, ex, fs.box_sizing_border));
+                let mx = fs
+                    .max_height
+                    .resolve(fs.font_size, definite_h)
+                    .map(|v| bb_content(v, ex, fs.box_sizing_border));
+                item.base = clamp_len(item.base, mn, mx);
+            }
         }
         let outer_h = |it: &Item| it.base + it.pad_v + 2.0 * it.border + it.mt + it.mb;
         let n = items.len();
@@ -6129,6 +6155,28 @@ mod tests {
         let (doc, root) = lay("<div style=\"height: 50px; aspect-ratio: 2\"></div>", 800.0);
         let d = named(&doc, &root, "div")[0];
         assert!(close(d.rect.width, 784.0) && close(d.rect.height, 50.0), "fill width: {d:?}");
+    }
+
+    #[test]
+    fn flex_base_clamped_by_min_max() {
+        // min-width 90 widens each 60px basis, so the third
+        // item wraps to a second line in a 200px container.
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-wrap: wrap; width: 200px\"><div style=\"width: 60px; min-width: 90px; background: #ff0000\">a</div><div style=\"width: 60px; min-width: 90px\">b</div><div style=\"width: 60px; min-width: 90px\">c</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.width, 90.0), "item1 w {}", divs[1].rect.width);
+        assert!(close(divs[3].rect.width, 90.0), "item3 w {}", divs[3].rect.width);
+        assert!(divs[3].rect.y > divs[1].rect.y + 1.0, "item3 wrapped: y {} vs {}", divs[3].rect.y, divs[1].rect.y);
+
+        // Column direction: min-height clamps the base.
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-direction: column; height: 200px\"><div style=\"height: 50px; min-height: 120px\">a</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.height, 120.0), "col min-height {}", divs[1].rect.height);
     }
 
     #[test]
