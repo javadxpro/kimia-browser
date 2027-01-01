@@ -169,7 +169,11 @@ class WebHost(
         if (nativeEngineEnabled()) {
             val sv = scroll ?: ScrollView(context).also { sview ->
                 val inner = NativePaintView(context)
-                inner.linkClickHandler = { href ->
+                inner.linkClickHandler = { href, x, y ->
+                    if (href == "kimia-details") {
+                        toggleDetailsAt(tab.id, wv, x, y)
+                        return@linkClickHandler
+                    }
                     val resolved = resolveNativeLink(tab.id, href)
                     if (resolved != null) {
                         val cur = currentUrl(tab.id) ?: ""
@@ -236,6 +240,25 @@ class WebHost(
      * fragment: re-reads the page HTML, asks the Rust core
      * for the target's CSS-px Y, and scrolls to it.
      */
+    /**
+     * Flips the <details> whose <summary> sits at CSS content
+     * coords ([x], [y]) by toggling it in the live WebView DOM,
+     * then re-renders natively so the new open state shows.
+     */
+    private fun toggleDetailsAt(tabId: String, wv: WebView, x: Float, y: Float) {
+        val px = String.format(java.util.Locale.US, "%.1f", x)
+        val py = String.format(java.util.Locale.US, "%.1f", y)
+        val js = "(function(){var e=document.elementFromPoint($px-window.scrollX,$py-window.scrollY);" +
+            "var s=e&&e.closest?e.closest('summary'):null;" +
+            "if(s&&s.parentElement&&s.parentElement.tagName==='DETAILS'){" +
+            "s.parentElement.open=!s.parentElement.open;return '1'}return '0'})()"
+        wv.evaluateJavascript(js) { result ->
+            if (result != null && result.contains("1")) {
+                refreshNativeRender(tabId)
+            }
+        }
+    }
+
     private fun scrollNativeToFragment(tabId: String, fragment: String) {
         val view = nativeViews[tabId] ?: return
         val wv = webViews[tabId] ?: return

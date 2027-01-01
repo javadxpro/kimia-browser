@@ -855,7 +855,7 @@ class NativePaintView @JvmOverloads constructor(
                 ) {
                     linkAt(event.x, event.y)?.let { url ->
                         performClick()
-                        linkClickHandler?.invoke(url)
+                        linkClickHandler?.invoke(url, event.x / scale, event.y / scale)
                         return true
                     }
                 }
