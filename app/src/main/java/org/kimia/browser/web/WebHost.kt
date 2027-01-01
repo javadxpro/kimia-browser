@@ -195,8 +195,14 @@ class WebHost(
         runCatching {
             wv.evaluateJavascript("document.documentElement.outerHTML") { value ->
                 val html = NativePaintParser.decodeJsString(value) ?: return@evaluateJavascript
-                val width = if (view.width > 0) view.width.toFloat()
-                    else context.resources.displayMetrics.widthPixels.toFloat()
+                // Rust layout works in CSS px: divide the device
+                // viewport by density * text-zoom so the native
+                // render matches the WebView's own scaling.
+                val metrics = context.resources.displayMetrics
+                view.zoomFactor = currentSettings.textZoomPercent / 100f
+                val scale = metrics.density * view.zoomFactor
+                val width = (if (view.width > 0) view.width.toFloat()
+                    else metrics.widthPixels.toFloat()) / scale
                 val app = KimiaApplication.from(context)
                 app.appScope.launch {
                     val payload = KimiaCore.layoutPaintList(html, width.toDouble())

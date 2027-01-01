@@ -258,6 +258,21 @@ class NativePaintView @JvmOverloads constructor(
     /** Invoked with the (unresolved) href when a link is tapped. */
     var linkClickHandler: ((String) -> Unit)? = null
 
+    /**
+     * Extra zoom on top of the display density (the user's
+     * text-zoom preference / 100), applied to both drawing and
+     * hit-testing so CSS px stay CSS px for the Rust layout.
+     */
+    var zoomFactor: Float = 1f
+        set(value) {
+            field = value.coerceIn(0.5f, 3f)
+            requestLayout()
+            invalidate()
+        }
+
+    private val scale: Float
+        get() = context.resources.displayMetrics.density * zoomFactor
+
     init {
         isClickable = true
     }
@@ -283,7 +298,7 @@ class NativePaintView @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = resolveSize(suggestedMinimumWidth, widthMeasureSpec)
         val h = resolveSize(
-            maxOf(contentHeightPx.toInt(), suggestedMinimumHeight),
+            maxOf((contentHeightPx * scale).toInt(), suggestedMinimumHeight),
             heightMeasureSpec,
         )
         setMeasuredDimension(w, h)
@@ -292,6 +307,7 @@ class NativePaintView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         val saveCount = canvas.save()
         try {
+            canvas.scale(scale, scale)
         for (op in ops) {
             when (op) {
                 PaintCommand.Save -> canvas.save()
@@ -361,11 +377,14 @@ class NativePaintView @JvmOverloads constructor(
         return true
     }
 
-    /** Topmost (last-painted) link containing the point, if any. */
+    /** Topmost (last-painted) link containing the point, if any.
+     *  Coordinates are device px (touch space); converted here. */
     fun linkAt(x: Float, y: Float): String? {
+        val lx = x / scale
+        val ly = y / scale
         for (i in links.indices.reversed()) {
             val l = links[i]
-            if (x >= l.x && x < l.x + l.width && y >= l.y && y < l.y + l.height) {
+            if (lx >= l.x && lx < l.x + l.width && ly >= l.y && ly < l.y + l.height) {
                 return l.url
             }
         }
