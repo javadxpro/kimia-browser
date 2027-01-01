@@ -151,6 +151,15 @@ pub enum WhiteSpace {
     PreLine,
 }
 
+/// `text-transform` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TextTransform {
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
 /// `list-style-type` values (subset).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ListStyleType {
@@ -223,6 +232,9 @@ pub struct ComputedStyle {
     pub list_item: bool,
     /// `box-sizing: border-box` (not inherited).
     pub box_sizing_border: bool,
+    pub text_transform: TextTransform,
+    pub letter_spacing: Length,
+    pub word_spacing: Length,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -283,6 +295,9 @@ impl ComputedStyle {
             list_style_type: ListStyleType::Disc,
             list_item: false,
             box_sizing_border: false,
+            text_transform: TextTransform::None,
+            letter_spacing: Length::Auto,
+            word_spacing: Length::Auto,
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -330,7 +345,23 @@ impl ComputedStyle {
 
     /// Character advance width in our text metric (0.6 em).
     pub fn char_width(&self) -> f64 {
-        self.font_size * 0.6
+        // Advance of one character, including letter-spacing
+        // (applied after every character, per spec).
+        let ls = self
+            .letter_spacing
+            .resolve(self.font_size, Some(self.font_size))
+            .unwrap_or(0.0);
+        (self.font_size * 0.6 + ls).max(0.0)
+    }
+
+    /// Advance of a space character (character advance plus
+    /// word-spacing).
+    pub fn space_width(&self) -> f64 {
+        let ws = self
+            .word_spacing
+            .resolve(self.font_size, Some(self.font_size))
+            .unwrap_or(0.0);
+        (self.char_width() + ws).max(0.0)
     }
 }
 
@@ -361,6 +392,9 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         list_style_type: parent.list_style_type,
         list_item: false,
         box_sizing_border: false,
+        text_transform: parent.text_transform,
+        letter_spacing: parent.letter_spacing,
+        word_spacing: parent.word_spacing,
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -1590,6 +1624,29 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     style.list_style_type = t;
                     break;
                 }
+            }
+        }
+        "text-transform" => {
+            style.text_transform = match value.trim().to_ascii_lowercase().as_str() {
+                "uppercase" => TextTransform::Uppercase,
+                "lowercase" => TextTransform::Lowercase,
+                "capitalize" => TextTransform::Capitalize,
+                "none" => TextTransform::None,
+                _ => style.text_transform,
+            };
+        }
+        "letter-spacing" => {
+            if value.trim().eq_ignore_ascii_case("normal") {
+                style.letter_spacing = Length::Auto;
+            } else if let Some(l) = parse_length(value) {
+                style.letter_spacing = l;
+            }
+        }
+        "word-spacing" => {
+            if value.trim().eq_ignore_ascii_case("normal") {
+                style.word_spacing = Length::Auto;
+            } else if let Some(l) = parse_length(value) {
+                style.word_spacing = l;
             }
         }
         "box-sizing" => {

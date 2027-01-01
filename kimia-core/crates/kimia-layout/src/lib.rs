@@ -43,8 +43,8 @@ pub mod style;
 
 pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
-    FloatSide, JustifyContent, Length, ListStyleType, Position, TextAlign, TrackSize,
-    VerticalAlign, WhiteSpace,
+    FloatSide, JustifyContent, Length, ListStyleType, Position, TextAlign, TextTransform,
+    TrackSize, VerticalAlign, WhiteSpace,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -3644,7 +3644,7 @@ impl<'a> Ctx<'a> {
                                         } else {
                                             for _ in 0..spaces {
                                                 out.push(Atom::Space {
-                                                    width: parent_style.char_width(),
+                                                    width: parent_style.space_width(),
                                                     owner,
                                                 });
                                             }
@@ -3660,7 +3660,7 @@ impl<'a> Ctx<'a> {
                             } else if spaces > 0 && !first {
                                 for _ in 0..spaces {
                                     out.push(Atom::Space {
-                                        width: parent_style.char_width(),
+                                        width: parent_style.space_width(),
                                         owner,
                                     });
                                 }
@@ -3691,7 +3691,7 @@ impl<'a> Ctx<'a> {
                             } else {
                                 if pending && word.is_empty() {
                                     out.push(Atom::Space {
-                                        width: parent_style.char_width(),
+                                        width: parent_style.space_width(),
                                         owner,
                                     });
                                     pending = false;
@@ -3718,7 +3718,7 @@ impl<'a> Ctx<'a> {
                         } else {
                             if *space_pending && word.is_empty() {
                                 out.push(Atom::Space {
-                                    width: parent_style.char_width(),
+                                    width: parent_style.space_width(),
                                     owner,
                                 });
                                 *space_pending = false;
@@ -3747,7 +3747,7 @@ impl<'a> Ctx<'a> {
                 if is_atomic_tag(&tag) {
                     if *space_pending {
                         out.push(Atom::Space {
-                            width: parent_style.char_width(),
+                            width: parent_style.space_width(),
                             owner,
                         });
                         *space_pending = false;
@@ -3767,7 +3767,7 @@ impl<'a> Ctx<'a> {
                 if matches!(st.display, Display::InlineBlock | Display::InlineFlex) {
                     if *space_pending {
                         out.push(Atom::Space {
-                            width: parent_style.char_width(),
+                            width: parent_style.space_width(),
                             owner,
                         });
                         *space_pending = false;
@@ -4169,7 +4169,37 @@ fn emit_line(
     above
 }
 
+/// Applies `text-transform` to a text run. Capitalize
+/// uppercases the first alphanumeric of each word and leaves
+/// the rest untouched (it does not lowercase).
+fn apply_text_transform(text: &str, tt: TextTransform) -> String {
+    match tt {
+        TextTransform::None => text.to_string(),
+        TextTransform::Uppercase => text.to_uppercase(),
+        TextTransform::Lowercase => text.to_lowercase(),
+        TextTransform::Capitalize => {
+            let mut out = String::with_capacity(text.len());
+            let mut word_start = true;
+            for c in text.chars() {
+                if c.is_alphanumeric() {
+                    if word_start {
+                        out.extend(c.to_uppercase());
+                    } else {
+                        out.push(c);
+                    }
+                    word_start = false;
+                } else {
+                    out.push(c);
+                    word_start = true;
+                }
+            }
+            out
+        }
+    }
+}
+
 fn make_word(text: String, style: &ComputedStyle, owner: Option<NodeId>) -> Atom {
+    let text = apply_text_transform(&text, style.text_transform);
     Atom::Word {
         width: text.chars().count() as f64 * style.char_width(),
         text,
@@ -5712,6 +5742,52 @@ mod tests {
         );
         let divs = named(&doc, &root, "div");
         assert!(close(divs[1].rect.width, 60.0), "grid bb item width {}", divs[1].rect.width);
+    }
+
+    #[test]
+    fn text_transform_and_spacing() {
+        let text_of = |ops: &[PaintOp]| -> Vec<String> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (_, root) = lay("<p style=\"text-transform: uppercase\">hello World</p>", 800.0);
+        let texts = text_of(&paint(&root));
+        assert!(texts.contains(&"HELLO".to_string()), "upper: {texts:?}");
+        assert!(texts.contains(&"WORLD".to_string()), "upper: {texts:?}");
+
+        let (_, root) = lay("<p style=\"text-transform: capitalize\">hello world</p>", 800.0);
+        let texts = text_of(&paint(&root));
+        assert!(texts.contains(&"Hello".to_string()), "cap: {texts:?}");
+        assert!(texts.contains(&"World".to_string()), "cap: {texts:?}");
+
+        let (_, root) = lay("<p style=\"text-transform: lowercase\">ABC Def</p>", 800.0);
+        let texts = text_of(&paint(&root));
+        assert!(texts.contains(&"abc".to_string()), "lower: {texts:?}");
+        assert!(texts.contains(&"def".to_string()), "lower: {texts:?}");
+
+        // letter-spacing 10px: char advance 9.6 + 10 = 19.6;
+        // "ab" ends at 8 + 39.2, space 19.6, so "cd" starts 66.8.
+        let (_, root) = lay("<p style=\"letter-spacing: 10px\">ab cd</p>", 800.0);
+        let ops = paint(&root);
+        let cd_x = ops.iter().find_map(|op| match op {
+            PaintOp::Text { rect, text, .. } if text == "cd" => Some(rect.x),
+            _ => None,
+        }).expect("cd op");
+        assert!(close(cd_x, 66.8), "letter-spacing cd x {cd_x}");
+
+        // word-spacing 20px: space advance 9.6 + 20 = 29.6;
+        // "b" starts at 8 + 9.6 + 29.6 = 47.2.
+        let (_, root) = lay("<p style=\"word-spacing: 20px\">a b</p>", 800.0);
+        let ops = paint(&root);
+        let b_x = ops.iter().find_map(|op| match op {
+            PaintOp::Text { rect, text, .. } if text == "b" => Some(rect.x),
+            _ => None,
+        }).expect("b op");
+        assert!(close(b_x, 47.2), "word-spacing b x {b_x}");
     }
 
     #[test]
