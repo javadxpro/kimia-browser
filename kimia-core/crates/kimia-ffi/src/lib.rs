@@ -123,9 +123,9 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
             } => {
                 // Font field encodes size[:weight[:i]] so
                 // older parsers still read the leading size.
-                let font_field = if *weight == 400 && !*italic {
+                let font_field = if weight == 400 && !italic {
                     format!("{:.2}", font_size)
-                } else if *italic {
+                } else if italic {
                     format!("{:.2}:{}:i", font_size, weight)
                 } else {
                     format!("{:.2}:{}", font_size, weight)
