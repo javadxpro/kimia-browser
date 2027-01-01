@@ -2091,6 +2091,26 @@ impl<'a> Ctx<'a> {
                 stamp_link(&mut bx, &href);
             }
         }
+        if tag == "summary" {
+            // The first <summary> of a <details> stamps a
+            // toggle marker the host view flips open/closed
+            // on tap (real links inside keep their own href:
+            // stamp_link never overwrites).
+            let is_first_summary = self.doc.node(node).parent.map_or(false, |p| {
+                self.doc.element_name(p) == Some("details")
+                    && self
+                        .doc
+                        .node(p)
+                        .children
+                        .iter()
+                        .copied()
+                        .find(|&c| self.doc.element_name(c) == Some("summary"))
+                        == Some(node)
+            });
+            if is_first_summary {
+                stamp_link(&mut bx, "kimia-details");
+            }
+        }
         if positioned {
             // Place collected absolutely-positioned descendants
             // against this box's padding box (before any relative
@@ -6662,6 +6682,29 @@ mod tests {
             legends[0].rect.width > 600.0,
             "legend fills the fieldset content width: {}",
             legends[0].rect.width
+        );
+    }
+
+    #[test]
+    fn first_summary_stamps_details_toggle_marker() {
+        let count = |html: &str| {
+            let (_doc, root) = lay(html, 800.0);
+            paint(&root)
+                .iter()
+                .filter(|op| matches!(op, PaintOp::Link(_, u) if u == "kimia-details"))
+                .count()
+        };
+        assert!(count("<details><summary>mysummary</summary><p>bodywords</p></details>") >= 1);
+        assert!(count("<details open><summary>mysummary</summary><p>bodywords</p></details>") >= 1);
+        assert_eq!(
+            count("<div><summary>orphan</summary></div>"),
+            0,
+            "summary outside details gets no marker"
+        );
+        assert_eq!(
+            count("<details open><summary>firstone</summary><summary>secondone</summary></details>"),
+            1,
+            "only the first summary toggles (one text fragment each)"
         );
     }
 
