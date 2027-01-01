@@ -99,6 +99,10 @@ pub struct LayoutBox {
     /// `visibility: hidden` — takes layout space but paints
     /// nothing; children may override back to visible.
     pub hidden: bool,
+    /// Baseline offset from the border-box top (baseline of
+    /// the last in-flow line box), for aligning inline-blocks
+    /// by their content baseline. None = no line boxes.
+    pub baseline: Option<f64>,
     pub background: Option<Color>,
     pub color: Color,
     pub font_size: f64,
@@ -993,10 +997,11 @@ impl<'a> Ctx<'a> {
         if positioned {
             self.abs_push();
         }
-        let (children, auto_h) = if let Some(grid) = &table_grid {
-            self.layout_table_rows(content_x, content_y, content_w, grid)
+        let (children, auto_h, content_baseline) = if let Some(grid) = &table_grid {
+            let (b, h) = self.layout_table_rows(content_x, content_y, content_w, grid);
+            (b, h, None)
         } else if style.display == Display::Grid {
-            self.layout_grid(
+            let (b, h) = self.layout_grid(
                 node,
                 style,
                 content_x,
@@ -1004,9 +1009,10 @@ impl<'a> Ctx<'a> {
                 content_w,
                 definite_h,
                 ambient_floats,
-            )
+            );
+            (b, h, None)
         } else if matches!(style.display, Display::Flex | Display::InlineFlex) {
-            self.layout_flex(
+            let (b, h) = self.layout_flex(
                 node,
                 style,
                 content_x,
@@ -1014,7 +1020,8 @@ impl<'a> Ctx<'a> {
                 content_w,
                 definite_h,
                 ambient_floats,
-            )
+            );
+            (b, h, None)
         } else {
             self.layout_children(
                 node,
@@ -1053,6 +1060,7 @@ impl<'a> Ctx<'a> {
             border_width: border,
             suppress_edges: 0,
             hidden: style.visibility_hidden,
+            baseline: content_baseline.map(|b| border + pad[0] + b),
             border_color: style.border_color,
             background: style.background,
             color: style.color,
@@ -1772,7 +1780,7 @@ impl<'a> Ctx<'a> {
                             )
                         }
                         _ => {
-                            let (children, h) = self.layout_inline_run(
+                            let (children, h, _) = self.layout_inline_run(
                                 &item.run,
                                 node,
                                 style,
@@ -1796,6 +1804,7 @@ impl<'a> Ctx<'a> {
                                 border_width: 0.0,
                                 suppress_edges: 0,
                                 hidden: false,
+                                baseline: None,
                                 border_color: Color::BLACK,
                                 background: None,
                                 color: style.color,
@@ -1915,7 +1924,7 @@ impl<'a> Ctx<'a> {
                 }
                 _ => {
                     let snap = self.abs_snapshot();
-                    let (_, h) = self.layout_inline_run(
+                    let (_, h, _) = self.layout_inline_run(
                         &item.run,
                         node,
                         style,
@@ -2074,7 +2083,7 @@ impl<'a> Ctx<'a> {
                         )
                     }
                     _ => {
-                        let (children, h) = self.layout_inline_run(
+                        let (children, h, _) = self.layout_inline_run(
                             &item.run,
                             node,
                             style,
@@ -2098,6 +2107,7 @@ impl<'a> Ctx<'a> {
                             border_width: 0.0,
                             suppress_edges: 0,
                             hidden: false,
+                            baseline: None,
                             border_color: Color::BLACK,
                             background: None,
                             color: style.color,
@@ -2535,7 +2545,7 @@ impl<'a> Ctx<'a> {
                 }
                 _ => {
                     let snap = self.abs_snapshot();
-                    let (_, h) = self.layout_inline_run(
+                    let (_, h, _) = self.layout_inline_run(
                         &it.run,
                         node,
                         style,
@@ -2645,7 +2655,7 @@ impl<'a> Ctx<'a> {
                     )
                 }
                 _ => {
-                    let (children, h) = self.layout_inline_run(
+                    let (children, h, _) = self.layout_inline_run(
                         &it.run,
                         node,
                         style,
@@ -2669,6 +2679,7 @@ impl<'a> Ctx<'a> {
                         border_width: 0.0,
                         suppress_edges: 0,
                         hidden: false,
+                        baseline: None,
                         border_color: Color::BLACK,
                         background: None,
                         color: style.color,
@@ -2711,9 +2722,12 @@ impl<'a> Ctx<'a> {
         include_floats: bool,
         ambient_floats: &[FloatRect],
         cb_height: Option<f64>,
-    ) -> (Vec<LayoutBox>, f64) {
+    ) -> (Vec<LayoutBox>, f64, Option<f64>) {
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut cursor = content_top;
+        // Baseline of the last in-flow line box, offset from
+        // content_top (propagated for inline-block alignment).
+        let mut last_baseline: Option<f64> = None;
         // Effective bottom margin of the previous in-flow block
         // sibling (already collapsed through its own descendants).
         let mut prev_bottom = 0.0f64;
@@ -2729,7 +2743,8 @@ impl<'a> Ctx<'a> {
                 if !run.is_empty() && !self.run_is_whitespace_only(&run) {
                     cursor += prev_bottom;
                     prev_bottom = 0.0;
-                    let (mut inline_boxes, h) = self.layout_inline_run(
+                    let run_top = cursor;
+                    let (mut inline_boxes, h, rb) = self.layout_inline_run(
                         &run,
                         node,
                         style,
@@ -2739,6 +2754,7 @@ impl<'a> Ctx<'a> {
                         &floats,
                         cb_height,
                     );
+                    last_baseline = rb.map(|b| (run_top - content_top) + b);
                     cursor += h;
                     boxes.append(&mut inline_boxes);
                     first = false;
@@ -2833,6 +2849,8 @@ impl<'a> Ctx<'a> {
                                 cb_height,
                             );
                             cursor = child_top + b.rect.height;
+                            last_baseline =
+                                b.baseline.map(|bb| (b.rect.y - content_top) + bb);
                             prev_bottom =
                                 self.eff_bottom_margin(child, &cs, content_w, cb_height);
                             first = false;
@@ -2854,7 +2872,7 @@ impl<'a> Ctx<'a> {
                 content_h = content_h.max(f.y1 - content_top);
             }
         }
-        (boxes, content_h)
+        (boxes, content_h, last_baseline)
     }
 
     /// Lays out a floated box: shrink-to-fit width (when auto),
@@ -3022,7 +3040,7 @@ impl<'a> Ctx<'a> {
         top: f64,
         floats: &[FloatRect],
         cb_height: Option<f64>,
-    ) -> (Vec<LayoutBox>, f64) {
+    ) -> (Vec<LayoutBox>, f64, Option<f64>) {
         let mut atoms: Vec<Atom> = Vec::new();
         let mut pending_space = false;
         for &item in items {
@@ -3081,13 +3099,16 @@ impl<'a> Ctx<'a> {
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut line: Vec<(Atom, f64)> = Vec::new();
         let mut line_top = top;
+        // Baseline of the last emitted line, offset from `top`.
+        let mut last_base: Option<f64> = None;
         let (mut lx, mut lw) = bounds(line_top, container_lh);
         let mut pen = lx;
         for atom in atoms {
             match atom {
                 Atom::Break { line_height: blh } => {
                     let (off, extra) = align_params(&line, lx, lw, true);
-                    emit_line(
+                    let lt0 = line_top;
+                    let ab = emit_line(
                         &line,
                         &mut boxes,
                         &mut line_top,
@@ -3097,6 +3118,9 @@ impl<'a> Ctx<'a> {
                         extra,
                         container_node,
                     );
+                    if !line.is_empty() {
+                        last_base = Some((lt0 - top) + ab);
+                    }
                     line.clear();
                     let b = bounds(line_top, container_lh.max(blh));
                     lx = b.0;
@@ -3115,7 +3139,8 @@ impl<'a> Ctx<'a> {
                     let aw = solid.width();
                     if !line.is_empty() && !no_wrap && pen + aw > lx + lw {
                         let (off, extra) = align_params(&line, lx, lw, false);
-                        emit_line(
+                        let lt0 = line_top;
+                        let ab = emit_line(
                             &line,
                             &mut boxes,
                             &mut line_top,
@@ -3125,6 +3150,7 @@ impl<'a> Ctx<'a> {
                             extra,
                             container_node,
                         );
+                        last_base = Some((lt0 - top) + ab);
                         line.clear();
                         let b = bounds(line_top, container_lh);
                         lx = b.0;
@@ -3137,7 +3163,8 @@ impl<'a> Ctx<'a> {
             }
         }
         let (off, extra) = align_params(&line, lx, lw, true);
-        emit_line(
+        let lt0 = line_top;
+        let ab = emit_line(
                             &line,
                             &mut boxes,
                             &mut line_top,
@@ -3147,7 +3174,10 @@ impl<'a> Ctx<'a> {
                             extra,
                             container_node,
                         );
-        (boxes, line_top - top)
+        if !line.is_empty() {
+            last_base = Some((lt0 - top) + ab);
+        }
+        (boxes, line_top - top, last_base)
     }
 
     fn flatten(
@@ -3360,12 +3390,16 @@ impl<'a> Ctx<'a> {
                         bx.rect.width + margin[1] + margin[3],
                         bx.rect.height + margin[0] + margin[2],
                     );
+                    // Content baseline (from the margin-box
+                    // top) for spec baseline alignment.
+                    let baseline = bx.baseline.map(|b| b + margin[0]);
                     out.push(Atom::InlineBlock {
                         width: w,
                         height: h,
                         margin,
                         owner,
                         valign: st.vertical_align,
+                        baseline,
                         bx,
                     });
                     return;
@@ -3413,6 +3447,7 @@ enum Atom {
         margin: [f64; 4],
         owner: Option<NodeId>,
         valign: VerticalAlign,
+        baseline: Option<f64>,
         bx: LayoutBox,
     },
     Break {
@@ -3462,7 +3497,7 @@ fn emit_line(
     start_offset: f64,
     justify_extra: f64,
     container_node: NodeId,
-) {
+) -> f64 {
     // Vertical alignment (subset): line box height is the
     // space needed above plus below a shared baseline. Atoms
     // with descent-0 metrics: a baseline-aligned atom's
@@ -3480,9 +3515,14 @@ fn emit_line(
         font: f64,
         lh: f64,
         cfont: f64,
+        baseline_off: Option<f64>,
     ) -> Option<(f64, f64)> {
         match va {
-            VerticalAlign::Baseline => Some((h, 0.0)),
+            VerticalAlign::Baseline => Some(match baseline_off {
+                // Inline-block: baseline of its last line box.
+                Some(b) => (b, h - b),
+                None => (h, 0.0),
+            }),
             VerticalAlign::Middle => {
                 Some((h / 2.0 + 0.25 * font, h / 2.0 - 0.25 * font))
             }
@@ -3503,36 +3543,39 @@ fn emit_line(
             VerticalAlign::Top | VerticalAlign::Bottom => None,
         }
     }
-    let metrics = |atom: &Atom| -> (f64, f64, f64) {
-        // (height, font size, line height)
+    let metrics = |atom: &Atom| -> (f64, f64, f64, Option<f64>) {
+        // (height, font size, line height, content baseline)
         match atom {
             Atom::Word {
                 line_height,
                 font_size,
                 ..
-            } => (*line_height, *font_size, *line_height),
+            } => (*line_height, *font_size, *line_height, None),
             Atom::Atomic {
                 height,
                 font_size,
                 ..
-            } => (*height, *font_size, font_size * 1.2),
-            Atom::InlineBlock { height, bx, .. } => {
-                (*height, bx.font_size, bx.font_size * 1.2)
-            }
-            _ => (0.0, 0.0, 0.0),
+            } => (*height, *font_size, font_size * 1.2, None),
+            Atom::InlineBlock {
+                height,
+                bx,
+                baseline,
+                ..
+            } => (*height, bx.font_size, bx.font_size * 1.2, *baseline),
+            _ => (0.0, 0.0, 0.0, None),
         }
     };
     let mut above = container_line_height;
     let mut below = 0.0f64;
     for (atom, _) in line {
-        let (h, font, lh) = metrics(atom);
-        if let Some((a, b)) = offsets(atom.valign(), h, font, lh, container_font) {
+        let (h, font, lh, boff) = metrics(atom);
+        if let Some((a, b)) = offsets(atom.valign(), h, font, lh, container_font, boff) {
             above = above.max(a.max(0.0));
             below = below.max(b.max(0.0));
         }
     }
     for (atom, _) in line {
-        let (h, _, _) = metrics(atom);
+        let (h, _, _, _) = metrics(atom);
         match atom.valign() {
             VerticalAlign::Top => {
                 let cur = above + below;
@@ -3553,8 +3596,8 @@ fn emit_line(
     let lt = *line_top;
     let baseline_y = lt + above;
     let atom_top = |atom: &Atom| -> f64 {
-        let (h, font, lh) = metrics(atom);
-        match offsets(atom.valign(), h, font, lh, container_font) {
+        let (h, font, lh, boff) = metrics(atom);
+        match offsets(atom.valign(), h, font, lh, container_font, boff) {
             Some((a, _)) => baseline_y - a,
             None => match atom.valign() {
                 VerticalAlign::Top => lt,
@@ -3617,6 +3660,7 @@ fn emit_line(
                         border_width: 0.0,
                         suppress_edges: 0,
                         hidden: *hidden,
+                        baseline: None,
                         border_color: Color::BLACK,
                         background: None,
                         color: *color,
@@ -3646,6 +3690,7 @@ fn emit_line(
                         border_width: 0.0,
                         suppress_edges: 0,
                         hidden: *hidden,
+                        baseline: None,
                         border_color: Color::BLACK,
                         background: None,
                         color: Color::BLACK,
@@ -3696,6 +3741,7 @@ fn emit_line(
                     border_width: 0.0,
                     suppress_edges: 0,
                     hidden: false,
+                    baseline: None,
                     border_color: Color::BLACK,
                     background: None,
                     color: Color::BLACK,
@@ -3708,6 +3754,7 @@ fn emit_line(
         }
     }
     *line_top += height;
+    above
 }
 
 fn make_word(text: String, style: &ComputedStyle, owner: Option<NodeId>) -> Atom {
@@ -4993,6 +5040,28 @@ mod tests {
         );
         let img = named(&doc, &root, "img")[0];
         assert!(close(img.rect.width, 200.0), "clamped w {}", img.rect.width);
+    }
+
+    #[test]
+    fn inline_block_aligns_by_content_baseline() {
+        // Inside the inline-block, "b" is sub: the line baseline
+        // sits 20px from its top (height 24). The outer line must
+        // align by that baseline, not the box bottom: the
+        // inline-block drops 4px and the line grows to 28.
+        let (doc, root) = lay(
+            "<div style=\"font-size: 20px\">x<span style=\"display: inline-block\">a<span style=\"vertical-align: sub\">b</span></span>y</div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let spans = named(&doc, &root, "span");
+        assert!(close(spans[0].rect.y, 12.0), "ib y {}", spans[0].rect.y);
+        assert!(close(div.rect.height, 28.0), "div h {}", div.rect.height);
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        let x = frags.iter().find(|f| f.text.as_deref() == Some("x")).unwrap();
+        let y = frags.iter().find(|f| f.text.as_deref() == Some("y")).unwrap();
+        assert!(close(x.rect.y, 8.0) && close(y.rect.y, 8.0),
+            "x y {} y y {}", x.rect.y, y.rect.y);
     }
 
     #[test]
