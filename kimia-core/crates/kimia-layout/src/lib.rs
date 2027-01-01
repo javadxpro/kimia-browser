@@ -1050,7 +1050,7 @@ impl<'a> Ctx<'a> {
                     *space_pending = false;
                 }
                 let cur_cjk = is_cjk(c);
-                if pst.word_break != WordBreak::KeepAll && !word.is_empty() && cur_cjk != prev_cjk
+                if pst.word_break != WordBreak::KeepAll && !word.is_empty() && (cur_cjk || prev_cjk)
                 {
                     out.push(make_word(std::mem::take(&mut word), &pst, owner));
                 }
@@ -4114,7 +4114,7 @@ impl<'a> Ctx<'a> {
                             let cur_cjk = is_cjk(c);
                             if parent_style.word_break != WordBreak::KeepAll
                                 && !word.is_empty()
-                                && cur_cjk != prev_cjk
+                                && (cur_cjk || prev_cjk)
                             {
                                 out.push(make_word(
                                     std::mem::take(&mut word),
