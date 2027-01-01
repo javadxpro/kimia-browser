@@ -5564,33 +5564,48 @@ mod tests {
             }
             None
         }
-        // Baseline (unshifted) text position in the same geometry.
-        let (doc, root) = lay(
-            "<table><tr><td>d</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
-            800.0,
-        );
-        let tds = named(&doc, &root, "td");
-        let (base_y, frag_h) = find_text(&tds[0], "d").unwrap();
-        let inner_bottom =
-            tds[0].rect.y + tds[0].rect.height - tds[0].border_width - tds[0].padding[2];
-        let slack = inner_bottom - (base_y + frag_h);
-        assert!(slack > 10.0, "cell stretched: {:?} base_y {base_y}", tds[0].rect);
-        // Middle: content shifts down by half the slack.
+        fn inner(b: &LayoutBox) -> (f64, f64) {
+            (
+                b.rect.y + b.border_width + b.padding[0],
+                b.rect.y + b.rect.height - b.border_width - b.padding[2],
+            )
+        }
+        // Tall neighbor stretches the row; the short cell's line
+        // is centered (horizontal gaps above/below equal). Note
+        // the fragment height itself varies with the inherited
+        // vertical-align, so assert on gaps, not absolutes.
         let (doc, root) = lay(
             "<table><tr><td style=\"vertical-align:middle\">m</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
             800.0,
         );
         let tds = named(&doc, &root, "td");
-        let (my, _) = find_text(&tds[0], "m").unwrap();
-        assert!(close(my - base_y, slack / 2.0), "middle shift {} vs {}", my - base_y, slack / 2.0);
-        // Bottom: content shifts by the full slack.
+        let (my, mh) = find_text(&tds[0], "m").unwrap();
+        let (itop, ibot) = inner(&tds[0]);
+        assert!(ibot - itop > mh + 10.0, "cell stretched: {:?}", tds[0].rect);
+        assert!(
+            close(my - itop, ibot - (my + mh)),
+            "middle centered: top gap {} bottom gap {}",
+            my - itop,
+            ibot - (my + mh)
+        );
+        // Bottom: fragment bottom flush with the inner bottom.
         let (doc, root) = lay(
             "<table><tr><td style=\"vertical-align:bottom\">b</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
             800.0,
         );
         let tds = named(&doc, &root, "td");
-        let (by, _) = find_text(&tds[0], "b").unwrap();
-        assert!(close(by - base_y, slack), "bottom shift {} vs {slack}", by - base_y);
+        let (by, bh) = find_text(&tds[0], "b").unwrap();
+        let (_, ibot) = inner(&tds[0]);
+        assert!(close(by + bh, ibot), "bottom flush: {} vs {ibot}", by + bh);
+        // Default: fragment at the inner top (no shift).
+        let (doc, root) = lay(
+            "<table><tr><td>d</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
+            800.0,
+        );
+        let tds = named(&doc, &root, "td");
+        let (dy, _) = find_text(&tds[0], "d").unwrap();
+        let (itop, _) = inner(&tds[0]);
+        assert!(close(dy, itop), "default top: {dy} vs {itop}");
     }
 
     #[test]
