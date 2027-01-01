@@ -157,6 +157,11 @@ pub enum TrackSize {
     Length(Length),
     Fr(f64),
     Auto,
+    /// `repeat(auto-fill/auto-fit, <length>)`: expanded at
+    /// layout time against the container size.
+    AutoRepeatLength(Length),
+    /// `repeat(auto-fill/auto-fit, minmax(<min>, <fr>fr))`.
+    AutoRepeatMinMax { min: Length, fr: f64 },
 }
 
 /// CSS `float` values (subset).
@@ -1143,6 +1148,12 @@ fn split_tracks(value: &str) -> Vec<String> {
     out
 }
 
+/// Minimum of a lone `minmax(min, ...)` track, if present.
+fn minmax_min(value: &str) -> Option<Length> {
+    let inner = value.trim().strip_prefix("minmax(")?.strip_suffix(')')?;
+    parse_length(inner.split(',').next()?.trim())
+}
+
 fn parse_track_list(value: &str) -> Vec<TrackSize> {
     let mut out = Vec::new();
     for tok in split_tracks(&value.to_ascii_lowercase()) {
@@ -1158,7 +1169,25 @@ fn parse_track_list(value: &str) -> Vec<TrackSize> {
                 None => continue,
             };
             if count_s == "auto-fill" || count_s == "auto-fit" {
-                out.push(TrackSize::Auto);
+                // Expanded at layout time (needs the container
+                // size); only a lone length/minmax-fr track is
+                // supported, anything else degrades to auto.
+                let pattern = parse_track_list(rest);
+                match pattern.as_slice() {
+                    [TrackSize::Length(l)] => {
+                        out.push(TrackSize::AutoRepeatLength(*l));
+                    }
+                    [TrackSize::Fr(f)] => {
+                        match minmax_min(rest) {
+                            Some(min) => out.push(TrackSize::AutoRepeatMinMax {
+                                min,
+                                fr: *f,
+                            }),
+                            None => out.push(TrackSize::Fr(*f)),
+                        }
+                    }
+                    _ => out.push(TrackSize::Auto),
+                }
                 continue;
             }
             let Ok(n) = count_s.parse::<usize>() else {

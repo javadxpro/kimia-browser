@@ -2404,8 +2404,55 @@ impl<'a> Ctx<'a> {
         let gap_col = style.gap[1].resolve(style.font_size, Some(content_w)).unwrap_or(0.0);
         let gap_row = style.gap[0].resolve(style.font_size, definite_h).unwrap_or(0.0);
 
+        // Expand repeat(auto-fill/auto-fit, ...) against the
+        // container size: count = max(1, floor((size + gap) /
+        // (track + gap))). Rows expand against the definite
+        // height only (indefinite collapses to one track).
+        let expand_auto_repeat = |tracks: &[TrackSize],
+                                  container: f64,
+                                  gap: f64|
+         -> Vec<TrackSize> {
+            let mut out: Vec<TrackSize> = Vec::new();
+            let font = style.font_size;
+            for t in tracks {
+                match *t {
+                    TrackSize::AutoRepeatLength(l) => {
+                        let px = l.resolve(font, Some(container)).unwrap_or(0.0).max(0.0);
+                        let n = if px + gap > 0.0 {
+                            ((container + gap) / (px + gap)).floor().max(1.0) as usize
+                        } else {
+                            1
+                        };
+                        for _ in 0..n.min(1024) {
+                            out.push(TrackSize::Length(l));
+                        }
+                    }
+                    TrackSize::AutoRepeatMinMax { min, fr } => {
+                        let px = min.resolve(font, Some(container)).unwrap_or(0.0).max(0.0);
+                        let n = if px + gap > 0.0 {
+                            ((container + gap) / (px + gap)).floor().max(1.0) as usize
+                        } else {
+                            1
+                        };
+                        for _ in 0..n.min(1024) {
+                            out.push(TrackSize::Fr(fr));
+                        }
+                    }
+                    other => out.push(other),
+                }
+            }
+            out
+        };
+        let col_tracks = expand_auto_repeat(
+            &col_tracks,
+            content_w,
+            gap_col,
+        );
+        let row_tracks =
+            expand_auto_repeat(&row_tracks, definite_h.unwrap_or(0.0), gap_row);
+
         // ---- placement ----
-        let explicit_cols = style.grid_template_columns.len();
+        let explicit_cols = col_tracks.len();
         let mut occupied: Vec<Vec<bool>> = Vec::new();
         let mut put = |occupied: &mut Vec<Vec<bool>>, r: usize, c: usize, rs: usize, cs: usize| {
             while occupied.len() < r + rs {
@@ -2513,17 +2560,19 @@ impl<'a> Ctx<'a> {
         let mut col_w: Vec<f64> = vec![0.0; ncols];
         let mut col_fr: Vec<f64> = vec![0.0; ncols];
         for c in 0..ncols {
-            match col_size(c, &style.grid_template_columns) {
+            match col_size(c, &col_tracks) {
                 TrackSize::Length(l) => {
                     col_w[c] = l.resolve(style.font_size, Some(content_w)).unwrap_or(0.0).max(0.0)
                 }
                 TrackSize::Fr(f) => col_fr[c] = f,
-                TrackSize::Auto => {}
+                TrackSize::Auto
+                | TrackSize::AutoRepeatLength(_)
+                | TrackSize::AutoRepeatMinMax { .. } => {}
             }
         }
         // Auto columns from single-span items' preferred widths.
         for it in &items {
-            if it.col_span == 1 && col_size(it.col, &style.grid_template_columns) == TrackSize::Auto {
+            if it.col_span == 1 && col_size(it.col, &col_tracks) == TrackSize::Auto {
                 let pref = match (&it.node, &it.style) {
                     (Some(n), Some(fs)) => self.preferred_width(*n, fs, content_w),
                     _ => self.run_preferred_width(&it.run, style, content_w),
@@ -2543,7 +2592,7 @@ impl<'a> Ctx<'a> {
                 if pref > have {
                     let add = (pref - have) / it.col_span as f64;
                     for c in it.col..it.col + it.col_span {
-                        if col_size(c, &style.grid_template_columns) == TrackSize::Auto {
+                        if col_size(c, &col_tracks) == TrackSize::Auto {
                             col_w[c] += add;
                         }
                     }
@@ -2622,9 +2671,9 @@ impl<'a> Ctx<'a> {
             }
         };
         for r in 0..nrows {
-            match style.grid_template_rows.get(r).copied().unwrap_or(TrackSize::Auto) {
+            match row_tracks.get(r).copied().unwrap_or(TrackSize::Auto) {
                 TrackSize::Length(_) => {
-                    if let Some(v) = row_fixed(r, &style.grid_template_rows) {
+                    if let Some(v) = row_fixed(r, &row_tracks) {
                         row_h[r] = v;
                     }
                 }
@@ -2675,8 +2724,7 @@ impl<'a> Ctx<'a> {
             };
             item_outer_h.push(oh);
         }
-        let row_is_auto = |r: usize| match style
-            .grid_template_rows
+        let row_is_auto = |r: usize| match row_tracks
             .get(r)
             .copied()
             .unwrap_or(TrackSize::Auto)
@@ -2685,6 +2733,7 @@ impl<'a> Ctx<'a> {
             TrackSize::Fr(_) => definite_h.is_none(),
             TrackSize::Length(Length::Percent(_)) => definite_h.is_none(),
             TrackSize::Length(_) => false,
+            TrackSize::AutoRepeatLength(_) | TrackSize::AutoRepeatMinMax { .. } => true,
         };
         for (idx, it) in items.iter().enumerate() {
             if it.row_span == 1 && row_is_auto(it.row) {
@@ -5234,6 +5283,34 @@ mod tests {
         // Columns are 50 + 70 wide; the 80px leftover goes
         // between them, so column 2 starts at 8 + 50 + 80.
         assert!(close(items[2].rect.x, 138.0), "x2 {}", items[2].rect.x);
+    }
+
+    #[test]
+    fn grid_auto_fill_repeat() {
+        let items = "<div style=\"height: 10px\"></div>".repeat(6);
+        let (doc, root) = lay(
+            &format!(
+                "<div style=\"display: grid; grid-template-columns: repeat(auto-fill, 40px); width: 200px\">{items}</div>"
+            ),
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // floor(200/40) = 5 tracks: item 5 (index 5) wraps to row 2.
+        assert!(close(divs[5].rect.x, 168.0) && close(divs[5].rect.y, 8.0),
+            "item4 {},{}", divs[5].rect.x, divs[5].rect.y);
+        assert!(close(divs[6].rect.x, 8.0) && close(divs[6].rect.y, 18.0),
+            "item5 {},{}", divs[6].rect.x, divs[6].rect.y);
+
+        // minmax(min, fr): count from the minimum, fr shares leftover.
+        let (doc, root) = lay(
+            &format!(
+                "<div style=\"display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); width: 200px\">{items}</div>"
+            ),
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[5].rect.width, 40.0), "fr w {}", divs[5].rect.width);
+        assert!(close(divs[6].rect.y, 18.0), "fr wrap y {}", divs[6].rect.y);
     }
 
     #[test]
