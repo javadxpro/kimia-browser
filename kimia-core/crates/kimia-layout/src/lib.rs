@@ -6391,11 +6391,15 @@ mod tests {
         // Both columns are used (some text starts right of halfway).
         let max_x = multi.iter().map(|(x, _, _)| *x).fold(0.0f64, f64::max);
         assert!(max_x > 200.0, "second column used: max_x={max_x}");
-        // Wrap happens at column width: first visual row holds
-        // fewer words than the full-width first row.
+        // Wrap happens at column width: the first row of
+        // the left column holds fewer words than the
+        // full-width first row. (Both columns start at the
+        // top after balancing, so restrict to the left.)
         let first_row = |ops: &[(f64, f64, String)]| -> usize {
             let ymin = ops.iter().map(|(_, y, _)| *y).fold(f64::INFINITY, f64::min);
-            ops.iter().filter(|(_, y, _)| (*y - ymin).abs() < 1.0).count()
+            ops.iter()
+                .filter(|(x, y, _)| (*y - ymin).abs() < 1.0 && *x < 150.0)
+                .count()
         };
         assert!(
             first_row(&multi) < first_row(&plain),
