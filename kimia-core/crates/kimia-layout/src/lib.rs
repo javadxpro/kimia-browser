@@ -5718,6 +5718,35 @@ mod tests {
     }
 
     #[test]
+    fn calc_lengths() {
+        // Mixed units: 100px + 2em (16px font) = 132.
+        let (doc, root) = lay("<div style=\"width:calc(100px + 2em);height:10px\"></div>", 800.0);
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.width, 132.0), "calc em: {:?}", divs[0].rect);
+        // Percent of the containing block: 50% of 200 - 10 = 90.
+        let (doc, root) = lay(
+            "<div style=\"width:200px\"><div style=\"width:calc(50% - 10px);height:10px\"></div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.width, 90.0), "calc pct: {:?}", divs[1].rect);
+        // Scalar mul/div and nested calc: 2*10 + 100/4 = 45.
+        let (doc, root) = lay(
+            "<div style=\"width:calc(calc(2 * 10px) + 100px / 4);height:10px\"></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.width, 45.0), "calc ops: {:?}", divs[0].rect);
+        // var() inside calc (substituted before parsing).
+        let (doc, root) = lay(
+            "<style>:root{--w:50px}</style><div style=\"width:calc(var(--w) + 10px);height:10px\"></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.width, 60.0), "calc var: {:?}", divs[0].rect);
+    }
+
+    #[test]
     fn percent_height_against_definite_parent() {
         let (doc, root) = lay(
             "<div style=\"height: 100px\"><div style=\"height: 50%\">x</div></div>",

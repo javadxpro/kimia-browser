@@ -40,6 +40,64 @@ impl Color {
         b: 255, a: 255 };
 }
 
+/// A `calc()` value as a linear combination of unit bases:
+/// px + em×font + pct% of the percent base + a unitless
+/// number (only meaningful as a `*`/`/` operand).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalcVal {
+    pub px: f64,
+    pub em: f64,
+    pub pct: f64,
+    pub num: f64,
+}
+
+impl CalcVal {
+    fn unitless(v: f64) -> CalcVal {
+        CalcVal { px: 0.0, em: 0.0, pct: 0.0, num: v }
+    }
+    fn scale(self, k: f64) -> CalcVal {
+        CalcVal { px: self.px * k, em: self.em * k, pct: self.pct * k, num: self.num * k }
+    }
+    fn add(self, o: CalcVal) -> CalcVal {
+        CalcVal {
+            px: self.px + o.px,
+            em: self.em + o.em,
+            pct: self.pct + o.pct,
+            num: self.num + o.num,
+        }
+    }
+    fn sub(self, o: CalcVal) -> CalcVal {
+        self.add(o.scale(-1.0))
+    }
+    fn is_scalar(self) -> bool {
+        self.px == 0.0 && self.em == 0.0 && self.pct == 0.0
+    }
+    fn mul(self, o: CalcVal) -> Option<CalcVal> {
+        if self.is_scalar() {
+            Some(o.scale(self.num))
+        } else if o.is_scalar() {
+            Some(self.scale(o.num))
+        } else {
+            None
+        }
+    }
+    fn div(self, o: CalcVal) -> Option<CalcVal> {
+        if o.is_scalar() && o.num != 0.0 {
+            Some(self.scale(1.0 / o.num))
+        } else {
+            None
+        }
+    }
+    pub fn resolve(self, font_size: f64, percent_base: Option<f64>) -> Option<f64> {
+        let pct = if self.pct != 0.0 {
+            percent_base.map(|b| self.pct / 100.0 * b)?
+        } else {
+            0.0
+        };
+        Some(self.px + self.em * font_size + pct + self.num)
+    }
+}
+
 /// A CSS length before resolution against font size / percentages.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
@@ -48,6 +106,8 @@ pub enum Length {
     /// for `font-size` itself — that one is resolved eagerly below).
     Em(f64),
     Percent(f64),
+    /// A `calc()` expression, kept symbolic until resolution.
+    Calc(CalcVal),
     Auto,
 }
 
@@ -60,6 +120,7 @@ impl Length {
             Length::Px(v) => Some(v),
             Length::Em(v) => Some(v * font_size),
             Length::Percent(v) => percent_base.map(|base| v / 100.0 * base),
+            Length::Calc(v) => v.resolve(font_size, percent_base),
             Length::Auto => None,
         }
     }
@@ -1627,8 +1688,156 @@ fn parse_align(value: &str) -> Option<AlignItems> {
     })
 }
 
+/// Recursive-descent parser for `calc()` expressions:
+/// `+`/`-` over terms, `*`/`/` by unitless scalars,
+/// parentheses and nested `calc()` allowed.
+struct CalcParser {
+    cs: Vec<char>,
+    pos: usize,
+}
+
+impl CalcParser {
+    fn peek(&self) -> Option<char> {
+        self.cs.get(self.pos).copied()
+    }
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(c) if c.is_whitespace()) {
+            self.pos += 1;
+        }
+    }
+    fn rest_starts_with(&self, s: &str) -> bool {
+        self.cs[self.pos..].iter().collect::<String>().starts_with(s)
+    }
+    fn parse_expr(&mut self) -> Option<CalcVal> {
+        let mut v = self.parse_term()?;
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some('+') => {
+                    self.pos += 1;
+                    v = v.add(self.parse_term()?);
+                }
+                Some('-') => {
+                    self.pos += 1;
+                    v = v.sub(self.parse_term()?);
+                }
+                _ => break,
+            }
+        }
+        Some(v)
+    }
+    fn parse_term(&mut self) -> Option<CalcVal> {
+        let mut v = self.parse_factor()?;
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some('*') => {
+                    self.pos += 1;
+                    v = v.mul(self.parse_factor()?)?;
+                }
+                Some('/') => {
+                    self.pos += 1;
+                    v = v.div(self.parse_factor()?)?;
+                }
+                _ => break,
+            }
+        }
+        Some(v)
+    }
+    fn parse_factor(&mut self) -> Option<CalcVal> {
+        self.skip_ws();
+        if self.peek() == Some('(') {
+            self.pos += 1;
+            let v = self.parse_expr()?;
+            self.skip_ws();
+            if self.peek() != Some(')') {
+                return None;
+            }
+            self.pos += 1;
+            return Some(v);
+        }
+        if self.rest_starts_with("calc(") {
+            self.pos += 5;
+            let v = self.parse_expr()?;
+            self.skip_ws();
+            if self.peek() != Some(')') {
+                return None;
+            }
+            self.pos += 1;
+            return Some(v);
+        }
+        self.parse_number()
+    }
+    fn parse_number(&mut self) -> Option<CalcVal> {
+        let start = self.pos;
+        if matches!(self.peek(), Some('-') | Some('+')) {
+            self.pos += 1;
+        }
+        let mut seen_digit = false;
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() {
+                seen_digit = true;
+                self.pos += 1;
+            } else if c == '.' {
+                self.pos += 1;
+            } else if c == 'e' || c == 'E' {
+                // Exponent only when digits follow (else the
+                // 'e' begins a unit like `em`).
+                let save = self.pos;
+                self.pos += 1;
+                if matches!(self.peek(), Some('+') | Some('-')) {
+                    self.pos += 1;
+                }
+                if matches!(self.peek(), Some(d) if d.is_ascii_digit()) {
+                    while matches!(self.peek(), Some(d) if d.is_ascii_digit()) {
+                        self.pos += 1;
+                    }
+                } else {
+                    self.pos = save;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if !seen_digit {
+            return None;
+        }
+        let num_str: String = self.cs[start..self.pos].iter().collect();
+        let n: f64 = num_str.parse().ok()?;
+        let unit_start = self.pos;
+        while matches!(self.peek(), Some(c) if c.is_ascii_alphabetic() || c == '%') {
+            self.pos += 1;
+        }
+        let unit: String = self.cs[unit_start..self.pos]
+            .iter()
+            .collect::<String>()
+            .to_ascii_lowercase();
+        Some(match unit.as_str() {
+            "" => CalcVal::unitless(n),
+            "px" => CalcVal { px: n, em: 0.0, pct: 0.0, num: 0.0 },
+            "em" => CalcVal { px: 0.0, em: n, pct: 0.0, num: 0.0 },
+            "%" => CalcVal { px: 0.0, em: 0.0, pct: n, num: 0.0 },
+            _ => return None,
+        })
+    }
+}
+
 fn parse_length(value: &str) -> Option<Length> {
-    let v = value.trim().to_ascii_lowercase();
+    let trimmed = value.trim();
+    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("calc(") {
+        let mut parser = CalcParser {
+            cs: trimmed.chars().collect(),
+            pos: 0,
+        };
+        let val = parser.parse_factor()?;
+        parser.skip_ws();
+        if parser.pos != parser.cs.len() {
+            return None;
+        }
+        return Some(Length::Calc(val));
+    }
+    let v = trimmed.to_ascii_lowercase();
     if v == "auto" {
         return Some(Length::Auto);
     }
