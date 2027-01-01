@@ -1605,7 +1605,12 @@ fn pseudo_matches(
                 Pseudo::NthLastChild(a, b) => nth_matches(from_end, *a, *b),
                 Pseudo::NthOfType(a, b) => nth_matches(t_from_start, *a, *b),
                 Pseudo::NthLastOfType(a, b) => nth_matches(t_from_end, *a, *b),
-                Pseudo::Root | Pseudo::Empty | Pseudo::Not(_) | Pseudo::Is(_) | Pseudo::Where(_) => {
+                Pseudo::Root
+                | Pseudo::Empty
+                | Pseudo::Target
+                | Pseudo::Not(_)
+                | Pseudo::Is(_)
+                | Pseudo::Where(_) => {
                     unreachable!()
                 }
             }
@@ -3782,6 +3787,7 @@ pub(crate) fn pseudo_style(
     element_style: &ComputedStyle,
     rules: &[Rule],
     elt: PseudoElt,
+    fragment: Option<&str>,
 ) -> ComputedStyle {
     let mut style = element_style.clone();
     let mut applicable: Vec<((u32, u32, u32), usize, &str, &str)> = Vec::new();

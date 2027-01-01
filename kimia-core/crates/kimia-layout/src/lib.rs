@@ -1493,7 +1493,14 @@ impl<'a> Ctx<'a> {
         space_pending: &mut bool,
         link: &Option<String>,
     ) {
-        let pst = style::pseudo_style(self.doc, node, element_style, &self.rules, elt);
+        let pst = style::pseudo_style(
+            self.doc,
+            node,
+            element_style,
+            &self.rules,
+            elt,
+            self.fragment.as_deref(),
+        );
         if pst.display == Display::None {
             return;
         }
