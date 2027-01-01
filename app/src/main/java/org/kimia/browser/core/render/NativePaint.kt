@@ -96,6 +96,18 @@ sealed interface PaintCommand {
         val italic: Boolean = false,
     ) : PaintCommand
 
+    /**
+     * Scale/rotate about (cx, cy) in CSS px; the emitter
+     * wraps it in Save/Restore pairs.
+     */
+    data class Transform(
+        val cx: Float,
+        val cy: Float,
+        val sx: Float,
+        val sy: Float,
+        val deg: Float,
+    ) : PaintCommand
+
     data object Save : PaintCommand
 
     data object Restore : PaintCommand
@@ -223,6 +235,15 @@ object NativePaintParser {
                                 stops,
                             )
                         }
+                    }
+                    "X" -> if (parts.size >= 6) {
+                        out += PaintCommand.Transform(
+                            parts[1].toFloat(),
+                            parts[2].toFloat(),
+                            parts[3].toFloat(),
+                            parts[4].toFloat(),
+                            parts[5].toFloat(),
+                        )
                     }
                     "S" -> out += PaintCommand.Save
                     "R" -> out += PaintCommand.Restore
@@ -387,6 +408,7 @@ object NativePaintParser {
                 is PaintCommand.Text -> op.y + op.fontSize * 1.2f
                 is PaintCommand.Clip -> op.y + op.height
                 is PaintCommand.Link -> op.y + op.height
+                is PaintCommand.Transform -> 0f
                 PaintCommand.Save, PaintCommand.Restore -> 0f
             }
         } ?: 0f
@@ -645,6 +667,12 @@ class NativePaintView @JvmOverloads constructor(
             canvas.scale(scale, scale)
         for (op in ops) {
             when (op) {
+                is PaintCommand.Transform -> {
+                    canvas.translate(op.cx, op.cy)
+                    canvas.scale(op.sx, op.sy)
+                    canvas.rotate(op.deg)
+                    canvas.translate(-op.cx, -op.cy)
+                }
                 PaintCommand.Save -> canvas.save()
                 PaintCommand.Restore -> canvas.restore()
                 is PaintCommand.Clip -> canvas.clipRect(

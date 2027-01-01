@@ -90,6 +90,20 @@ class NativePaintTest {
     }
 
     @Test
+    fun parse_transform_line() {
+        val ops = NativePaintParser.parse("X 58.00 33.00 2.00 0.50 90.00")
+        assertEquals(1, ops.size)
+        val t = ops[0] as PaintCommand.Transform
+        assertEquals(58f, t.cx, 0.001f)
+        assertEquals(33f, t.cy, 0.001f)
+        assertEquals(2f, t.sx, 0.001f)
+        assertEquals(0.5f, t.sy, 0.001f)
+        assertEquals(90f, t.deg, 0.001f)
+        // Transform alone does not extend content height.
+        assertEquals(0f, NativePaintParser.contentHeight(ops), 0.001f)
+    }
+
+    @Test
     fun parse_linear_gradient_line() {
         val ops = NativePaintParser.parse(
             "D 8.00 10.00 100.00 50.00 90.00 3 0.00 FF0000FF 0.50 00FF0080 1.00 0000FFFF",
