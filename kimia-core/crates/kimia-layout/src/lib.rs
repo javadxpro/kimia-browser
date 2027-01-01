@@ -4099,7 +4099,7 @@ impl<'a> Ctx<'a> {
     /// single column. Boxes crossing a column boundary
     /// move by their center (`break-inside` unmodeled).
     #[allow(clippy::too_many_arguments)]
-    fn layout_multicol_geom
+    fn layout_multicol_geom(
         &self,
         node: NodeId,
         style: &ComputedStyle,
