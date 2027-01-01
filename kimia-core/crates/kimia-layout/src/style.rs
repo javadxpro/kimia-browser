@@ -409,6 +409,13 @@ pub struct ComputedStyle {
     /// `text-decoration` bits: 1 underline, 2 overline,
     /// 4 line-through (inherited; propagates to inlines).
     pub text_decoration: u8,
+    /// `text-decoration-thickness` (inherited like the bits).
+    pub deco_thickness: Length,
+    /// `text-underline-offset` (inherited like the bits).
+    pub deco_offset: Length,
+    /// `text-decoration-style`: 0 solid, 1 double, 2 dotted,
+    /// 3 dashed, 4 wavy (inherited like the bits).
+    pub deco_style: u8,
     /// `text-shadow` list (inherited).
     pub text_shadow: Rc<[TextShadow]>,
     /// `order` for flex/grid items (not inherited).
@@ -557,6 +564,9 @@ impl ComputedStyle {
             aspect_ratio: None,
             line_clamp: None,
             text_decoration: 0,
+            deco_thickness: Length::Auto,
+            deco_offset: Length::Auto,
+            deco_style: 0,
             text_shadow: Rc::new([]),
             order: 0,
             caption_side_bottom: false,
@@ -706,6 +716,9 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         aspect_ratio: None,
         line_clamp: None,
         text_decoration: parent.text_decoration,
+        deco_thickness: parent.deco_thickness,
+        deco_offset: parent.deco_offset,
+        deco_style: parent.deco_style,
         text_shadow: parent.text_shadow.clone(),
         order: 0,
         caption_side_bottom: false,
@@ -3301,10 +3314,44 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     "overline" => bits |= 2,
                     "line-through" => bits |= 4,
                     "none" => bits = 0,
-                    _ => {}
+                    "double" => style.deco_style = 1,
+                    "dotted" => style.deco_style = 2,
+                    "dashed" => style.deco_style = 3,
+                    "wavy" => style.deco_style = 4,
+                    "solid" => style.deco_style = 0,
+                    other => {
+                        if let Some(l) = parse_length(other) {
+                            style.deco_thickness = l;
+                        }
+                    }
                 }
             }
             style.text_decoration = bits;
+        }
+        "text-decoration-thickness" => {
+            let v = value.trim();
+            style.deco_thickness = if v.eq_ignore_ascii_case("auto") {
+                Length::Auto
+            } else {
+                parse_length(v).unwrap_or(Length::Auto)
+            };
+        }
+        "text-underline-offset" => {
+            let v = value.trim();
+            style.deco_offset = if v.eq_ignore_ascii_case("auto") {
+                Length::Auto
+            } else {
+                parse_length(v).unwrap_or(Length::Auto)
+            };
+        }
+        "text-decoration-style" => {
+            style.deco_style = match value.trim().to_ascii_lowercase().as_str() {
+                "double" => 1,
+                "dotted" => 2,
+                "dashed" => 3,
+                "wavy" => 4,
+                _ => 0,
+            };
         }
         "box-shadow" => {
             if value.trim().eq_ignore_ascii_case("none") {

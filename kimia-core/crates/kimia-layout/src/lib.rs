@@ -117,6 +117,13 @@ pub struct LayoutBox {
     pub link: Option<String>,
     /// `text-decoration` bits (1/2/4) for Text fragments.
     pub text_decoration: u8,
+    /// Decoration thickness in px (0 = auto).
+    pub deco_thickness: f64,
+    /// Underline offset in px (0 = auto position).
+    pub deco_offset: f64,
+    /// Decoration style: 0 solid, 1 double, 2 dotted,
+    /// 3 dashed, 4 wavy.
+    pub deco_style: u8,
     /// `text-shadow` copies painted under Text fragments.
     pub text_shadow: std::rc::Rc<[TextShadow]>,
     /// `font-weight`/`font-style` for Text fragments and
@@ -350,6 +357,63 @@ fn stamp_link(bx: &mut LayoutBox, url: &str) {
     }
 }
 
+/// Emits one decoration line rect in the requested style:
+/// solid is a single strip; double repeats it below with a
+/// thickness-sized gap; dotted/dashed tile segments along
+/// the text; wavy zigzags short segments around the line.
+fn push_deco(
+    ops: &mut Vec<PaintOp>,
+    r: Rect,
+    kind: u8,
+    color: Color,
+    dx: f64,
+    dy: f64,
+) {
+    let t = r.height.max(0.5);
+    let push = |ops: &mut Vec<PaintOp>, rr: Rect| {
+        ops.push(PaintOp::Fill(shifted(rr, dx, dy), color));
+    };
+    match kind {
+        1 => {
+            push(ops, r);
+            push(
+                ops,
+                Rect {
+                    y: r.y + t * 2.0,
+                    ..r
+                },
+            );
+        }
+        2 | 3 | 4 => {
+            let (seg, step) = if kind == 2 {
+                (t, t * 2.0)
+            } else if kind == 3 {
+                (t * 3.0, t * 5.0)
+            } else {
+                (t, t)
+            };
+            let mut x = r.x;
+            let mut up = false;
+            while x < r.x + r.width {
+                let w = seg.min(r.x + r.width - x);
+                let y = if kind == 4 && up { r.y - t * 0.6 } else { r.y };
+                push(
+                    ops,
+                    Rect {
+                        x,
+                        y,
+                        width: w,
+                        ..r
+                    },
+                );
+                up = !up;
+                x += step;
+            }
+        }
+        _ => push(ops, r),
+    }
+}
+
 fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f64) {
     // opacity acts on the whole group: accumulate down the
     // tree and stamp the resulting alpha on every primitive.
@@ -560,27 +624,33 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
             }
         }
         if b.kind == BoxKind::Text && b.text_decoration != 0 {
-            let t = (b.font_size * 0.06).max(1.0);
+            let t = if b.deco_thickness > 0.0 {
+                b.deco_thickness
+            } else {
+                (b.font_size * 0.06).max(1.0)
+            };
             let deco = |yoff: f64| Rect {
                 x: trect.x,
                 y: trect.y + yoff,
                 width: trect.width,
                 height: t,
             };
+            let tinted = tint(b.color);
             if b.text_decoration & 1 != 0 {
-                ops.push(PaintOp::Fill(
-                    shifted(deco(b.font_size * 1.2 + b.font_size * 0.08), dx, dy),
-                    tint(b.color),
-                ));
+                push_deco(
+                    ops,
+                    deco(b.font_size * 1.2 + b.font_size * 0.08 + b.deco_offset),
+                    b.deco_style,
+                    tinted,
+                    dx,
+                    dy,
+                );
             }
             if b.text_decoration & 2 != 0 {
-                ops.push(PaintOp::Fill(shifted(deco(1.0), dx, dy), tint(b.color)));
+                push_deco(ops, deco(1.0), b.deco_style, tinted, dx, dy);
             }
             if b.text_decoration & 4 != 0 {
-                ops.push(PaintOp::Fill(
-                    shifted(deco(b.font_size * 0.9), dx, dy),
-                    tint(b.color),
-                ));
+                push_deco(ops, deco(b.font_size * 0.9), b.deco_style, tinted, dx, dy);
             }
         }
         if let Some(url) = &b.link {
@@ -2003,6 +2073,9 @@ impl<'a> Ctx<'a> {
             opacity: style.opacity,
             visual_offset: (0.0, 0.0),
             text_decoration: 0,
+            deco_thickness: 0.0,
+            deco_offset: 0.0,
+            deco_style: 0,
             text_shadow: Default::default(),
             box_shadow: style.box_shadow.clone(),
             border_radius: style.border_radius,
@@ -2154,6 +2227,9 @@ impl<'a> Ctx<'a> {
                     opacity: 1.0,
                     visual_offset: (0.0, 0.0),
                     text_decoration: 0,
+                    deco_thickness: 0.0,
+                    deco_offset: 0.0,
+                    deco_style: 0,
                     text_shadow: Default::default(),
                     box_shadow: Default::default(),
                     image: None,
@@ -3166,6 +3242,9 @@ impl<'a> Ctx<'a> {
                                 opacity: 1.0,
                                 visual_offset: (0.0, 0.0),
                                 text_decoration: 0,
+                                deco_thickness: 0.0,
+                                deco_offset: 0.0,
+                                deco_style: 0,
                                 text_shadow: Default::default(),
                                 box_shadow: Default::default(),
                                 image: None,
@@ -3558,6 +3637,9 @@ impl<'a> Ctx<'a> {
                             opacity: 1.0,
                             visual_offset: (0.0, 0.0),
                             text_decoration: 0,
+                            deco_thickness: 0.0,
+                            deco_offset: 0.0,
+                            deco_style: 0,
                             text_shadow: Default::default(),
                             box_shadow: Default::default(),
                             image: None,
@@ -4299,6 +4381,9 @@ impl<'a> Ctx<'a> {
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
                         text_decoration: 0,
+                        deco_thickness: 0.0,
+                        deco_offset: 0.0,
+                        deco_style: 0,
                         text_shadow: Default::default(),
                         box_shadow: Default::default(),
                         image: None,
@@ -5111,6 +5196,9 @@ impl<'a> Ctx<'a> {
                         hidden,
                         link,
                         text_decoration,
+                        deco_thickness,
+                        deco_offset,
+                        deco_style,
                         text_shadow,
                         font_weight,
                         font_italic,
@@ -5129,6 +5217,9 @@ impl<'a> Ctx<'a> {
                             hidden,
                             link: link.clone(),
                             text_decoration,
+                            deco_thickness,
+                            deco_offset,
+                            deco_style,
                             text_shadow: text_shadow.clone(),
                             font_weight,
                             font_italic,
@@ -5693,6 +5784,9 @@ enum Atom {
         hidden: bool,
         link: Option<String>,
         text_decoration: u8,
+        deco_thickness: f64,
+        deco_offset: f64,
+        deco_style: u8,
         text_shadow: std::rc::Rc<[TextShadow]>,
         font_weight: u16,
         font_italic: bool,
@@ -5949,6 +6043,9 @@ fn emit_line(
                     hidden,
                     link,
                     text_decoration,
+                    deco_thickness,
+                    deco_offset,
+                    deco_style,
                     text_shadow,
                     font_weight,
                     font_italic,
@@ -5973,6 +6070,9 @@ fn emit_line(
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
                         text_decoration: *text_decoration,
+                        deco_thickness: *deco_thickness,
+                        deco_offset: *deco_offset,
+                        deco_style: *deco_style,
                         text_shadow: text_shadow.clone(),
                         font_weight: *font_weight,
                         font_italic: *font_italic,
@@ -6038,6 +6138,9 @@ fn emit_line(
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
                         text_decoration: 0,
+                        deco_thickness: 0.0,
+                        deco_offset: 0.0,
+                        deco_style: 0,
                         text_shadow: Default::default(),
                         box_shadow: Default::default(),
                         image: image.clone(),
@@ -6121,6 +6224,9 @@ fn emit_line(
                     opacity: 1.0,
                     visual_offset: (0.0, 0.0),
                     text_decoration: 0,
+                    deco_thickness: 0.0,
+                    deco_offset: 0.0,
+                    deco_style: 0,
                     text_shadow: Default::default(),
                     box_shadow: Default::default(),
                     image: None,
@@ -6281,6 +6387,15 @@ fn make_word(
         hidden: style.visibility_hidden,
         link: link.clone(),
         text_decoration: style.text_decoration,
+        deco_thickness: style
+            .deco_thickness
+            .resolve(style.font_size, Some(style.font_size))
+            .unwrap_or(0.0),
+        deco_offset: style
+            .deco_offset
+            .resolve(style.font_size, Some(style.font_size))
+            .unwrap_or(0.0),
+        deco_style: style.deco_style,
         text_shadow: style.text_shadow.clone(),
         font_weight: style.font_weight,
         font_italic: style.font_italic,
@@ -6771,6 +6886,47 @@ mod tests {
         assert!(
             small_y > big_y + 5.0,
             "small text drops so baselines coincide: big {big_y}, small {small_y}"
+        );
+    }
+
+    #[test]
+    fn text_decoration_thickness_offset_style() {
+        let fills = |html: &str| -> Vec<Rect> {
+            let (_doc, root) = lay(html, 800.0);
+            paint(&root)
+                .into_iter()
+                .filter_map(|op| match op {
+                    PaintOp::Fill(r, _) => Some(r),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Thickness longhand drives the underline strip height.
+        let thick = fills(
+            "<p style=\"text-decoration: underline; text-decoration-thickness: 4px\">words here</p>",
+        );
+        assert!(
+            thick.iter().any(|r| (r.height - 4.0).abs() < 0.01),
+            "4px underline: {thick:?}"
+        );
+        // Shorthand carries the dotted style too.
+        let dotted = fills(
+            "<p style=\"text-decoration: underline dotted\">words here more words</p>",
+        );
+        assert!(
+            dotted.len() > 3,
+            "dotted underline tiles into segments: {}",
+            dotted.len()
+        );
+        // Offset shifts the underline down by the given amount.
+        let plain_y = fills("<p style=\"text-decoration: underline\">words</p>")[0].y;
+        let offset_y = fills(
+            "<p style=\"text-decoration: underline; text-underline-offset: 6px\">words</p>",
+        )[0]
+            .y;
+        assert!(
+            (offset_y - plain_y - 6.0).abs() < 0.5,
+            "offset moves underline: {plain_y} -> {offset_y}"
         );
     }
 
