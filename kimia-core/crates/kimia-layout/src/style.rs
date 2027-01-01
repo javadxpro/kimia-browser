@@ -120,6 +120,15 @@ impl CalcList {
     }
 }
 
+/// One `text-shadow`: offset and color (blur is not
+/// modeled — the paint list has no blurred text).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextShadow {
+    pub dx: f64,
+    pub dy: f64,
+    pub color: Color,
+}
+
 /// A CSS length before resolution against font size / percentages.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
@@ -382,6 +391,8 @@ pub struct ComputedStyle {
     /// `text-decoration` bits: 1 underline, 2 overline,
     /// 4 line-through (inherited; propagates to inlines).
     pub text_decoration: u8,
+    /// `text-shadow` list (inherited).
+    pub text_shadow: Rc<[TextShadow]>,
     /// `order` for flex/grid items (not inherited).
     pub order: i32,
     /// `caption-side: bottom` (not inherited).
@@ -468,6 +479,7 @@ impl ComputedStyle {
             aspect_ratio: None,
             line_clamp: None,
             text_decoration: 0,
+            text_shadow: Rc::new([]),
             order: 0,
             caption_side_bottom: false,
             custom_props: Rc::new(Vec::new()),
@@ -586,6 +598,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         aspect_ratio: None,
         line_clamp: None,
         text_decoration: parent.text_decoration,
+        text_shadow: parent.text_shadow.clone(),
         order: 0,
         caption_side_bottom: false,
         custom_props: parent.custom_props.clone(),
@@ -2596,6 +2609,39 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
         "order" => {
             if let Ok(n) = value.trim().parse::<i32>() {
                 style.order = n;
+            }
+        }
+        "text-shadow" => {
+            if value.trim().eq_ignore_ascii_case("none") {
+                style.text_shadow = Rc::new([]);
+            } else {
+                let mut shadows = Vec::new();
+                for part in split_top_level_commas(value) {
+                    let mut lengths: Vec<f64> = Vec::new();
+                    let mut color: Option<Color> = None;
+                    for tok in part.split_whitespace() {
+                        if color.is_none() {
+                            if let Some(c) = parse_color(tok) {
+                                color = Some(c);
+                                continue;
+                            }
+                        }
+                        if let Some(l) = parse_length(tok) {
+                            if let Some(px) = l.resolve(style.font_size, None) {
+                                lengths.push(px);
+                            }
+                        }
+                    }
+                    // <dx> <dy> [<blur>] [<color>] — blur ignored.
+                    if lengths.len() >= 2 {
+                        shadows.push(TextShadow {
+                            dx: lengths[0],
+                            dy: lengths[1],
+                            color: color.unwrap_or(style.color),
+                        });
+                    }
+                }
+                style.text_shadow = shadows.into();
             }
         }
         "text-overflow" => {

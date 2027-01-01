@@ -45,7 +45,7 @@ pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
     FloatSide, JustifyContent, Length, ListStyleType, OverflowWrap, Position, PseudoElt,
     TextAlign,
-    TextOverflow, TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
+    TextOverflow, TextShadow, TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -117,6 +117,8 @@ pub struct LayoutBox {
     pub link: Option<String>,
     /// `text-decoration` bits (1/2/4) for Text fragments.
     pub text_decoration: u8,
+    /// `text-shadow` copies painted under Text fragments.
+    pub text_shadow: std::rc::Rc<[TextShadow]>,
     /// Visual offset from `transform: translate(...)`:
     /// layout is unaffected; paint shifts this box's whole
     /// subtree by it (accumulated down the tree).
@@ -337,6 +339,21 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
             b.rect
         };
         if let Some(text) = &b.text {
+            if b.kind == BoxKind::Text {
+                for sh in b.text_shadow.iter() {
+                    let srect = Rect {
+                        x: trect.x + sh.dx,
+                        y: trect.y + sh.dy,
+                        ..trect
+                    };
+                    ops.push(PaintOp::Text {
+                        rect: shifted(srect, dx, dy),
+                        text: text.clone(),
+                        color: tint(sh.color),
+                        font_size: b.font_size,
+                    });
+                }
+            }
             ops.push(PaintOp::Text {
                 rect: shifted(trect, dx, dy),
                 text: text.clone(),
@@ -1483,6 +1500,7 @@ impl<'a> Ctx<'a> {
             opacity: style.opacity,
             visual_offset: (0.0, 0.0),
             text_decoration: 0,
+            text_shadow: Default::default(),
             link: None,
             border_color: style.border_color,
             background: style.background,
@@ -1578,6 +1596,7 @@ impl<'a> Ctx<'a> {
                     opacity: 1.0,
                     visual_offset: (0.0, 0.0),
                     text_decoration: 0,
+                    text_shadow: Default::default(),
                     link: None,
                     border_color: Color::BLACK,
                     background: None,
@@ -2506,6 +2525,7 @@ impl<'a> Ctx<'a> {
                                 opacity: 1.0,
                                 visual_offset: (0.0, 0.0),
                                 text_decoration: 0,
+                                text_shadow: Default::default(),
                                 link: None,
                                 border_color: Color::BLACK,
                                 background: None,
@@ -2880,6 +2900,7 @@ impl<'a> Ctx<'a> {
                             opacity: 1.0,
                             visual_offset: (0.0, 0.0),
                             text_decoration: 0,
+                            text_shadow: Default::default(),
                             link: None,
                             border_color: Color::BLACK,
                             background: None,
@@ -3517,6 +3538,7 @@ impl<'a> Ctx<'a> {
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
                         text_decoration: 0,
+                        text_shadow: Default::default(),
                         link: None,
                         border_color: Color::BLACK,
                         background: None,
@@ -3986,6 +4008,7 @@ impl<'a> Ctx<'a> {
                         hidden,
                         link,
                         text_decoration,
+                        text_shadow,
                     } if ww > width => {
                         let n = text.chars().count();
                         let per = ww / n.max(1) as f64;
@@ -4001,6 +4024,7 @@ impl<'a> Ctx<'a> {
                             hidden,
                             link: link.clone(),
                             text_decoration,
+                            text_shadow: text_shadow.clone(),
                         };
                         let mut rest = text.as_str();
                         while rest.chars().count() > take {
@@ -4519,6 +4543,7 @@ enum Atom {
         hidden: bool,
         link: Option<String>,
         text_decoration: u8,
+        text_shadow: std::rc::Rc<[TextShadow]>,
     },
     Space {
         width: f64,
@@ -4751,6 +4776,7 @@ fn emit_line(
                     hidden,
                     link,
                     text_decoration,
+                    text_shadow,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -4772,6 +4798,7 @@ fn emit_line(
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
                         text_decoration: *text_decoration,
+                        text_shadow: text_shadow.clone(),
                         link: link.clone(),
                         border_color: Color::BLACK,
                         background: None,
@@ -4813,6 +4840,7 @@ fn emit_line(
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
                         text_decoration: 0,
+                        text_shadow: Default::default(),
                         link: link.clone(),
                         border_color: Color::BLACK,
                         background: if *gray_bg {
@@ -4878,6 +4906,7 @@ fn emit_line(
                     opacity: 1.0,
                     visual_offset: (0.0, 0.0),
                     text_decoration: 0,
+                    text_shadow: Default::default(),
                     link: None,
                     border_color: Color::BLACK,
                     background: None,
@@ -5020,6 +5049,7 @@ fn make_word(
         hidden: style.visibility_hidden,
         link: link.clone(),
         text_decoration: style.text_decoration,
+        text_shadow: style.text_shadow.clone(),
     }
 }
 
@@ -5774,6 +5804,40 @@ mod tests {
         );
         let divs = named(&doc, &root, "div");
         assert!(close(divs[0].rect.width, 40.0), "clamp lo: {:?}", divs[0].rect);
+    }
+
+    #[test]
+    fn text_shadow_paints_offset_copies() {
+        let texts = |ops: &[PaintOp]| -> Vec<(Rect, Color, String)> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { rect, text, color, .. } => {
+                        Some((*rect, *color, text.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let (_, root) = lay("<p style=\"text-shadow:2px 3px #ff0000\">hi</p>", 800.0);
+        let ts = texts(&paint(&root));
+        assert_eq!(ts.len(), 2, "shadow under main: {ts:?}");
+        assert!(
+            close(ts[0].0.x - ts[1].0.x, 2.0) && close(ts[0].0.y - ts[1].0.y, 3.0),
+            "shadow offset: {ts:?}"
+        );
+        assert_eq!((ts[0].1.r, ts[0].1.g, ts[0].1.b), (255, 0, 0), "shadow color");
+        assert_eq!((ts[1].1.r, ts[1].1.g, ts[1].1.b), (0, 0, 0), "main color");
+        // Inherited through inline children.
+        let (_, root) = lay(
+            "<p style=\"text-shadow:1px 1px #0000ff\"><span>deep</span></p>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert_eq!(ts.len(), 2, "inherited shadow: {ts:?}");
+        assert_eq!(ts[0].2, "deep");
+        // No shadow: a single text op.
+        let (_, root) = lay("<p>plain</p>", 800.0);
+        assert_eq!(texts(&paint(&root)).len(), 1);
     }
 
     #[test]
