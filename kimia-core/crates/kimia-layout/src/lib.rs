@@ -1877,10 +1877,16 @@ impl<'a> Ctx<'a> {
         let [sp_h, sp_v] = grid.spacing;
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut y = content_y;
-        if let Some((cnode, cs)) = &grid.caption {
-            let b = self.layout_block(*cnode, cs, content_x, content_w, y, false, &[], None);
-            y += b.rect.height;
-            boxes.push(b);
+        let caption_at_bottom = grid
+            .caption
+            .as_ref()
+            .map_or(false, |(_, cs)| cs.caption_side_bottom);
+        if !caption_at_bottom {
+            if let Some((cnode, cs)) = &grid.caption {
+                let b = self.layout_block(*cnode, cs, content_x, content_w, y, false, &[], None);
+                y += b.rect.height;
+                boxes.push(b);
+            }
         }
         let grid_top = y + sp_v;
         // Column x positions (with border-spacing on both sides).
@@ -1915,6 +1921,14 @@ impl<'a> Ctx<'a> {
             .max()
             .unwrap_or(0);
         if nrows == 0 {
+            if caption_at_bottom {
+                if let Some((cnode, cs)) = &grid.caption {
+                    let b = self.layout_block(*cnode, cs, content_x, content_w, y + sp_v, false, &[], None);
+                    let h = b.rect.height;
+                    boxes.push(b);
+                    return (boxes, y - content_y + sp_v + h);
+                }
+            }
             return (boxes, y - content_y + sp_v);
         }
         // Measure pass: border-box height of every cell at its
@@ -2036,7 +2050,15 @@ impl<'a> Ctx<'a> {
             }
         }
         let total = sp_v + row_h.iter().sum::<f64>() + sp_v * nrows as f64;
-        (boxes, y - content_y + total)
+        let mut height = y - content_y + total;
+        if caption_at_bottom {
+            if let Some((cnode, cs)) = &grid.caption {
+                let b = self.layout_block(*cnode, cs, content_x, content_w, content_y + total, false, &[], None);
+                height += b.rect.height;
+                boxes.push(b);
+            }
+        }
+        (boxes, height)
     }
 
     /// Lays out a flex container's items (subset: row/column,
@@ -5473,6 +5495,18 @@ mod tests {
             "wide {},{} w {}", tds[0].rect.x, tds[0].rect.y, tds[0].rect.width);
         assert!(close(tds[1].rect.width, 100.0) && close(tds[2].rect.x, 108.0),
             "row2 {} {}", tds[1].rect.width, tds[2].rect.x);
+        // caption-side: bottom puts the caption below the grid.
+        let (doc, root) = lay(
+            "<table style=\"width:200px\"><caption style=\"caption-side:bottom\">cap</caption><tbody><tr><td>wide</td></tr></tbody></table>",
+            800.0,
+        );
+        let caption = named(&doc, &root, "caption")[0];
+        let td = named(&doc, &root, "td")[0];
+        assert!(close(td.rect.y, 8.0), "cell first: {:?}", td.rect);
+        assert!(
+            close(caption.rect.y, td.rect.y + td.rect.height),
+            "caption below grid: {:?} vs {:?}", caption.rect, td.rect
+        );
     }
 
     #[test]
@@ -7245,6 +7279,36 @@ mod tests {
         let (doc, root) = lay("<p style=\"font:small serif\">s</p>", 800.0);
         let ps = named(&doc, &root, "p");
         assert!(close(ps[0].font_size, 13.0), "small=13: {}", ps[0].font_size);
+    }
+
+    #[test]
+    fn logical_properties_map_to_physical() {
+        // margin-inline-start -> margin-left (LTR).
+        let (doc, root) = lay(
+            "<div style=\"width:100px\"><p style=\"margin-inline-start:20px\">x</p></div>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        assert!(close(ps[0].rect.x, 28.0), "inline-start margin: {:?}", ps[0].rect);
+        // margin-block-start -> margin-top.
+        let (doc, root) = lay(
+            "<div style=\"width:100px\"><p style=\"margin-block-start:10px\">x</p></div>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        assert!(close(ps[0].rect.y, 18.0), "block-start margin: {:?}", ps[0].rect);
+        // inset-inline-start / inset-block-start on abs boxes.
+        let (doc, root) = lay(
+            "<div style=\"position:relative;width:200px;height:100px\"><div style=\"position:absolute;width:30px;height:40px;inset-inline-start:7px;inset-block-start:9px\"></div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        let inner = divs.last().unwrap();
+        assert!(
+            close(inner.rect.x, 15.0) && close(inner.rect.y, 17.0),
+            "inset logical: {:?}",
+            inner.rect
+        );
     }
 
     #[test]

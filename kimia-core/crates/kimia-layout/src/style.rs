@@ -274,6 +274,8 @@ pub struct ComputedStyle {
     pub text_decoration: u8,
     /// `order` for flex/grid items (not inherited).
     pub order: i32,
+    /// `caption-side: bottom` (not inherited).
+    pub caption_side_bottom: bool,
     /// Raw `content` value (pseudo-elements only; resolved
     /// at layout time). Not inherited.
     pub content: Option<String>,
@@ -353,6 +355,7 @@ impl ComputedStyle {
             line_clamp: None,
             text_decoration: 0,
             order: 0,
+            caption_side_bottom: false,
             content: None,
             translate_x: Vec::new(),
             translate_y: Vec::new(),
@@ -469,6 +472,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         line_clamp: None,
         text_decoration: parent.text_decoration,
         order: 0,
+        caption_side_bottom: false,
         content: None,
         translate_x: Vec::new(),
         translate_y: Vec::new(),
@@ -1794,13 +1798,83 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
             }
         }
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" => {
+            let parts: Vec<Length> = value
+                .split_whitespace()
+                .filter_map(parse_length)
+                .collect();
+            let (i1, i2) = if name.contains("inline") { (3, 1) } else { (0, 2) };
+            let arr = if name.starts_with("margin") {
+                &mut style.margin
+            } else {
+                &mut style.padding
+            };
+            match parts.as_slice() {
+                [a] => {
+                    arr[i1] = *a;
+                    arr[i2] = *a;
+                }
+                [a, b, ..] => {
+                    arr[i1] = *a;
+                    arr[i2] = *b;
+                }
+                _ => {}
+            }
+        }
+        "inset-inline" | "inset-block" => {
+            let parts: Vec<Length> = value
+                .split_whitespace()
+                .filter_map(parse_length)
+                .collect();
+            let inline = name == "inset-inline";
+            let set = |style: &mut ComputedStyle, first: bool, l: Length| {
+                if inline {
+                    if first { style.left = l } else { style.right = l }
+                } else if first {
+                    style.top = l
+                } else {
+                    style.bottom = l
+                }
+            };
+            match parts.as_slice() {
+                [a] => {
+                    set(style, true, *a);
+                    set(style, false, *a);
+                }
+                [a, b, ..] => {
+                    set(style, true, *a);
+                    set(style, false, *b);
+                }
+                _ => {}
+            }
+        }
+        "inset-inline-start" | "inset-inline-end" | "inset-block-start"
+        | "inset-block-end" => {
+            if let Some(l) = parse_length(value) {
+                match name {
+                    "inset-inline-start" => style.left = l,
+                    "inset-inline-end" => style.right = l,
+                    "inset-block-start" => style.top = l,
+                    _ => style.bottom = l,
+                }
+            }
+        }
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top"
-        | "padding-right" | "padding-bottom" | "padding-left" => {
+        | "padding-right" | "padding-bottom" | "padding-left" | "margin-block-start"
+        | "margin-block-end" | "margin-inline-start" | "margin-inline-end"
+        | "padding-block-start" | "padding-block-end" | "padding-inline-start"
+        | "padding-inline-end" => {
+            // Logical names map to physical sides (LTR engine):
+            // block-start=top, inline-end=right, block-end=bottom,
+            // inline-start=left.
             if let Some(l) = parse_length(value) {
                 let idx = match name {
-                    "margin-top" | "padding-top" => 0,
-                    "margin-right" | "padding-right" => 1,
-                    "margin-bottom" | "padding-bottom" => 2,
+                    "margin-top" | "padding-top" | "margin-block-start"
+                    | "padding-block-start" => 0,
+                    "margin-right" | "padding-right" | "margin-inline-end"
+                    | "padding-inline-end" => 1,
+                    "margin-bottom" | "padding-bottom" | "margin-block-end"
+                    | "padding-block-end" => 2,
                     _ => 3,
                 };
                 if name.starts_with("margin") {
@@ -2110,6 +2184,9 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
             }
             style.text_decoration = bits;
+        }
+        "caption-side" => {
+            style.caption_side_bottom = value.trim().eq_ignore_ascii_case("bottom");
         }
         "order" => {
             if let Ok(n) = value.trim().parse::<i32>() {
