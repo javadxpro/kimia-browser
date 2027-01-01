@@ -4040,12 +4040,14 @@ impl<'a> Ctx<'a> {
     }
 
 
-    /// Multi-column layout (subset): inline content only,
-    /// balanced columns (or sequential fill at a definite
-    /// height). Children are laid out once at the column
-    /// width, then each line fragment is shifted into its
-    /// column. Returns None (caller falls back) for block
-    /// content, floats, ambient floats, or a single column.
+    /// Multi-column layout (subset): balanced columns
+    /// (or sequential fill at a definite height). Children
+    /// are laid out once at the column width, then each
+    /// line fragment / block box is shifted into its
+    /// column. Returns None (caller falls back) for
+    /// floated/out-of-flow children, ambient floats, or a
+    /// single column. Boxes crossing a column boundary
+    /// move by their center (`break-inside` unmodeled).
     #[allow(clippy::too_many_arguments)]
     fn layout_multicol(
         &self,
@@ -4066,19 +4068,16 @@ impl<'a> Ctx<'a> {
         if !ambient_floats.is_empty() {
             return None;
         }
-        // Inline content only (direct children).
+        // Floated/out-of-flow direct children keep the
+        // single-column fallback (their placement inside
+        // columns is not modeled); everything else —
+        // inline runs and block boxes — flows through
+        // columns, whole boxes moving by their center.
         for child in self.doc.node(node).children.clone() {
             if self.doc.element_name(child).is_none() {
                 continue;
             }
             let cs = self.style_of(child, style);
-            match cs.display {
-                Display::Inline
-                | Display::InlineBlock
-                | Display::InlineFlex
-                | Display::None => {}
-                _ => return None,
-            }
             if cs.float != FloatSide::None
                 || matches!(cs.position, Position::Absolute | Position::Fixed)
             {
@@ -6419,13 +6418,18 @@ mod tests {
             "multicol words avoid the gap"
         );
         let _ = (plain_lines, multi_lines);
-        // Block child disables multicol (full-width block).
+        // Block children lay out at column width and flow
+        // into columns (second <p> starts in column 2 once
+        // column 1 fills).
+        let many_words = "aaaa ".repeat(30);
         let (doc, root) = lay(
-            "<div style=\"width:400px;columns:2\"><p>block</p></div>",
+            &format!("<div style=\"width:400px;columns:2\"><p>{many_words}</p><p>second</p></div>"),
             800.0,
         );
         let ps = named(&doc, &root, "p");
-        assert!(close(ps[0].rect.width, 400.0), "fallback block width: {:?}", ps[0].rect);
+        assert_eq!(ps.len(), 2, "two paragraphs");
+        assert!(ps[0].rect.width <= 200.0, "p at column width: {:?}", ps[0].rect);
+        assert!(ps[1].rect.x > ps[0].rect.x + 100.0, "second p in column 2: {:?}", ps[1].rect);
     }
 
     #[test]
