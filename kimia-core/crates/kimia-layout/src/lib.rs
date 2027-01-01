@@ -44,6 +44,7 @@ pub mod style;
 pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
     FloatSide, JustifyContent, Length, Position, TextAlign, TrackSize, VerticalAlign,
+    WhiteSpace,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -777,7 +778,20 @@ impl<'a> Ctx<'a> {
             for child in self.doc.node(node).children.clone() {
                 match &self.doc.node(child).kind {
                     NodeKind::Text(text) => {
-                        inline_sum += text.chars().count() as f64 * style.char_width();
+                        inline_sum += if matches!(
+                            style.white_space,
+                            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine
+                        ) {
+                            text.split('\n')
+                                .map(|seg| {
+                                    seg.strip_suffix('\r').unwrap_or(seg).chars().count()
+                                })
+                                .max()
+                                .unwrap_or(0) as f64
+                                * style.char_width()
+                        } else {
+                            text.chars().count() as f64 * style.char_width()
+                        };
                     }
                     NodeKind::Element { .. } => {
                         let cs = self.style_of(child, style);
@@ -3016,6 +3030,10 @@ impl<'a> Ctx<'a> {
             (l, (r - l).max(0.0))
         };
         let container_lh = parent_style.line_height_px();
+        let no_wrap = matches!(
+            parent_style.white_space,
+            WhiteSpace::Pre | WhiteSpace::NoWrap
+        );
         // text-align: (start offset, extra width to distribute
         // over the line's gaps) for a completed line spanning
         // [lx, lx + lw]. The last line of a paragraph (forced
@@ -3065,14 +3083,14 @@ impl<'a> Ctx<'a> {
                     last_solid = false;
                 }
                 Atom::Space { width: sw, .. } => {
-                    if last_solid && pen + sw <= lx + lw {
+                    if last_solid && (no_wrap || pen + sw <= lx + lw) {
                         pen += sw;
                         last_solid = false;
                     }
                 }
                 solid @ (Atom::Word { .. } | Atom::Atomic { .. } | Atom::InlineBlock { .. }) => {
                     let aw = solid.width();
-                    if !line.is_empty() && pen + aw > lx + lw {
+                    if !line.is_empty() && !no_wrap && pen + aw > lx + lw {
                         let (off, extra) = align_params(&line, lx, lw, false);
                         emit_line(
                             &line,
@@ -3122,7 +3140,9 @@ impl<'a> Ctx<'a> {
     ) {
         match self.doc.node(node).kind.clone() {
             NodeKind::Text(text) => {
-                if parent_style.white_space_pre {
+                if parent_style.white_space == WhiteSpace::Pre
+                    || parent_style.white_space == WhiteSpace::PreWrap
+                {
                     *space_pending = false;
                     for (i, segment) in text.split('\n').enumerate() {
                         if i > 0 {
@@ -3131,8 +3151,95 @@ impl<'a> Ctx<'a> {
                             });
                         }
                         let segment = segment.strip_suffix('\r').unwrap_or(segment);
-                        if !segment.is_empty() {
-                            out.push(make_word(segment.to_string(), parent_style, owner));
+                        if parent_style.white_space == WhiteSpace::Pre {
+                            if !segment.is_empty() {
+                                out.push(make_word(
+                                    segment.to_string(),
+                                    parent_style,
+                                    owner,
+                                ));
+                            }
+                        } else {
+                            // pre-wrap: preserve every space (leading
+                            // ones ride inside the first word of the
+                            // segment), wrap between words.
+                            let mut word = String::new();
+                            let mut spaces = 0usize;
+                            let mut first = true;
+                            for c in segment.chars() {
+                                if c == ' ' || c == '\t' {
+                                    if !word.is_empty() {
+                                        out.push(make_word(
+                                            std::mem::take(&mut word),
+                                            parent_style,
+                                            owner,
+                                        ));
+                                    }
+                                    spaces += 1;
+                                } else {
+                                    if spaces > 0 {
+                                        if first {
+                                            word.push_str(&" ".repeat(spaces));
+                                        } else {
+                                            for _ in 0..spaces {
+                                                out.push(Atom::Space {
+                                                    width: parent_style.char_width(),
+                                                    owner,
+                                                });
+                                            }
+                                        }
+                                        spaces = 0;
+                                    }
+                                    word.push(c);
+                                    first = false;
+                                }
+                            }
+                            if !word.is_empty() {
+                                out.push(make_word(word, parent_style, owner));
+                            } else if spaces > 0 && !first {
+                                for _ in 0..spaces {
+                                    out.push(Atom::Space {
+                                        width: parent_style.char_width(),
+                                        owner,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                } else if parent_style.white_space == WhiteSpace::PreLine {
+                    *space_pending = false;
+                    for (i, segment) in text.split('\n').enumerate() {
+                        if i > 0 {
+                            out.push(Atom::Break {
+                                line_height: parent_style.line_height_px(),
+                            });
+                        }
+                        let segment = segment.strip_suffix('\r').unwrap_or(segment);
+                        let mut word = String::new();
+                        let mut pending = false;
+                        for c in segment.chars() {
+                            if is_collapsible_space(c) {
+                                if !word.is_empty() {
+                                    out.push(make_word(
+                                        std::mem::take(&mut word),
+                                        parent_style,
+                                        owner,
+                                    ));
+                                }
+                                pending = true;
+                            } else {
+                                if pending && word.is_empty() {
+                                    out.push(Atom::Space {
+                                        width: parent_style.char_width(),
+                                        owner,
+                                    });
+                                    pending = false;
+                                }
+                                word.push(c);
+                            }
+                        }
+                        if !word.is_empty() {
+                            out.push(make_word(word, parent_style, owner));
                         }
                     }
                 } else {
@@ -4784,6 +4891,58 @@ mod tests {
         );
         let p = named(&doc, &root, "p")[0];
         assert!(close(p.rect.height, 30.0), "h {}", p.rect.height);
+    }
+
+    #[test]
+    fn white_space_nowrap_prewrap_preline() {
+        // nowrap: one line despite the narrow container.
+        let (doc, root) = lay(
+            "<div style=\"width: 60px; white-space: nowrap; font-size: 20px\">aaaa bbbb</div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        assert!(close(div.rect.height, 24.0), "h {}", div.rect.height);
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        let bbbb = frags.iter().find(|f| f.text.as_deref() == Some("bbbb")).unwrap();
+        assert!(close(bbbb.rect.x, 68.0) && close(bbbb.rect.y, 8.0),
+            "bbbb {},{}", bbbb.rect.x, bbbb.rect.y);
+
+        // pre-wrap: spaces preserved (two spaces), wrapping allowed.
+        let (doc, root) = lay(
+            "<div style=\"white-space: pre-wrap; font-size: 20px\">aa  bb</div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        let bb = frags.iter().find(|f| f.text.as_deref() == Some("bb")).unwrap();
+        assert!(close(bb.rect.x, 56.0), "bb x {}", bb.rect.x);
+
+        // pre-line: newline breaks, spaces still collapse.
+        let (doc, root) = lay(
+            "<div style=\"white-space: pre-line; font-size: 20px\">aa\nbb   cc</div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        assert!(close(div.rect.height, 48.0), "h {}", div.rect.height);
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        let bb = frags.iter().find(|f| f.text.as_deref() == Some("bb")).unwrap();
+        let cc = frags.iter().find(|f| f.text.as_deref() == Some("cc")).unwrap();
+        assert!(close(bb.rect.y, 32.0) && close(cc.rect.y, bb.rect.y),
+            "bb y {} cc y {}", bb.rect.y, cc.rect.y);
+    }
+
+    #[test]
+    fn pre_preferred_width_uses_longest_line() {
+        let (doc, root) = lay(
+            "<div style=\"float: left\"><pre style=\"margin: 0\">ab\nabcd</pre></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // Shrink-to-fit: 4 chars * 9.6 (font 16).
+        assert!(close(divs[0].rect.width, 38.4), "w {}", divs[0].rect.width);
     }
 
     #[test]

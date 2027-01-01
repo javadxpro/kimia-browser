@@ -140,6 +140,16 @@ pub enum TextAlign {
     Justify,
 }
 
+/// `white-space` modes (subset; `break-spaces` ≈ `pre-wrap`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WhiteSpace {
+    Normal,
+    Pre,
+    NoWrap,
+    PreWrap,
+    PreLine,
+}
+
 /// One track size in a grid template (subset).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrackSize {
@@ -202,7 +212,7 @@ pub struct ComputedStyle {
     pub line_height: f64, // factor of font_size
     pub color: Color,
     pub background: Option<Color>,
-    pub white_space_pre: bool,
+    pub white_space: WhiteSpace,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub justify_content: JustifyContent,
@@ -257,7 +267,7 @@ impl ComputedStyle {
             line_height: 1.2,
             color: Color::BLACK,
             background: None,
-            white_space_pre: false,
+            white_space: WhiteSpace::Normal,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
             justify_content: JustifyContent::FlexStart,
@@ -321,7 +331,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         visibility_hidden: parent.visibility_hidden,
         color: parent.color,
         background: None,
-        white_space_pre: parent.white_space_pre,
+        white_space: parent.white_space,
         flex_direction: FlexDirection::Row,
         flex_wrap: FlexWrap::NoWrap,
         justify_content: JustifyContent::FlexStart,
@@ -425,7 +435,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         "pre" => {
             st.margin[0] = em(1.0);
             st.margin[2] = em(1.0);
-            st.white_space_pre = true;
+            st.white_space = WhiteSpace::Pre;
         }
         "hr" => {
             st.margin[0] = em(0.5);
@@ -1724,11 +1734,15 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 style.max_height = l;
             }
         }
-        "white-space" => match value.trim().to_ascii_lowercase().as_str() {
-            "pre" => style.white_space_pre = true,
-            "normal" => style.white_space_pre = false,
-            _ => {}
-        },
+        "white-space" => {
+            style.white_space = match value.trim().to_ascii_lowercase().as_str() {
+                "pre" => WhiteSpace::Pre,
+                "nowrap" => WhiteSpace::NoWrap,
+                "pre-wrap" | "break-spaces" => WhiteSpace::PreWrap,
+                "pre-line" => WhiteSpace::PreLine,
+                _ => WhiteSpace::Normal,
+            };
+        }
         _ => {}
     }
 }
