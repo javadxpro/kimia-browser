@@ -115,6 +115,9 @@ pub enum AlignItems {
     FlexEnd,
     Center,
     Auto,
+    /// Baseline alignment (flex rows; falls back to start
+    /// elsewhere).
+    Baseline,
 }
 
 /// `vertical-align` values (subset).
@@ -2401,6 +2404,7 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 "flex-end" => *target = AlignItems::FlexEnd,
                 "center" => *target = AlignItems::Center,
                 "auto" => *target = AlignItems::Auto,
+                "baseline" => *target = AlignItems::Baseline,
                 _ => {}
             }
         }

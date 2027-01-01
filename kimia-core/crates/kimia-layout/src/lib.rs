@@ -2451,6 +2451,9 @@ impl<'a> Ctx<'a> {
                     mb: f64,
                     align: AlignItems,
                     height_auto: bool,
+                    /// Baseline distance from the top margin edge
+                    /// (bottom margin edge when no baseline).
+                    baseline_dist: f64,
                 }
                 let line_cross = line_crosses[li];
                 let mut placed: Vec<Placed> = Vec::new();
@@ -2521,6 +2524,10 @@ impl<'a> Ctx<'a> {
                             .is_none(),
                         None => true,
                     };
+                    let baseline_dist = bx
+                        .baseline
+                        .map(|bl| item.mt + bl)
+                        .unwrap_or(item.mt + bx.rect.height + item.mb);
                     placed.push(Placed {
                         bx,
                         outer_cross,
@@ -2530,11 +2537,32 @@ impl<'a> Ctx<'a> {
                         mb: item.mb,
                         align: eff_align(item.align),
                         height_auto,
+                        baseline_dist,
                     });
                     cursor_x += outer(item) + gap_col + between;
                 }
+                // Baseline-aligned items share one baseline; the
+                // line grows if ascent+descent exceeds the
+                // natural cross size.
+                let line_baseline = placed
+                    .iter()
+                    .filter(|p| p.align == AlignItems::Baseline)
+                    .map(|p| p.baseline_dist)
+                    .fold(0.0f64, f64::max);
+                let mut line_cross = line_cross;
+                if placed.iter().any(|p| p.align == AlignItems::Baseline) {
+                    let descent = placed
+                        .iter()
+                        .filter(|p| p.align == AlignItems::Baseline)
+                        .map(|p| p.outer_cross - p.baseline_dist)
+                        .fold(0.0f64, f64::max);
+                    line_cross = line_cross.max(line_baseline + descent);
+                }
                 for mut p in placed {
                     match p.align {
+                        AlignItems::Baseline => {
+                            shift_subtree(&mut p.bx, 0.0, line_baseline - p.baseline_dist)
+                        }
                         AlignItems::FlexEnd => {
                             shift_subtree(&mut p.bx, 0.0, line_cross - p.outer_cross)
                         }
@@ -5619,6 +5647,30 @@ mod tests {
         let (dy, _) = find_text(&tds[0], "d").unwrap();
         let (itop, _) = inner(&tds[0]);
         assert!(close(dy, itop), "default top: {dy} vs {itop}");
+    }
+
+    #[test]
+    fn flex_baseline_alignment() {
+        let (doc, root) = lay(
+            "<div style=\"display:flex;align-items:baseline;width:300px\"><div style=\"font-size:10px\">a</div><div style=\"font-size:30px\">b</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        let by_text = |t: &str| {
+            divs.iter()
+                .find(|b| b.children.iter().any(|c| c.text.as_deref() == Some(t)))
+                .unwrap()
+        };
+        let a = by_text("a");
+        let b = by_text("b");
+        // Baselines coincide; the small item sits lower.
+        assert!(
+            close(a.rect.y + a.baseline.unwrap(), b.rect.y + b.baseline.unwrap()),
+            "baselines align: a {:?} b {:?}",
+            a.rect, b.rect
+        );
+        assert!(a.rect.y > b.rect.y, "small item lower: {:?} vs {:?}", a.rect, b.rect);
+        assert!(close(b.rect.y, 8.0), "big item at line top: {:?}", b.rect);
     }
 
     #[test]
