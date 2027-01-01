@@ -62,6 +62,9 @@ sealed interface PaintCommand {
         val fontSize: Float,
         val argb: Int,
         val text: String,
+        /** CSS font-weight (100-900); >= 600 draws bold. */
+        val weight: Int = 400,
+        val italic: Boolean = false,
     ) : PaintCommand
 
     data object Save : PaintCommand
@@ -158,12 +161,16 @@ object NativePaintParser {
                         )
                     }
                     "T" -> if (parts.size >= 6) {
+                        // Font field: size[:weight[:i]].
+                        val fontParts = parts[3].split(':')
                         out += PaintCommand.Text(
                             parts[1].toFloat(),
                             parts[2].toFloat(),
-                            parts[3].toFloat(),
+                            fontParts[0].toFloat(),
                             argb(parts[4]),
                             unescape(parts[5]),
+                            fontParts.getOrNull(1)?.toIntOrNull() ?: 400,
+                            fontParts.getOrNull(2) == "i",
                         )
                     }
                 }
@@ -508,6 +515,13 @@ class NativePaintView @JvmOverloads constructor(
                 is PaintCommand.Text -> {
                     textPaint.color = op.argb
                     textPaint.textSize = op.fontSize
+                    val face = when {
+                        op.weight >= 600 && op.italic -> Typeface.BOLD_ITALIC
+                        op.weight >= 600 -> Typeface.BOLD
+                        op.italic -> Typeface.ITALIC
+                        else -> Typeface.DEFAULT
+                    }
+                    if (textPaint.typeface !== face) textPaint.typeface = face
                     // Rect y is the top of the (1.2em) line box;
                     // drawText wants a baseline.
                     canvas.drawText(op.text, op.x, op.y + op.fontSize * 1.2f, textPaint)

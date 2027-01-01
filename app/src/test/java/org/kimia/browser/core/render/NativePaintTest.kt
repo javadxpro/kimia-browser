@@ -57,6 +57,27 @@ class NativePaintTest {
     }
 
     @Test
+    fun parse_text_font_field_weight_italic() {
+        val ops = NativePaintParser.parse(
+            "T 1.00 2.00 16.00:700:i FF0000 bolditalic\n" +
+                "T 3.00 4.00 12.00 000000 plain\n" +
+                "T 5.00 6.00 14.00:300 112233 light",
+        )
+        assertEquals(3, ops.size)
+        val a = ops[0] as PaintCommand.Text
+        assertEquals(16f, a.fontSize, 0.001f)
+        assertEquals(700, a.weight)
+        assertTrue(a.italic)
+        assertEquals("bolditalic", a.text)
+        val b = ops[1] as PaintCommand.Text
+        assertEquals(400, b.weight)
+        assertTrue(!b.italic)
+        val c = ops[2] as PaintCommand.Text
+        assertEquals(300, c.weight)
+        assertTrue(!c.italic)
+    }
+
+    @Test
     fun parse_fill_and_text_lines() {
         val ops = NativePaintParser.parse(
             "F 8.00 8.00 100.50 20.00 FF0000\n" +
