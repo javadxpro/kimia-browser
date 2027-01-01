@@ -1431,7 +1431,8 @@ impl<'a> Ctx<'a> {
             bx.text = self
                 .doc
                 .get_attribute(node, "alt")
-                .filter(|a| !a.is_empty());
+                .filter(|a| !a.is_empty())
+                .map(|a| a.to_string());
             if bx.background.is_none() {
                 bx.background = Some(Color {
                     r: 238,
