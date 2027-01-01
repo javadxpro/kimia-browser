@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
@@ -65,6 +66,8 @@ sealed interface PaintCommand {
         val width: Float,
         val height: Float,
         val url: String,
+        /** 0 fill, 1 contain, 2 cover, 3 none, 4 scale-down. */
+        val fit: Int = 0,
     ) : PaintCommand
 
     data class Text(
@@ -144,12 +147,20 @@ object NativePaintParser {
                         }
                     }
                     "I" -> if (parts.size >= 6) {
+                        // Remainder is "<fit> <url>"; a
+                        // missing fit token means fill.
+                        val rest = parts[5]
+                        val sp = rest.indexOf(' ')
+                        val fitTok = if (sp > 0) rest.substring(0, sp) else ""
+                        val fitVal = fitTok.toIntOrNull()
+                        val urlTok = if (fitVal != null && sp > 0) rest.substring(sp + 1) else rest
                         out += PaintCommand.Image(
                             parts[1].toFloat(),
                             parts[2].toFloat(),
                             parts[3].toFloat(),
                             parts[4].toFloat(),
-                            unescape(parts[5]),
+                            unescape(urlTok),
+                            fitVal ?: 0,
                         )
                     }
                     "K" -> if (parts.size >= 6) {
@@ -251,6 +262,71 @@ object NativePaintParser {
                 (UrlUtils.isHttp(resolved) || UrlUtils.isHttps(resolved)) -> resolved
             UrlUtils.isHttp(src) || UrlUtils.isHttps(src) -> src
             else -> null
+        }
+    }
+
+    /**
+     * Source/destination rects for an image slot:
+     * `[sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1]` where the
+     * source is in bitmap px and the destination in CSS px
+     * relative to the slot origin. [bmpToCss] converts
+     * bitmap px to CSS px (1/scale). Fit codes: 0 fill,
+     * 1 contain, 2 cover, 3 none, 4 scale-down.
+     */
+    fun fitRects(
+        bmpW: Float,
+        bmpH: Float,
+        bmpToCss: Float,
+        dstW: Float,
+        dstH: Float,
+        fit: Int,
+    ): FloatArray {
+        if (bmpW <= 0f || bmpH <= 0f || dstW <= 0f || dstH <= 0f) {
+            return floatArrayOf(0f, 0f, bmpW, bmpH, 0f, 0f, dstW, dstH)
+        }
+        val aspect = bmpW / bmpH
+        val dstAspect = dstW / dstH
+        fun contain(): FloatArray {
+            val (w, h) = if (dstAspect > aspect) {
+                dstH * aspect to dstH
+            } else {
+                dstW to dstW / aspect
+            }
+            val x0 = (dstW - w) / 2f
+            val y0 = (dstH - h) / 2f
+            return floatArrayOf(0f, 0f, bmpW, bmpH, x0, y0, x0 + w, y0 + h)
+        }
+        fun none(): FloatArray {
+            val w = bmpW * bmpToCss
+            val h = bmpH * bmpToCss
+            val x0 = (dstW - w) / 2f
+            val y0 = (dstH - h) / 2f
+            return floatArrayOf(0f, 0f, bmpW, bmpH, x0, y0, x0 + w, y0 + h)
+        }
+        return when (fit) {
+            1 -> contain()
+            2 -> {
+                // Cover: crop the source to the slot aspect.
+                val sx0: Float
+                val sy0: Float
+                val sw: Float
+                val sh: Float
+                if (aspect > dstAspect) {
+                    sw = bmpH * dstAspect
+                    sh = bmpH
+                    sx0 = (bmpW - sw) / 2f
+                    sy0 = 0f
+                } else {
+                    sw = bmpW
+                    sh = bmpW / dstAspect
+                    sx0 = 0f
+                    sy0 = (bmpH - sh) / 2f
+                }
+                floatArrayOf(sx0, sy0, sx0 + sw, sy0 + sh, 0f, 0f, dstW, dstH)
+            }
+            3 -> none()
+            4 -> if (bmpW * bmpToCss <= dstW && bmpH * bmpToCss <= dstH) none() else contain()
+            else -> floatArrayOf(0f, 0f, bmpW, bmpH, 0f, 0f, dstW, dstH)
         }
     }
 
@@ -420,6 +496,7 @@ class NativePaintView @JvmOverloads constructor(
     private val imageInFlight = mutableSetOf<String>()
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val imageDst = RectF()
+    private val imageSrc = Rect()
 
     fun setPaintList(payload: String?) {
         ops = payload?.let { NativePaintParser.parse(it) } ?: emptyList()
@@ -553,8 +630,16 @@ class NativePaintView @JvmOverloads constructor(
                 is PaintCommand.Image -> {
                     val bmp = bitmapFor(op)
                     if (bmp != null) {
-                        imageDst.set(op.x, op.y, op.x + op.width, op.y + op.height)
-                        canvas.drawBitmap(bmp, null, imageDst, imagePaint)
+                        val r = NativePaintParser.fitRects(
+                            bmp.width.toFloat(), bmp.height.toFloat(),
+                            1f / scale, op.width, op.height, op.fit,
+                        )
+                        imageSrc.set(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt())
+                        imageDst.set(op.x + r[4], op.y + r[5], op.x + r[6], op.y + r[7])
+                        val saved = canvas.save()
+                        canvas.clipRect(op.x, op.y, op.x + op.width, op.y + op.height)
+                        canvas.drawBitmap(bmp, imageSrc, imageDst, imagePaint)
+                        canvas.restoreToCount(saved)
                     }
                     // No bitmap yet: the gray placeholder and
                     // alt text under this op stay visible.

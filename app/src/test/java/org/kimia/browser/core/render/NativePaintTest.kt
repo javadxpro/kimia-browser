@@ -27,12 +27,13 @@ class NativePaintTest {
     @Test
     fun parse_image_line_and_resolve_sources() {
         val ops = NativePaintParser.parse(
-            "I 8.00 10.00 100.00 50.00 images/pic.png",
+            "I 8.00 10.00 100.00 50.00 2 images/pic.png",
         )
         assertEquals(1, ops.size)
         val img = ops[0] as PaintCommand.Image
         assertEquals(8f, img.x, 0.001f)
         assertEquals("images/pic.png", img.url)
+        assertEquals(2, img.fit)
         assertEquals(60f, NativePaintParser.contentHeight(ops), 0.001f)
         // Resolution against the page URL.
         assertEquals(
@@ -54,6 +55,38 @@ class NativePaintTest {
         )
         assertNull(NativePaintParser.resolveImageSource(null, ""))
         assertNull(NativePaintParser.resolveImageSource(null, "relative.png"))
+    }
+
+    @Test
+    fun fit_rects_cover_contain_none() {
+        // Cover: 400x200 into 100x100 crops width to 200 centered.
+        val cover = NativePaintParser.fitRects(400f, 200f, 1f, 100f, 100f, 2)
+        assertEquals(100f, cover[0], 0.001f)
+        assertEquals(300f, cover[2], 0.001f)
+        assertEquals(0f, cover[4], 0.001f)
+        assertEquals(100f, cover[6], 0.001f)
+        // Contain: letterbox to 100x50 centered vertically.
+        val contain = NativePaintParser.fitRects(400f, 200f, 1f, 100f, 100f, 1)
+        assertEquals(0f, contain[4], 0.001f)
+        assertEquals(25f, contain[5], 0.001f)
+        assertEquals(100f, contain[6], 0.001f)
+        assertEquals(75f, contain[7], 0.001f)
+        // None: natural size 40x20 centered in 100x100.
+        val none = NativePaintParser.fitRects(40f, 20f, 1f, 100f, 100f, 3)
+        assertEquals(30f, none[4], 0.001f)
+        assertEquals(40f, none[5], 0.001f)
+        assertEquals(70f, none[6], 0.001f)
+        assertEquals(60f, none[7], 0.001f)
+        // Scale-down: small bitmap behaves as none...
+        val sdSmall = NativePaintParser.fitRects(40f, 20f, 1f, 100f, 100f, 4)
+        assertEquals(30f, sdSmall[4], 0.001f)
+        // ...large bitmap behaves as contain.
+        val sdBig = NativePaintParser.fitRects(400f, 200f, 1f, 100f, 100f, 4)
+        assertEquals(75f, sdBig[7], 0.001f)
+        // Fill (default): full source, full dest.
+        val fill = NativePaintParser.fitRects(400f, 200f, 1f, 100f, 100f, 0)
+        assertEquals(400f, fill[2], 0.001f)
+        assertEquals(100f, fill[6], 0.001f)
     }
 
     @Test
