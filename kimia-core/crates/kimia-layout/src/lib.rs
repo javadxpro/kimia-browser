@@ -5992,6 +5992,44 @@ mod tests {
     }
 
     #[test]
+    fn closed_dialog_and_hidden_input_not_rendered() {
+        let (_doc, root) = lay(
+            "<dialog>dialogsecret</dialog><p>afterwords</p>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(!texts.contains("dialogsecret"), "{texts}");
+        assert!(texts.contains("afterwords"), "{texts}");
+
+        let (_doc, root) = lay("<dialog open>openwords</dialog>", 800.0);
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(texts.contains("openwords"), "{texts}");
+
+        let (_doc, root) = lay(
+            "<p>before<input type=\"hidden\" value=\"secretval\">after</p>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(!texts.contains("secretval"), "{texts}");
+        assert!(texts.contains("before") && texts.contains("after"), "{texts}");
+    }
+
+    #[test]
+    fn content_visibility_hidden_skips_subtree() {
+        let (_doc, root) = lay(
+            "<div style=\"content-visibility: hidden\">cvhidden</div><div>visiblewords</div>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(!texts.contains("cvhidden"), "{texts}");
+        assert!(texts.contains("visiblewords"), "{texts}");
+    }
+
+    #[test]
     fn stylesheet_specificity_and_order() {
         let (doc, root) = lay(
             "<style>div{width:100px} .w{width:200px} #i{width:300px}</style><div class=\"w\" id=\"i\">x</div><div class=\"w\">y</div>",

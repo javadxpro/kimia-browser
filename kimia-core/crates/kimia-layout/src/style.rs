@@ -3316,6 +3316,16 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 style.overflow_hidden = true;
             }
         }
+        "content-visibility" => {
+            // hidden/collapse skip the subtree entirely in
+            // this model (no offscreen rendering pass).
+            if matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "hidden" | "collapse"
+            ) {
+                style.display = Display::None;
+            }
+        }
         "visibility" => {
             style.visibility_hidden = matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -3645,6 +3655,18 @@ pub(crate) fn computed_style(
     if let Some(h) = doc.get_attribute(node, "hidden") {
         if h != "until-found" {
             style.display = Display::None;
+        }
+    }
+    // A <dialog> without open is not rendered; in-flow
+    // rendering stands in for the top layer when open.
+    if tag == "dialog" && doc.get_attribute(node, "open").is_none() {
+        style.display = Display::None;
+    }
+    if tag == "input" {
+        if let Some(t) = doc.get_attribute(node, "type") {
+            if t.eq_ignore_ascii_case("hidden") {
+                style.display = Display::None;
+            }
         }
     }
     if tag == "a" {
