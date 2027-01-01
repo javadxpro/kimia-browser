@@ -63,6 +63,13 @@ object KimiaCore {
     @JvmStatic
     external fun layoutPaintListNative(html: String, viewportWidth: Double): String?
 
+    @JvmStatic
+    external fun layoutPaintListFragNative(
+        html: String,
+        viewportWidth: Double,
+        fragment: String,
+    ): String?
+
     external fun layoutAnchorYNative(html: String, viewportWidth: Double, fragment: String): Double
 
     // ---- Safe wrappers (never throw; null/deny on any failure) ----
