@@ -267,7 +267,7 @@ pub struct ComputedStyle {
     pub opacity: f64,
     /// `aspect-ratio` as width/height (not inherited).
     pub aspect_ratio: Option<f64>,
-    /// `-webkit-line-clamp`/`line-clamp` (not inherited).
+    /// `line-clamp` (incl. the prefixed alias; not inherited).
     pub line_clamp: Option<usize>,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
@@ -1543,6 +1543,16 @@ fn expand_box_values(values: &[Length]) -> Option<[Length; 4]> {
 }
 
 fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &str, value: &str) {
+    // line-clamp, including the vendor-prefixed alias name.
+    if name.ends_with("line-clamp") {
+        let v = value.trim().to_ascii_lowercase();
+        style.line_clamp = if v == "none" {
+            None
+        } else {
+            v.parse::<usize>().ok().filter(|&n| n >= 1)
+        };
+        return;
+    }
     match name {
         "display" => match value.trim().to_ascii_lowercase().as_str() {
             "block" | "table-caption" => style.display = Display::Block,
@@ -1728,14 +1738,6 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     break;
                 }
             }
-        }
-        "-webkit-line-clamp" | "line-clamp" => {
-            let v = value.trim().to_ascii_lowercase();
-            style.line_clamp = if v == "none" {
-                None
-            } else {
-                v.parse::<usize>().ok().filter(|&n| n >= 1)
-            };
         }
         "aspect-ratio" => {
             style.aspect_ratio = parse_aspect_ratio(value);

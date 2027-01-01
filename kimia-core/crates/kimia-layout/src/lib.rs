@@ -3634,9 +3634,17 @@ impl<'a> Ctx<'a> {
             }
         }
         let mut pen = lx;
-        for atom in atoms {
+        let clamp = parent_style.line_clamp;
+        let mut lines_done = 0usize;
+        let mut stopped = false;
+        let mut atom_iter = atoms.into_iter().peekable();
+        while let Some(atom) = atom_iter.next() {
             match atom {
                 Atom::Break { line_height: blh } => {
+                    let last_allowed = clamp.map_or(false, |c| lines_done + 1 >= c);
+                    if last_allowed && atom_iter.peek().is_some() {
+                        ellipsize_line(&mut line, lx, lw, parent_style, container_node, true);
+                    }
                     let (off, extra) = align_params(&line, lx, lw, true);
                     let lt0 = line_top;
                     let ab = emit_line(
@@ -3651,6 +3659,11 @@ impl<'a> Ctx<'a> {
                     );
                     if !line.is_empty() {
                         last_base = Some((lt0 - top) + ab);
+                    }
+                    lines_done += 1;
+                    if last_allowed {
+                        stopped = true;
+                        break;
                     }
                     line.clear();
                     let b = bounds(line_top, container_lh.max(blh));
@@ -3669,6 +3682,33 @@ impl<'a> Ctx<'a> {
                 solid @ (Atom::Word { .. } | Atom::Atomic { .. } | Atom::InlineBlock { .. }) => {
                     let aw = solid.width();
                     if !line.is_empty() && !no_wrap && pen + aw > lx + lw {
+                        if clamp.map_or(false, |c| lines_done + 1 >= c) {
+                            ellipsize_line(
+                                &mut line,
+                                lx,
+                                lw,
+                                parent_style,
+                                container_node,
+                                true,
+                            );
+                            let (off, extra) = align_params(&line, lx, lw, true);
+                            let lt0 = line_top;
+                            let ab = emit_line(
+                                &line,
+                                &mut boxes,
+                                &mut line_top,
+                                container_lh,
+                                parent_style.font_size,
+                                off,
+                                extra,
+                                container_node,
+                            );
+                            if !line.is_empty() {
+                                last_base = Some((lt0 - top) + ab);
+                            }
+                            stopped = true;
+                            break;
+                        }
                         let (off, extra) = align_params(&line, lx, lw, false);
                         let lt0 = line_top;
                         let ab = emit_line(
@@ -3682,6 +3722,7 @@ impl<'a> Ctx<'a> {
                             container_node,
                         );
                         last_base = Some((lt0 - top) + ab);
+                        lines_done += 1;
                         line.clear();
                         let b = bounds(line_top, container_lh);
                         lx = b.0;
@@ -3693,56 +3734,17 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        if !stopped {
         // text-overflow: ellipsis — when a nowrap line in an
         // overflow-clipped container overflows, truncate it
-        // and append "…" (single-line only, per spec).
+        // and append "…" (single-line only, per spec). A
+        // line-clamp of 1 under nowrap does the same.
         if no_wrap
-            && parent_style.text_overflow == TextOverflow::Ellipsis
-            && parent_style.overflow_hidden
-            && !line.is_empty()
+            && ((parent_style.overflow_hidden
+                && parent_style.text_overflow == TextOverflow::Ellipsis)
+                || clamp == Some(1))
         {
-            let ell_w = parent_style.char_width();
-            let total = line
-                .iter()
-                .map(|(a, x)| x + a.width())
-                .fold(0.0f64, f64::max)
-                - lx;
-            if total > lw && lw > ell_w {
-                let avail = lw - ell_w;
-                while let Some((atom, ax)) = line.last().map(|(a, x)| (a, *x)) {
-                    if ax + atom.width() - lx <= avail {
-                        break;
-                    }
-                    match atom {
-                        Atom::Word { text, width: ww, .. } => {
-                            let per = ww / text.chars().count().max(1) as f64;
-                            let keep =
-                                (((avail - (ax - lx)) / per).floor().max(0.0)) as usize;
-                            if keep == 0 {
-                                line.pop();
-                                continue;
-                            }
-                            let new_text: String = text.chars().take(keep).collect();
-                            if let Some((a, _)) = line.last_mut() {
-                                if let Atom::Word { text: t, width: w, .. } = a {
-                                    *t = new_text;
-                                    *w = keep as f64 * per;
-                                }
-                            }
-                            break;
-                        }
-                        _ => {
-                            line.pop();
-                        }
-                    }
-                }
-                while matches!(line.last(), Some((Atom::Space { .. }, _))) {
-                    line.pop();
-                }
-                let ex = line.last().map(|(a, x)| x + a.width()).unwrap_or(lx);
-                let ell = make_word("\u{2026}".to_string(), parent_style, Some(container_node));
-                line.push((ell, ex));
-            }
+            ellipsize_line(&mut line, lx, lw, parent_style, container_node, false);
         }
         let (off, extra) = align_params(&line, lx, lw, true);
         let lt0 = line_top;
@@ -3758,6 +3760,7 @@ impl<'a> Ctx<'a> {
                         );
         if !line.is_empty() {
             last_base = Some((lt0 - top) + ab);
+        }
         }
         (boxes, line_top - top, last_base)
     }
@@ -4372,6 +4375,69 @@ fn apply_text_transform(text: &str, tt: TextTransform) -> String {
             out
         }
     }
+}
+
+/// Truncates a line to fit beside an ellipsis glyph and
+/// appends "\u{2026}". With `force`, truncation happens even
+/// if the line fits (line-clamp, where more content follows
+/// but must be dropped); otherwise only on overflow
+/// (text-overflow).
+fn ellipsize_line(
+    line: &mut Vec<(Atom, f64)>,
+    lx: f64,
+    lw: f64,
+    style: &ComputedStyle,
+    owner: NodeId,
+    force: bool,
+) {
+    if line.is_empty() {
+        return;
+    }
+    let ell_w = style.char_width();
+    if lw <= ell_w {
+        return;
+    }
+    let total = line
+        .iter()
+        .map(|(a, x)| x + a.width())
+        .fold(0.0f64, f64::max)
+        - lx;
+    if !force && total <= lw {
+        return;
+    }
+    let avail = lw - ell_w;
+    while let Some((atom, ax)) = line.last().map(|(a, x)| (a, *x)) {
+        if ax + atom.width() - lx <= avail {
+            break;
+        }
+        match atom {
+            Atom::Word { text, width: ww, .. } => {
+                let per = ww / text.chars().count().max(1) as f64;
+                let keep = (((avail - (ax - lx)) / per).floor().max(0.0)) as usize;
+                if keep == 0 {
+                    line.pop();
+                    continue;
+                }
+                let new_text: String = text.chars().take(keep).collect();
+                if let Some((a, _)) = line.last_mut() {
+                    if let Atom::Word { text: t, width: w, .. } = a {
+                        *t = new_text;
+                        *w = keep as f64 * per;
+                    }
+                }
+                break;
+            }
+            _ => {
+                line.pop();
+            }
+        }
+    }
+    while matches!(line.last(), Some((Atom::Space { .. }, _))) {
+        line.pop();
+    }
+    let ex = line.last().map(|(a, x)| x + a.width()).unwrap_or(lx);
+    let ell = make_word("\u{2026}".to_string(), style, Some(owner));
+    line.push((ell, ex));
 }
 
 fn make_word(text: String, style: &ComputedStyle, owner: Option<NodeId>) -> Atom {
@@ -6177,6 +6243,60 @@ mod tests {
         );
         let divs = named(&doc, &root, "div");
         assert!(close(divs[1].rect.height, 120.0), "col min-height {}", divs[1].rect.height);
+    }
+
+    #[test]
+    fn line_clamp_limits_lines_with_ellipsis() {
+        let texts = |ops: &[PaintOp]| -> Vec<String> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // 100px box, 38.4px words: two words per line.
+        let (doc, root) = lay(
+            "<div style=\"width: 100px; line-clamp: 2\">aaaa bbbb cccc dddd eeee ffff</div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        let ts = texts(&ops);
+        assert!(ts.contains(&"dddd".to_string()), "clamp2 words: {ts:?}");
+        assert!(ts.contains(&"\u{2026}".to_string()), "clamp2 ellipsis: {ts:?}");
+        assert!(!ts.contains(&"eeee".to_string()), "clamped away: {ts:?}");
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.height, 38.4), "clamp2 height {}", d.rect.height);
+
+        // Clamp 1: only the first line, ellipsized.
+        let (doc, root) = lay(
+            "<div style=\"width: 100px; line-clamp: 1\">aaaa bbbb cccc dddd</div>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(ts.contains(&"bbbb".to_string()), "clamp1 words: {ts:?}");
+        assert!(ts.contains(&"\u{2026}".to_string()), "clamp1 ellipsis: {ts:?}");
+        assert!(!ts.contains(&"cccc".to_string()), "clamped away: {ts:?}");
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.height, 19.2), "clamp1 height {}", d.rect.height);
+
+        // Content that fits within the clamp: no ellipsis.
+        let (_, root) = lay(
+            "<div style=\"width: 100px; line-clamp: 2\">aaaa bbbb</div>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(!ts.contains(&"\u{2026}".to_string()), "fits: {ts:?}");
+
+        // Unclamped control: three lines, no ellipsis.
+        let (doc, root) = lay(
+            "<div style=\"width: 100px\">aaaa bbbb cccc dddd eeee ffff</div>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(ts.contains(&"ffff".to_string()), "control words: {ts:?}");
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.height, 57.6), "control height {}", d.rect.height);
     }
 
     #[test]
