@@ -7157,19 +7157,30 @@ mod tests {
             800.0,
         );
         let divs = named(&doc, &root, "div");
-        // divs[0]=container, [1]=b, [2]=a, [3]=c (document order).
-        assert!(close(divs[3].rect.x, 8.0), "c first: {:?}", divs[3].rect);
-        assert!(close(divs[2].rect.x, 58.0), "a second: {:?}", divs[2].rect);
-        assert!(close(divs[1].rect.x, 108.0), "b third: {:?}", divs[1].rect);
+        // Identify items by their text (named() walks the laid
+        // out tree, whose order here is the visual one).
+        let by_text = |t: &str| {
+            divs.iter()
+                .find(|b| b.children.iter().any(|c| c.text.as_deref() == Some(t)))
+                .unwrap()
+        };
+        assert!(close(by_text("c").rect.x, 8.0), "c first: {:?}", by_text("c").rect);
+        assert!(close(by_text("a").rect.x, 58.0), "a second: {:?}", by_text("a").rect);
+        assert!(close(by_text("b").rect.x, 108.0), "b third: {:?}", by_text("b").rect);
         // Grid auto-placement follows the same ordering.
         let (doc, root) = lay(
             "<div style=\"display:grid;grid-template-columns:50px 50px 50px;width:150px\"><div style=\"order:3\">c</div><div style=\"order:1\">a</div><div style=\"order:2\">b</div></div>",
             800.0,
         );
         let divs = named(&doc, &root, "div");
-        assert!(close(divs[2].rect.x, 8.0), "grid a col0: {:?}", divs[2].rect);
-        assert!(close(divs[3].rect.x, 58.0), "grid b col1: {:?}", divs[3].rect);
-        assert!(close(divs[1].rect.x, 108.0), "grid c col2: {:?}", divs[1].rect);
+        let by_text = |t: &str| {
+            divs.iter()
+                .find(|b| b.children.iter().any(|c| c.text.as_deref() == Some(t)))
+                .unwrap()
+        };
+        assert!(close(by_text("a").rect.x, 8.0), "grid a col0: {:?}", by_text("a").rect);
+        assert!(close(by_text("b").rect.x, 58.0), "grid b col1: {:?}", by_text("b").rect);
+        assert!(close(by_text("c").rect.x, 108.0), "grid c col2: {:?}", by_text("c").rect);
     }
 
     #[test]
