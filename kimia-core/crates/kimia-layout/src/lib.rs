@@ -6376,15 +6376,34 @@ mod tests {
             (0usize, f64::NEG_INFINITY),
             |(n, last), y| if *y > last + 1.0 { (n + 1, *y) } else { (n, last) },
         ).0;
-        // Balanced columns: roughly half the single-column height.
+        // Balanced multicol keeps roughly the full-width
+        // single-column height (content flows down column 1,
+        // then column 2) — unlike a lone narrow column.
         let plain_h = plain.iter().map(|(_, y, _)| *y).fold(0.0f64, f64::max);
         let multi_h = multi_ys.iter().copied().fold(0.0f64, f64::max);
-        assert!(multi_h < plain_h * 0.75, "balanced shorter: {multi_h} vs {plain_h}");
+        assert!(
+            (multi_h - plain_h).abs() < 40.0,
+            "balanced height ~ full width: {multi_h} vs {plain_h}"
+        );
+        let (doc1, root1) = lay(&format!("<div style=\"width:192px\">{words}</div>"), 800.0);
+        let narrow_h = named(&doc1, &root1, "div")[0].rect.height;
+        assert!(narrow_h > multi_h + 40.0, "narrow single column taller: {narrow_h}");
         // Both columns are used (some text starts right of halfway).
         let max_x = multi.iter().map(|(x, _, _)| *x).fold(0.0f64, f64::max);
         assert!(max_x > 200.0, "second column used: max_x={max_x}");
-        // Wrap happens at column width: more visual rows than plain.
-        assert!(multi_lines >= plain_lines, "lines: {multi_lines} vs {plain_lines}");
+        // Wrap happens at column width: first visual row holds
+        // fewer words than the full-width first row.
+        let first_row = |ops: &[(f64, f64, String)]| -> usize {
+            let ymin = ops.iter().map(|(_, y, _)| *y).fold(f64::INFINITY, f64::min);
+            ops.iter().filter(|(_, y, _)| (*y - ymin).abs() < 1.0).count()
+        };
+        assert!(
+            first_row(&multi) < first_row(&plain),
+            "narrower first row: {} vs {}",
+            first_row(&multi),
+            first_row(&plain)
+        );
+        let _ = (plain_lines, multi_lines);
         // Block child disables multicol (full-width block).
         let (doc, root) = lay(
             "<div style=\"width:400px;columns:2\"><p>block</p></div>",
