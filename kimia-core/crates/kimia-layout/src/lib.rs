@@ -134,6 +134,8 @@ pub struct LayoutBox {
     pub image_fit: u8,
     /// `background-size` code for `background_image` paint.
     pub background_fit: u8,
+    /// `background-position` (x, y) for `background_image`.
+    pub background_pos: (Length, Length),
     /// Resolved `column-rule` width in px (0 = none).
     pub column_rule_width: f64,
     pub column_rule_color: Color,
@@ -231,7 +233,7 @@ pub enum PaintOp {
     /// `background-image`); the URL is as written in the
     /// page (the host resolves it). Fit: 0 fill, 1
     /// contain, 2 cover, 3 none, 4 scale-down.
-    Image(Rect, String, u8),
+    Image(Rect, String, u8, (i32, i32)),
     Text {
         rect: Rect,
         text: String,
@@ -510,11 +512,31 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
     if let Some(img_url) = &b.background_image {
         // background-image over the background color,
         // stretched to the border box (radius does not
-        // clip it in this subset).
+        // clip it in this subset). Position travels as
+        // percent*100 per axis (percentages directly;
+        // lengths as a fraction of the area).
+        let pos_of = |len: Length, area: f64| -> i32 {
+            match len {
+                Length::Percent(p) => (p * 100.0).round() as i32,
+                other => {
+                    let v = other.resolve(b.font_size, Some(area)).unwrap_or(0.0);
+                    if area > 0.0 {
+                        (v / area * 10000.0).round() as i32
+                    } else {
+                        0
+                    }
+                }
+            }
+        };
+        let pos = (
+            pos_of(b.background_pos.0, b.rect.width),
+            pos_of(b.background_pos.1, b.rect.height),
+        );
         ops.push(PaintOp::Image(
             shifted(b.rect, dx, dy),
             img_url.clone(),
             b.background_fit,
+            pos,
         ));
     }
     let bw = b.border_width;
@@ -620,7 +642,12 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
             if let Some(src) = &b.image {
                 // After the gray fill and alt text above, so
                 // a decoded bitmap covers the placeholder.
-                ops.push(PaintOp::Image(shifted(trect, dx, dy), src.clone(), b.image_fit));
+                ops.push(PaintOp::Image(
+                    shifted(trect, dx, dy),
+                    src.clone(),
+                    b.image_fit,
+                    (5000, 5000),
+                ));
             }
         }
         if b.kind == BoxKind::Text && b.text_decoration != 0 {
@@ -2096,6 +2123,7 @@ impl<'a> Ctx<'a> {
             background_image: style.background_image.clone(),
             image_fit: style.object_fit,
             background_fit: style.background_fit,
+            background_pos: style.background_pos,
             font_weight: style.font_weight,
             font_italic: style.font_italic,
             link: None,
@@ -2244,6 +2272,7 @@ impl<'a> Ctx<'a> {
                     transform_rotate: 0.0,
                     background_gradient: None,
                     background_fit: 0,
+                    background_pos: (Length::Percent(0.0), Length::Percent(0.0)),
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -3259,6 +3288,7 @@ impl<'a> Ctx<'a> {
                                 transform_rotate: 0.0,
                                 background_gradient: None,
                                 background_fit: 0,
+                                background_pos: (Length::Percent(0.0), Length::Percent(0.0)),
                                 border_radius: Length::Px(0.0),
                                 outline_width: 0.0,
                                 outline_offset: 0.0,
@@ -3654,6 +3684,7 @@ impl<'a> Ctx<'a> {
                             transform_rotate: 0.0,
                             background_gradient: None,
                             background_fit: 0,
+                            background_pos: (Length::Percent(0.0), Length::Percent(0.0)),
                             border_radius: Length::Px(0.0),
                             outline_width: 0.0,
                             outline_offset: 0.0,
@@ -4398,6 +4429,7 @@ impl<'a> Ctx<'a> {
                         transform_rotate: 0.0,
                         background_gradient: None,
                         background_fit: 0,
+                        background_pos: (Length::Percent(0.0), Length::Percent(0.0)),
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -6087,6 +6119,7 @@ fn emit_line(
                         transform_rotate: 0.0,
                         background_gradient: None,
                         background_fit: 0,
+                        background_pos: (Length::Percent(0.0), Length::Percent(0.0)),
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -6155,6 +6188,7 @@ fn emit_line(
                         background_gradient: None,
                         background_image: None,
                         background_fit: 0,
+                        background_pos: (Length::Percent(0.0), Length::Percent(0.0)),
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -6241,6 +6275,7 @@ fn emit_line(
                     transform_rotate: 0.0,
                     background_gradient: None,
                     background_fit: 0,
+                    background_pos: (Length::Percent(0.0), Length::Percent(0.0)),
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -6927,6 +6962,40 @@ mod tests {
         assert!(
             (offset_y - plain_y - 6.0).abs() < 0.5,
             "offset moves underline: {plain_y} -> {offset_y}"
+        );
+    }
+
+    #[test]
+    fn background_position_reaches_paint_op() {
+        let pos_of = |html: &str| -> (i32, i32) {
+            let (_doc, root) = lay(html, 800.0);
+            paint(&root)
+                .into_iter()
+                .find_map(|op| match op {
+                    PaintOp::Image(_, _, _, pos) => Some(pos),
+                    _ => None,
+                })
+                .expect("image op")
+        };
+        // Default position is 0% 0%.
+        assert_eq!(
+            pos_of("<div style=\"background-image:url(bg.png);width:100px;height:50px\">words</div>"),
+            (0, 0)
+        );
+        // right bottom = 100% 100%.
+        assert_eq!(
+            pos_of("<div style=\"background-image:url(bg.png);background-position:right bottom;width:100px;height:50px\">words</div>"),
+            (10000, 10000)
+        );
+        // center alone centers both axes.
+        assert_eq!(
+            pos_of("<div style=\"background-image:url(bg.png);background-position:center;width:100px;height:50px\">words</div>"),
+            (5000, 5000)
+        );
+        // <img> defaults to the CSS 50% 50% object position.
+        assert_eq!(
+            pos_of("<img src=\"pic.png\" alt=\"x\">"),
+            (5000, 5000)
         );
     }
 
@@ -7936,7 +8005,7 @@ mod tests {
         assert!(img_at.is_some(), "image op: {os:?}");
         assert!(alt_at.is_some() && alt_at < img_at, "alt under image: {os:?}");
         match &os[img_at.unwrap()] {
-            PaintOp::Image(_, url, fit) => {
+            PaintOp::Image(_, url, fit, _) => {
                 assert_eq!(url, "pic.png");
                 assert_eq!(*fit, 0, "default fill");
             }
@@ -7948,7 +8017,7 @@ mod tests {
         // Block-level img also carries the src.
         let os = ops_of("<div><img src=\"big.jpg\" style=\"display:block\"></div>");
         assert!(
-            os.iter().any(|o| matches!(o, PaintOp::Image(_, u, _) if u == "big.jpg")),
+            os.iter().any(|o| matches!(o, PaintOp::Image(_, u, _, _) if u == "big.jpg")),
             "block img: {os:?}"
         );
     }
@@ -8016,7 +8085,7 @@ mod tests {
             paint(&root)
                 .iter()
                 .filter_map(|op| match op {
-                    PaintOp::Image(_, u, _) => Some(u.clone()),
+                    PaintOp::Image(_, u, _, _) => Some(u.clone()),
                     _ => None,
                 })
                 .collect()
@@ -8036,14 +8105,14 @@ mod tests {
         let (_, root) = lay("<div style=\"background-image:url(bg.png);background-size:cover;width:10px;height:10px\"></div>", 800.0);
         let os = paint(&root);
         assert!(
-            os.iter().any(|o| matches!(o, PaintOp::Image(_, _, 2))),
+            os.iter().any(|o| matches!(o, PaintOp::Image(_, _, 2, _))),
             "bg cover: {os:?}"
         );
         // object-fit on inline img.
         let (_, root) = lay("<img src=\"a.png\" style=\"object-fit:cover\">", 800.0);
         let os = paint(&root);
         assert!(
-            os.iter().any(|o| matches!(o, PaintOp::Image(_, _, 2))),
+            os.iter().any(|o| matches!(o, PaintOp::Image(_, _, 2, _))),
             "object-fit cover: {os:?}"
         );
         // Linear-gradient parsing: direction + stops.
@@ -8074,7 +8143,7 @@ mod tests {
         let pick = |html: &str| -> Option<String> {
             let (_, root) = lay(html, 800.0);
             paint(&root).iter().find_map(|op| match op {
-                PaintOp::Image(_, u, _) => Some(u.clone()),
+                PaintOp::Image(_, u, _, _) => Some(u.clone()),
                 _ => None,
             })
         };
@@ -8101,7 +8170,7 @@ mod tests {
         let pick_at = |w: f64| -> Option<String> {
             let (_, root) = lay(pic, w);
             paint(&root).iter().find_map(|op| match op {
-                PaintOp::Image(_, u, _) => Some(u.clone()),
+                PaintOp::Image(_, u, _, _) => Some(u.clone()),
                 _ => None,
             })
         };
@@ -8111,7 +8180,7 @@ mod tests {
         let pic2 = "<picture><source type=\"image/svg+xml\" srcset=\"vec.svg\"><img src=\"raster.jpg\"></picture>";
         let (_, root) = lay(pic2, 800.0);
         let got = paint(&root).iter().find_map(|op| match op {
-            PaintOp::Image(_, u, _) => Some(u.clone()),
+            PaintOp::Image(_, u, _, _) => Some(u.clone()),
             _ => None,
         });
         assert_eq!(got.as_deref(), Some("raster.jpg"), "svg skipped");
@@ -8127,7 +8196,7 @@ mod tests {
             paint(&root)
         };
         assert!(
-            os.iter().any(|o| matches!(o, PaintOp::Image(_, u, _) if u == "thumb.jpg")),
+            os.iter().any(|o| matches!(o, PaintOp::Image(_, u, _, _) if u == "thumb.jpg")),
             "video poster: {os:?}"
         );
     }

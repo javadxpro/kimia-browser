@@ -486,6 +486,9 @@ pub struct ComputedStyle {
     /// `background-size` coded: 0 fill (auto/lengths),
     /// 1 contain, 2 cover (not inherited).
     pub background_fit: u8,
+    /// `background-position` (x, y); percentages are
+    /// alignment fractions (0 = start, 100 = end).
+    pub background_pos: (Length, Length),
     /// `linear-gradient(...)` background (not inherited).
     pub background_gradient: Option<Gradient>,
     /// `background-image: url(...)` value as written
@@ -607,6 +610,7 @@ impl ComputedStyle {
             object_fit: 0,
             background_gradient: None,
             background_fit: 0,
+            background_pos: (Length::Percent(0.0), Length::Percent(0.0)),
             white_space: WhiteSpace::Normal,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
@@ -746,6 +750,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         object_fit: 0,
         background_gradient: None,
         background_fit: 0,
+        background_pos: (Length::Percent(0.0), Length::Percent(0.0)),
         white_space: parent.white_space,
         flex_direction: FlexDirection::Row,
         flex_wrap: FlexWrap::NoWrap,
@@ -1834,6 +1839,38 @@ fn parse_counter_list(value: &str, default: i64) -> Vec<(String, i64)> {
         out.push((name.to_string(), val));
     }
     out
+}
+
+fn parse_background_position(value: &str) -> (Length, Length) {
+    let zero = Length::Percent(0.0);
+    let mid = Length::Percent(50.0);
+    let mut x: Option<Length> = None;
+    let mut y: Option<Length> = None;
+    for tok in value.trim().split_whitespace() {
+        let t = tok.to_ascii_lowercase();
+        match t.as_str() {
+            "left" => x = Some(Length::Percent(0.0)),
+            "right" => x = Some(Length::Percent(100.0)),
+            "top" => y = Some(Length::Percent(0.0)),
+            "bottom" => y = Some(Length::Percent(100.0)),
+            "center" => {
+                if x.is_none() {
+                    x = Some(mid);
+                } else {
+                    y = Some(mid);
+                }
+            }
+            _ => {
+                let len = parse_length(&t).unwrap_or(zero);
+                if x.is_none() {
+                    x = Some(len);
+                } else if y.is_none() {
+                    y = Some(len);
+                }
+            }
+        }
+    }
+    (x.unwrap_or(mid), y.unwrap_or(mid))
 }
 
 fn parse_grid_areas(value: &str) -> Option<Vec<Vec<Option<String>>>> {
@@ -2978,6 +3015,9 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 "scale-down" => 4,
                 _ => 0,
             };
+        }
+        "background-position" => {
+            style.background_pos = parse_background_position(value);
         }
         "background-size" => {
             // Only the keyword forms are modeled;

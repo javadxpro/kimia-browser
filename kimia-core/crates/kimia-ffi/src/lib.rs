@@ -108,7 +108,7 @@ fn layout_paint_list_fragment(
                     r.x, r.y, r.width, r.height, rad, c.r, c.g, c.b, c.a
                 );
             }
-            kimia_layout::PaintOp::Image(r, url, fit) => {
+            kimia_layout::PaintOp::Image(r, url, fit, pos) => {
                 let mut esc = String::with_capacity(url.len());
                 for ch in url.chars() {
                     match ch {
@@ -119,7 +119,7 @@ fn layout_paint_list_fragment(
                         _ => esc.push(ch),
                     }
                 }
-                let _ = writeln!(out, "I {:.2} {:.2} {:.2} {:.2} {} {}", r.x, r.y, r.width, r.height, fit, esc);
+                let _ = writeln!(out, "I {:.2} {:.2} {:.2} {:.2} {} {} {} {}", r.x, r.y, r.width, r.height, fit, pos.0, pos.1, esc);
             }
             kimia_layout::PaintOp::RoundStroke(r, rad, w, c) => {
                 let _ = writeln!(
