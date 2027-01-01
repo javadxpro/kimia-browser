@@ -119,6 +119,10 @@ pub struct LayoutBox {
     pub text_decoration: u8,
     /// `text-shadow` copies painted under Text fragments.
     pub text_shadow: std::rc::Rc<[TextShadow]>,
+    /// Outline ring (outside the border box; paint only).
+    pub outline_width: f64,
+    pub outline_offset: f64,
+    pub outline_color: Option<Color>,
     /// Visual offset from `transform: translate(...)`:
     /// layout is unaffected; paint shifts this box's whole
     /// subtree by it (accumulated down the tree).
@@ -324,6 +328,23 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
                 tint(b.border_color),
             ));
         }
+    }
+    if b.outline_width > 0.0 {
+        // Outline ring outside the border box (styles other
+        // than none paint as solid in this subset).
+        let ow = b.outline_width;
+        let (x, y, w, h) = (
+            b.rect.x + dx - b.outline_offset - ow,
+            b.rect.y + dy - b.outline_offset - ow,
+            b.rect.width + 2.0 * (b.outline_offset + ow),
+            b.rect.height + 2.0 * (b.outline_offset + ow),
+        );
+        let col = tint(b.outline_color.unwrap_or(b.color));
+        ops.push(PaintOp::Fill(Rect { x, y, width: w, height: ow }, col));
+        ops.push(PaintOp::Fill(Rect { x, y: y + h - ow, width: w, height: ow }, col));
+        let mid_h = (h - 2.0 * ow).max(0.0);
+        ops.push(PaintOp::Fill(Rect { x, y: y + ow, width: ow, height: mid_h }, col));
+        ops.push(PaintOp::Fill(Rect { x: x + w - ow, y: y + ow, width: ow, height: mid_h }, col));
     }
     if b.kind == BoxKind::Text || b.kind == BoxKind::Atomic {
         // Atomic placeholder text (img alt) sits inside the
@@ -1501,6 +1522,9 @@ impl<'a> Ctx<'a> {
             visual_offset: (0.0, 0.0),
             text_decoration: 0,
             text_shadow: Default::default(),
+            outline_width: style.outline_width,
+            outline_offset: style.outline_offset,
+            outline_color: style.outline_color,
             link: None,
             border_color: style.border_color,
             background: style.background,
@@ -1597,6 +1621,9 @@ impl<'a> Ctx<'a> {
                     visual_offset: (0.0, 0.0),
                     text_decoration: 0,
                     text_shadow: Default::default(),
+                    outline_width: 0.0,
+                    outline_offset: 0.0,
+                    outline_color: None,
                     link: None,
                     border_color: Color::BLACK,
                     background: None,
@@ -2526,6 +2553,9 @@ impl<'a> Ctx<'a> {
                                 visual_offset: (0.0, 0.0),
                                 text_decoration: 0,
                                 text_shadow: Default::default(),
+                                outline_width: 0.0,
+                                outline_offset: 0.0,
+                                outline_color: None,
                                 link: None,
                                 border_color: Color::BLACK,
                                 background: None,
@@ -2901,6 +2931,9 @@ impl<'a> Ctx<'a> {
                             visual_offset: (0.0, 0.0),
                             text_decoration: 0,
                             text_shadow: Default::default(),
+                            outline_width: 0.0,
+                            outline_offset: 0.0,
+                            outline_color: None,
                             link: None,
                             border_color: Color::BLACK,
                             background: None,
@@ -3544,6 +3577,9 @@ impl<'a> Ctx<'a> {
                         visual_offset: (0.0, 0.0),
                         text_decoration: 0,
                         text_shadow: Default::default(),
+                        outline_width: 0.0,
+                        outline_offset: 0.0,
+                        outline_color: None,
                         link: None,
                         border_color: Color::BLACK,
                         background: None,
@@ -4030,6 +4066,9 @@ impl<'a> Ctx<'a> {
                             link: link.clone(),
                             text_decoration,
                             text_shadow: text_shadow.clone(),
+                            outline_width: 0.0,
+                            outline_offset: 0.0,
+                            outline_color: None,
                         };
                         let mut rest = text.as_str();
                         while rest.chars().count() > take {
@@ -4846,6 +4885,9 @@ fn emit_line(
                         visual_offset: (0.0, 0.0),
                         text_decoration: 0,
                         text_shadow: Default::default(),
+                        outline_width: 0.0,
+                        outline_offset: 0.0,
+                        outline_color: None,
                         link: link.clone(),
                         border_color: Color::BLACK,
                         background: if *gray_bg {
@@ -4912,6 +4954,9 @@ fn emit_line(
                     visual_offset: (0.0, 0.0),
                     text_decoration: 0,
                     text_shadow: Default::default(),
+                    outline_width: 0.0,
+                    outline_offset: 0.0,
+                    outline_color: None,
                     link: None,
                     border_color: Color::BLACK,
                     background: None,
@@ -5867,6 +5912,45 @@ mod tests {
             800.0,
         );
         assert!(close(by_text(&doc, &root, "c"), by_text(&doc, &root, "a")), "dense fills hole");
+    }
+
+    #[test]
+    fn outline_paints_ring_outside_border_box() {
+        let fills = |ops: &[PaintOp]| -> Vec<(Rect, Color)> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Fill(r, c) => Some((*r, *c)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (doc, root) = lay(
+            "<div style=\"width:100px;height:50px;margin:10px;outline:2px solid #ff0000;outline-offset:3px\">x</div>",
+            800.0,
+        );
+        let fs = fills(&paint(&root));
+        let reds: Vec<&Rect> = fs
+            .iter()
+            .filter(|(_, c)| c.r == 255 && c.g == 0 && c.b == 0)
+            .map(|(r, _)| r)
+            .collect();
+        assert_eq!(reds.len(), 4, "outline strips: {fs:?}");
+        let divs = named(&doc, &root, "div");
+        let top = reds.iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
+        // Top strip: border-box top - offset(3) - width(2).
+        assert!(close(top, divs[0].rect.y - 5.0), "ring top {top} box {:?}", divs[0].rect);
+        // outline:none paints nothing.
+        let (_, root) = lay("<div style=\"width:100px;outline:none\">x</div>", 800.0);
+        let fs = fills(&paint(&root));
+        assert!(fs.is_empty(), "none paints nothing: {fs:?}");
+        // currentColor default: no color token -> element color.
+        let (_, root) = lay(
+            "<div style=\"width:100px;height:20px;color:#00ff00;outline:1px solid\">x</div>",
+            800.0,
+        );
+        let fs = fills(&paint(&root));
+        let greens = fs.iter().filter(|(_, c)| c.g == 255 && c.r == 0 && c.b == 0).count();
+        assert_eq!(greens, 4, "currentColor outline: {fs:?}");
     }
 
     #[test]

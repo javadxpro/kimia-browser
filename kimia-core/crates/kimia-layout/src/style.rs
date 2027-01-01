@@ -397,6 +397,12 @@ pub struct ComputedStyle {
     pub order: i32,
     /// `caption-side: bottom` (not inherited).
     pub caption_side_bottom: bool,
+    /// `outline` width in px (0 = none; not inherited).
+    pub outline_width: f64,
+    /// `outline-offset` in px (not inherited).
+    pub outline_offset: f64,
+    /// `outline-color` (None = currentColor; not inherited).
+    pub outline_color: Option<Color>,
     /// `grid-auto-flow: dense` (not inherited; column flow
     /// is treated as row).
     pub grid_auto_flow_dense: bool,
@@ -485,6 +491,9 @@ impl ComputedStyle {
             text_shadow: Rc::new([]),
             order: 0,
             caption_side_bottom: false,
+            outline_width: 0.0,
+            outline_offset: 0.0,
+            outline_color: None,
             grid_auto_flow_dense: false,
             custom_props: Rc::new(Vec::new()),
             content: None,
@@ -605,6 +614,9 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         text_shadow: parent.text_shadow.clone(),
         order: 0,
         caption_side_bottom: false,
+        outline_width: 0.0,
+        outline_offset: 0.0,
+        outline_color: None,
         grid_auto_flow_dense: false,
         custom_props: parent.custom_props.clone(),
         content: None,
@@ -2311,6 +2323,72 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             if let Some(l) = parse_length(value) {
                 style.border_width = l.resolve(style.font_size, None).unwrap_or(0.0);
             }
+        }
+        "outline-width" => {
+            let v = value.trim().to_ascii_lowercase();
+            let w = match v.as_str() {
+                "thin" => Some(1.0),
+                "medium" => Some(3.0),
+                "thick" => Some(5.0),
+                _ => parse_length(&v)
+                    .and_then(|l| l.resolve(style.font_size, None))
+                    .map(|px| px.max(0.0)),
+            };
+            if let Some(w) = w {
+                style.outline_width = w;
+            }
+        }
+        "outline-offset" => {
+            if let Some(px) = parse_length(value)
+                .and_then(|l| l.resolve(style.font_size, None))
+            {
+                style.outline_offset = px;
+            }
+        }
+        "outline-color" => {
+            style.outline_color = parse_color(value.trim());
+        }
+        "outline-style" => {
+            let v = value.trim().to_ascii_lowercase();
+            if v == "none" || v == "hidden" {
+                style.outline_width = 0.0;
+            } else if matches!(
+                v.as_str(),
+                "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset"
+                    | "outset" | "auto"
+            ) && style.outline_width == 0.0 {
+                style.outline_width = 3.0;
+            }
+        }
+        "outline" => {
+            // Shorthand: <width> <style> <color> in any order;
+            // missing style means none; missing width is medium.
+            let mut width: Option<f64> = None;
+            let mut styled = false;
+            let mut color: Option<Color> = None;
+            for tok in value.split_whitespace() {
+                let low = tok.to_ascii_lowercase();
+                match low.as_str() {
+                    "thin" => width = Some(1.0),
+                    "medium" => width = Some(3.0),
+                    "thick" => width = Some(5.0),
+                    "none" | "hidden" => styled = false,
+                    "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge"
+                    | "inset" | "outset" | "auto" => styled = true,
+                    _ => {
+                        if let Some(px) = parse_length(tok)
+                            .and_then(|l| l.resolve(style.font_size, None))
+                        {
+                            width = Some(px.max(0.0));
+                        } else if let Some(c) = parse_color(tok) {
+                            color = Some(c);
+                        }
+                    }
+                }
+            }
+            style.outline_width = if styled { width.unwrap_or(3.0) } else { 0.0 };
+            style.outline_color = color;
+            style.outline_offset = 0.0;
         }
         "border" => {
             for token in value.split_whitespace() {
