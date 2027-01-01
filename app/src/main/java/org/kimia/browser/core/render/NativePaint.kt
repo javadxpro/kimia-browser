@@ -25,6 +25,16 @@ sealed interface PaintCommand {
         val argb: Int,
     ) : PaintCommand
 
+    /** Rounded-rect fill (border radius; rx == ry). */
+    data class RoundFill(
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val radius: Float,
+        val argb: Int,
+    ) : PaintCommand
+
     data class Text(
         val x: Float,
         val y: Float,
@@ -82,6 +92,21 @@ object NativePaintParser {
                             parts[4].toFloat(),
                             argb(parts[5]),
                         )
+                    }
+                    "G" -> if (parts.size >= 6) {
+                        // Split limit is 6, so the radius
+                        // and color share parts[5].
+                        val rc = parts[5].split(' ')
+                        if (rc.size >= 2) {
+                            out += PaintCommand.RoundFill(
+                                parts[1].toFloat(),
+                                parts[2].toFloat(),
+                                parts[3].toFloat(),
+                                parts[4].toFloat(),
+                                rc[0].toFloat(),
+                                argb(rc[1]),
+                            )
+                        }
                     }
                     "S" -> out += PaintCommand.Save
                     "R" -> out += PaintCommand.Restore
@@ -151,6 +176,7 @@ object NativePaintParser {
         ops.maxOfOrNull { op ->
             when (op) {
                 is PaintCommand.Fill -> op.y + op.height
+                is PaintCommand.RoundFill -> op.y + op.height
                 is PaintCommand.Text -> op.y + op.fontSize * 1.2f
                 is PaintCommand.Clip -> op.y + op.height
                 is PaintCommand.Link -> op.y + op.height
@@ -322,6 +348,13 @@ class NativePaintView @JvmOverloads constructor(
                 is PaintCommand.Fill -> {
                     fillPaint.color = op.argb
                     canvas.drawRect(op.x, op.y, op.x + op.width, op.y + op.height, fillPaint)
+                }
+                is PaintCommand.RoundFill -> {
+                    fillPaint.color = op.argb
+                    canvas.drawRoundRect(
+                        op.x, op.y, op.x + op.width, op.y + op.height,
+                        op.radius, op.radius, fillPaint,
+                    )
                 }
                 is PaintCommand.Link -> {
                     // Metadata only; hit-tested in onTouchEvent.

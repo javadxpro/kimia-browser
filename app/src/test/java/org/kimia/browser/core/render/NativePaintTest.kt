@@ -8,6 +8,23 @@ import org.junit.Test
 class NativePaintTest {
 
     @Test
+    fun parse_round_fill_line() {
+        val ops = NativePaintParser.parse(
+            "G 8.00 10.00 100.00 50.00 12.50 112233FF\n" +
+                "F 1.00 2.00 3.00 4.00 000000FF",
+        )
+        assertEquals(2, ops.size)
+        val g = ops[0] as PaintCommand.RoundFill
+        assertEquals(8f, g.x, 0.001f)
+        assertEquals(50f, g.height, 0.001f)
+        assertEquals(12.5f, g.radius, 0.001f)
+        assertEquals(0x112233.toInt(), g.argb and 0xFFFFFF)
+        assertEquals(0xFF, g.argb ushr 24)
+        assertTrue(ops[1] is PaintCommand.Fill)
+        assertEquals(60f, NativePaintParser.contentHeight(ops), 0.001f)
+    }
+
+    @Test
     fun parse_fill_and_text_lines() {
         val ops = NativePaintParser.parse(
             "F 8.00 8.00 100.50 20.00 FF0000\n" +
