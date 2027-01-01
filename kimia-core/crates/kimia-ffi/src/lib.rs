@@ -100,7 +100,7 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                     r.x, r.y, r.width, r.height, rad, c.r, c.g, c.b, c.a
                 );
             }
-            kimia_layout::PaintOp::Image(r, url) => {
+            kimia_layout::PaintOp::Image(r, url, fit) => {
                 let mut esc = String::with_capacity(url.len());
                 for ch in url.chars() {
                     match ch {
@@ -111,7 +111,7 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                         _ => esc.push(ch),
                     }
                 }
-                let _ = writeln!(out, "I {:.2} {:.2} {:.2} {:.2} {}", r.x, r.y, r.width, r.height, esc);
+                let _ = writeln!(out, "I {:.2} {:.2} {:.2} {:.2} {} {}", r.x, r.y, r.width, r.height, fit, esc);
             }
             kimia_layout::PaintOp::RoundStroke(r, rad, w, c) => {
                 let _ = writeln!(

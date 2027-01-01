@@ -458,6 +458,12 @@ pub struct ComputedStyle {
     pub line_height: f64, // factor of font_size
     pub color: Color,
     pub background: Option<Color>,
+    /// `object-fit` coded: 0 fill, 1 contain, 2 cover,
+    /// 3 none, 4 scale-down (not inherited).
+    pub object_fit: u8,
+    /// `background-size` coded: 0 fill (auto/lengths),
+    /// 1 contain, 2 cover (not inherited).
+    pub background_fit: u8,
     /// `background-image: url(...)` value as written
     /// (not inherited; stretched to the border box).
     /// Gradient values are not modeled.
@@ -549,6 +555,8 @@ impl ComputedStyle {
             color: Color::BLACK,
             background: None,
             background_image: None,
+            object_fit: 0,
+            background_fit: 0,
             white_space: WhiteSpace::Normal,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
@@ -668,6 +676,8 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         color: parent.color,
         background: None,
         background_image: None,
+        object_fit: 0,
+        background_fit: 0,
         white_space: parent.white_space,
         flex_direction: FlexDirection::Row,
         flex_wrap: FlexWrap::NoWrap,
@@ -2645,6 +2655,24 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 style.background = Some(c);
             }
         }
+        "object-fit" => {
+            style.object_fit = match value.trim().to_ascii_lowercase().as_str() {
+                "contain" => 1,
+                "cover" => 2,
+                "none" => 3,
+                "scale-down" => 4,
+                _ => 0,
+            };
+        }
+        "background-size" => {
+            // Only the keyword forms are modeled;
+            // lengths behave as fill (stretch).
+            style.background_fit = match value.trim().to_ascii_lowercase().as_str() {
+                "contain" => 1,
+                "cover" => 2,
+                _ => 0,
+            };
+        }
         "background-image" => {
             style.background_image = parse_url_value(value);
         }
@@ -2652,6 +2680,7 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             // Shorthand: take the first color token and
             // any url(...) image.
             style.background_image = parse_url_value(value);
+            style.background_fit = 0;
             for token in value.split_whitespace() {
                 if let Some(c) = parse_color(token) {
                     style.background = Some(c);

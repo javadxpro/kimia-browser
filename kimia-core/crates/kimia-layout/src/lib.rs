@@ -123,6 +123,10 @@ pub struct LayoutBox {
     /// atomic placeholder text.
     pub font_weight: u16,
     pub font_italic: bool,
+    /// `object-fit` code for `image` paint.
+    pub image_fit: u8,
+    /// `background-size` code for `background_image` paint.
+    pub background_fit: u8,
     /// `background-image` URL as written (host resolves
     /// and decodes; stretched to the border box).
     pub background_image: Option<String>,
@@ -197,9 +201,11 @@ pub enum PaintOp {
     /// stroke width). Emitted instead of the four strips
     /// when radius > 0 and no edges are suppressed.
     RoundStroke(Rect, f64, f64, Color),
-    /// Decoded-image slot (`<img src>`); the URL is as
-    /// written in the page (the host resolves it).
-    Image(Rect, String),
+    /// Decoded-image slot (`<img src>` or a
+    /// `background-image`); the URL is as written in the
+    /// page (the host resolves it). Fit: 0 fill, 1
+    /// contain, 2 cover, 3 none, 4 scale-down.
+    Image(Rect, String, u8),
     Text {
         rect: Rect,
         text: String,
@@ -365,6 +371,7 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
         ops.push(PaintOp::Image(
             shifted(b.rect, dx, dy),
             img_url.clone(),
+            b.background_fit,
         ));
     }
     let bw = b.border_width;
@@ -470,7 +477,7 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
             if let Some(src) = &b.image {
                 // After the gray fill and alt text above, so
                 // a decoded bitmap covers the placeholder.
-                ops.push(PaintOp::Image(shifted(trect, dx, dy), src.clone()));
+                ops.push(PaintOp::Image(shifted(trect, dx, dy), src.clone(), b.image_fit));
             }
         }
         if b.kind == BoxKind::Text && b.text_decoration != 0 {
@@ -1665,6 +1672,8 @@ impl<'a> Ctx<'a> {
             outline_offset: style.outline_offset,
             outline_color: style.outline_color,
             background_image: style.background_image.clone(),
+            image_fit: style.object_fit,
+            background_fit: style.background_fit,
             font_weight: style.font_weight,
             font_italic: style.font_italic,
             link: None,
@@ -1771,6 +1780,8 @@ impl<'a> Ctx<'a> {
                     font_weight: 400,
                     font_italic: false,
                     background_image: None,
+                    image_fit: 0,
+                    background_fit: 0,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -2709,6 +2720,8 @@ impl<'a> Ctx<'a> {
                                 font_weight: 400,
                                 font_italic: false,
                                 background_image: None,
+                                image_fit: 0,
+                                background_fit: 0,
                                 border_radius: Length::Px(0.0),
                                 outline_width: 0.0,
                                 outline_offset: 0.0,
@@ -3093,6 +3106,8 @@ impl<'a> Ctx<'a> {
                             font_weight: 400,
                             font_italic: false,
                             background_image: None,
+                            image_fit: 0,
+                            background_fit: 0,
                             border_radius: Length::Px(0.0),
                             outline_width: 0.0,
                             outline_offset: 0.0,
@@ -3745,6 +3760,8 @@ impl<'a> Ctx<'a> {
                         font_weight: 400,
                         font_italic: false,
                         background_image: None,
+                        image_fit: 0,
+                        background_fit: 0,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -4677,6 +4694,7 @@ link,
                         valign: st.vertical_align,
                         hidden: st.visibility_hidden,
                         alt: self.atomic_label(node, &tag),
+                        image_fit: st.object_fit,
                         border_width: st.border_width,
                         border_color: st.border_color,
                         image: if is_img {
@@ -4820,6 +4838,7 @@ enum Atom {
         font_italic: bool,
         border_width: f64,
         border_color: Color,
+        image_fit: u8,
     },
     /// A fully laid-out inline-block subtree (laid out at a
     /// tentative origin, shifted into place at emit time).
@@ -5073,6 +5092,8 @@ fn emit_line(
                         box_shadow: Default::default(),
                         image: None,
                         background_image: None,
+                        image_fit: 0,
+                        background_fit: 0,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -5102,6 +5123,7 @@ fn emit_line(
                     font_italic,
                     border_width,
                     border_color,
+                    image_fit,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -5126,9 +5148,12 @@ fn emit_line(
                         text_shadow: Default::default(),
                         box_shadow: Default::default(),
                         image: image.clone(),
+                        image_fit: *image_fit,
                         font_weight: *font_weight,
                         font_italic: *font_italic,
                         background_image: None,
+                        image_fit: 0,
+                        background_fit: 0,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
@@ -5204,6 +5229,8 @@ fn emit_line(
                     font_weight: 400,
                     font_italic: false,
                     background_image: None,
+                    image_fit: 0,
+                    background_fit: 0,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
@@ -6321,7 +6348,10 @@ mod tests {
         assert!(img_at.is_some(), "image op: {os:?}");
         assert!(alt_at.is_some() && alt_at < img_at, "alt under image: {os:?}");
         match &os[img_at.unwrap()] {
-            PaintOp::Image(_, url) => assert_eq!(url, "pic.png"),
+            PaintOp::Image(_, url, fit) => {
+                assert_eq!(url, "pic.png");
+                assert_eq!(*fit, 0, "default fill");
+            }
             _ => unreachable!(),
         }
         // No src: no Image op (placeholder only).
@@ -6330,7 +6360,7 @@ mod tests {
         // Block-level img also carries the src.
         let os = ops_of("<div><img src=\"big.jpg\" style=\"display:block\"></div>");
         assert!(
-            os.iter().any(|o| matches!(o, PaintOp::Image(_, u) if u == "big.jpg")),
+            os.iter().any(|o| matches!(o, PaintOp::Image(_, u, _) if u == "big.jpg")),
             "block img: {os:?}"
         );
     }
@@ -6398,7 +6428,7 @@ mod tests {
             paint(&root)
                 .iter()
                 .filter_map(|op| match op {
-                    PaintOp::Image(_, u) => Some(u.clone()),
+                    PaintOp::Image(_, u, _) => Some(u.clone()),
                     _ => None,
                 })
                 .collect()
@@ -6408,6 +6438,20 @@ mod tests {
         assert!(imgs("<div style=\"background:#ff0000 url(x.png);width:10px;height:10px\"></div>").contains(&"x.png".to_string()), "shorthand color+url");
         assert!(imgs("<div style=\"background-image:none;width:10px;height:10px\"></div>").is_empty(), "none");
         assert!(imgs("<div style=\"background-image:linear-gradient(red,blue);width:10px;height:10px\"></div>").is_empty(), "gradient not modeled");
+        // background-size cover reaches the op.
+        let (_, root) = lay("<div style=\"background-image:url(bg.png);background-size:cover;width:10px;height:10px\"></div>", 800.0);
+        let os = paint(&root);
+        assert!(
+            os.iter().any(|o| matches!(o, PaintOp::Image(_, _, 2))),
+            "bg cover: {os:?}"
+        );
+        // object-fit on inline img.
+        let (_, root) = lay("<img src=\"a.png\" style=\"object-fit:cover\">", 800.0);
+        let os = paint(&root);
+        assert!(
+            os.iter().any(|o| matches!(o, PaintOp::Image(_, _, 2))),
+            "object-fit cover: {os:?}"
+        );
     }
 
     #[test]
