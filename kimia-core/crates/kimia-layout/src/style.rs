@@ -188,6 +188,7 @@ pub struct ComputedStyle {
     pub float: FloatSide,
     pub vertical_align: VerticalAlign,
     pub text_align: TextAlign,
+    pub visibility_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
     /// Offsets for positioned boxes: [top, right, bottom, left].
@@ -243,6 +244,7 @@ impl ComputedStyle {
             float: FloatSide::None,
             vertical_align: VerticalAlign::Baseline,
             text_align: TextAlign::Left,
+            visibility_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
             top: Length::Auto,
@@ -316,6 +318,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         font_size: parent.font_size,
         line_height: parent.line_height,
         text_align: parent.text_align,
+        visibility_hidden: parent.visibility_hidden,
         color: parent.color,
         background: None,
         white_space_pre: parent.white_space_pre,
@@ -1427,7 +1430,11 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             } else if let Ok(factor) = v.parse::<f64>() {
                 style.line_height = factor;
             } else if let Some(l) = parse_length(value) {
-                if let Some(px) = l.resolve(style.font_size, None) {
+                let px = match l {
+                    Length::Percent(p) => Some(style.font_size * p / 100.0),
+                    _ => l.resolve(style.font_size, None),
+                };
+                if let Some(px) = px {
                     if style.font_size > 0.0 {
                         style.line_height = px / style.font_size;
                     }
@@ -1494,6 +1501,12 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 [a, b, ..] => style.border_spacing = [*a, *b],
                 _ => {}
             }
+        }
+        "visibility" => {
+            style.visibility_hidden = matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "hidden" | "collapse"
+            );
         }
         "text-align" => {
             style.text_align = match value.trim().to_ascii_lowercase().as_str() {

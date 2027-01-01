@@ -95,6 +95,9 @@ pub struct LayoutBox {
     /// bit 0 = suppress right edge, bit 1 = suppress bottom
     /// edge (a neighbor draws the shared line instead).
     pub suppress_edges: u8,
+    /// `visibility: hidden` — takes layout space but paints
+    /// nothing; children may override back to visible.
+    pub hidden: bool,
     pub background: Option<Color>,
     pub color: Color,
     pub font_size: f64,
@@ -200,6 +203,14 @@ pub fn paint(root: &LayoutBox) -> Vec<PaintOp> {
 }
 
 fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>) {
+    if b.hidden {
+        // visibility:hidden — no background/border/text of its
+        // own, but children may be visible again.
+        for child in &b.children {
+            paint_into(child, ops);
+        }
+        return;
+    }
     if let Some(bg) = b.background {
         ops.push(PaintOp::Fill(b.rect, bg));
     }
@@ -1004,6 +1015,7 @@ impl<'a> Ctx<'a> {
             padding: pad,
             border_width: border,
             suppress_edges: 0,
+            hidden: style.visibility_hidden,
             border_color: style.border_color,
             background: style.background,
             color: style.color,
@@ -1746,6 +1758,7 @@ impl<'a> Ctx<'a> {
                                 padding: [0.0; 4],
                                 border_width: 0.0,
                                 suppress_edges: 0,
+                                hidden: false,
                                 border_color: Color::BLACK,
                                 background: None,
                                 color: style.color,
@@ -2047,6 +2060,7 @@ impl<'a> Ctx<'a> {
                             padding: [0.0; 4],
                             border_width: 0.0,
                             suppress_edges: 0,
+                            hidden: false,
                             border_color: Color::BLACK,
                             background: None,
                             color: style.color,
@@ -2617,6 +2631,7 @@ impl<'a> Ctx<'a> {
                         padding: [0.0; 4],
                         border_width: 0.0,
                         suppress_edges: 0,
+                        hidden: false,
                         border_color: Color::BLACK,
                         background: None,
                         color: style.color,
@@ -3177,6 +3192,7 @@ impl<'a> Ctx<'a> {
                         font_size: st.font_size,
                         owner,
                         valign: st.vertical_align,
+                        hidden: st.visibility_hidden,
                     });
                     return;
                 }
@@ -3244,6 +3260,7 @@ enum Atom {
         color: Color,
         owner: Option<NodeId>,
         valign: VerticalAlign,
+        hidden: bool,
     },
     Space {
         width: f64,
@@ -3256,6 +3273,7 @@ enum Atom {
         font_size: f64,
         owner: Option<NodeId>,
         valign: VerticalAlign,
+        hidden: bool,
     },
     /// A fully laid-out inline-block subtree (laid out at a
     /// tentative origin, shifted into place at emit time).
@@ -3453,6 +3471,7 @@ fn emit_line(
                     font_size,
                     line_height,
                     color,
+                    hidden,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -3468,6 +3487,7 @@ fn emit_line(
                         padding: [0.0; 4],
                         border_width: 0.0,
                         suppress_edges: 0,
+                        hidden: *hidden,
                         border_color: Color::BLACK,
                         background: None,
                         color: *color,
@@ -3480,6 +3500,7 @@ fn emit_line(
                     node,
                     width,
                     height: ah,
+                    hidden,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -3495,6 +3516,7 @@ fn emit_line(
                         padding: [0.0; 4],
                         border_width: 0.0,
                         suppress_edges: 0,
+                        hidden: *hidden,
                         border_color: Color::BLACK,
                         background: None,
                         color: Color::BLACK,
@@ -3544,6 +3566,7 @@ fn emit_line(
                     padding: [0.0; 4],
                     border_width: 0.0,
                     suppress_edges: 0,
+                    hidden: false,
                     border_color: Color::BLACK,
                     background: None,
                     color: Color::BLACK,
@@ -3567,6 +3590,7 @@ fn make_word(text: String, style: &ComputedStyle, owner: Option<NodeId>) -> Atom
         color: style.color,
         owner,
         valign: style.vertical_align,
+        hidden: style.visibility_hidden,
     }
 }
 
@@ -4717,6 +4741,49 @@ mod tests {
         text_fragments(c, &mut frags);
         // Full-width line (784): x = 8 + (784-24)/2 = 388.
         assert!(close(frags[0].rect.x, 388.0), "x {}", frags[0].rect.x);
+    }
+
+    #[test]
+    fn visibility_hidden_skips_paint_but_keeps_space() {
+        let (doc, root) = lay(
+            "<p style=\"visibility: hidden; background: #ff0000\">secret</p><p>shown</p>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        assert!(ps[1].rect.y > ps[0].rect.y, "hidden box keeps its space");
+        let ops = paint(&root);
+        assert!(
+            !ops.iter().any(|op| matches!(op, PaintOp::Fill(_, c) if c.r == 255 && c.g == 0 && c.b == 0)),
+            "hidden background painted"
+        );
+        assert!(
+            !ops.iter().any(|op| matches!(op, PaintOp::Text { text, .. } if text == "secret")),
+            "hidden text painted"
+        );
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Text { text, .. } if text == "shown")),
+            "visible text missing"
+        );
+        // A visible child of a hidden parent still paints.
+        let (doc, root) = lay(
+            "<div style=\"visibility: hidden\"><p style=\"visibility: visible\">kid</p></div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(
+            ops.iter().any(|op| matches!(op, PaintOp::Text { text, .. } if text == "kid")),
+            "visible child of hidden parent not painted"
+        );
+    }
+
+    #[test]
+    fn line_height_percentage_uses_font_size() {
+        let (doc, root) = lay(
+            "<p style=\"font-size: 20px; line-height: 150%\">x</p>",
+            800.0,
+        );
+        let p = named(&doc, &root, "p")[0];
+        assert!(close(p.rect.height, 30.0), "h {}", p.rect.height);
     }
 
     #[test]
