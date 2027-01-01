@@ -6391,21 +6391,32 @@ mod tests {
         // Both columns are used (some text starts right of halfway).
         let max_x = multi.iter().map(|(x, _, _)| *x).fold(0.0f64, f64::max);
         assert!(max_x > 200.0, "second column used: max_x={max_x}");
-        // Wrap happens at column width: the first row of
-        // the left column holds fewer words than the
-        // full-width first row. (Both columns start at the
-        // top after balancing, so restrict to the left.)
-        let first_row = |ops: &[(f64, f64, String)]| -> usize {
-            let ymin = ops.iter().map(|(_, y, _)| *y).fold(f64::INFINITY, f64::min);
-            ops.iter()
-                .filter(|(x, y, _)| (*y - ymin).abs() < 1.0 && *x < 150.0)
-                .count()
+        // Wrap happens at column width: no word crosses the
+        // column gap (centered at content_x + col_w + gap/2
+        // = 8 + 192 + 8 = 208), while the plain full-width
+        // layout has words crossing it.
+        let rects_of = |html: &str| -> Vec<Rect> {
+            let (_, root) = lay(html, 800.0);
+            paint(&root)
+                .iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .collect()
+        };
+        let crosses = |html: &str| -> bool {
+            rects_of(html)
+                .iter()
+                .any(|r| r.x < 208.0 && r.right() > 208.0)
         };
         assert!(
-            first_row(&multi) < first_row(&plain),
-            "narrower first row: {} vs {}",
-            first_row(&multi),
-            first_row(&plain)
+            crosses(&format!("<div style=\"width:400px\">{words}</div>")),
+            "plain words cross 208"
+        );
+        assert!(
+            !crosses(&format!("<div style=\"width:400px;column-count:2\">{words}</div>")),
+            "multicol words avoid the gap"
         );
         let _ = (plain_lines, multi_lines);
         // Block child disables multicol (full-width block).
