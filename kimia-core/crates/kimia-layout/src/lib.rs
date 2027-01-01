@@ -119,6 +119,8 @@ pub struct LayoutBox {
     pub text_decoration: u8,
     /// `text-shadow` copies painted under Text fragments.
     pub text_shadow: std::rc::Rc<[TextShadow]>,
+    /// Corner radius for background/shadow fills.
+    pub border_radius: Length,
     /// `box-shadow` copies painted under the border box.
     pub box_shadow: std::rc::Rc<[BoxShadow]>,
     /// Outline ring (outside the border box; paint only).
@@ -179,6 +181,8 @@ pub enum PaintOp {
     Clip(Rect),
     Restore,
     Fill(Rect, Color),
+    /// Rounded-rect fill (border radius; rx == ry).
+    RoundFill(Rect, f64, Color),
     Text {
         rect: Rect,
         text: String,
@@ -306,6 +310,19 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
     // would clip inside the border box — approximated here
     // by the same offset rect, painted over the background
     // but under the border (later in this function).
+    let radius = b
+        .border_radius
+        .resolve(b.font_size, Some(b.rect.width))
+        .unwrap_or(0.0)
+        .max(0.0)
+        .min(b.rect.width.min(b.rect.height) / 2.0);
+    let fill_rect = |ops: &mut Vec<PaintOp>, r: Rect, c: Color| {
+        if radius > 0.0 {
+            ops.push(PaintOp::RoundFill(shifted(r, dx, dy), radius, c));
+        } else {
+            ops.push(PaintOp::Fill(shifted(r, dx, dy), c));
+        }
+    };
     for sh in b.box_shadow.iter().filter(|sh| !sh.inset) {
         let r = Rect {
             x: b.rect.x + dx + sh.dx - sh.spread,
@@ -313,10 +330,14 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
             width: (b.rect.width + 2.0 * sh.spread).max(0.0),
             height: (b.rect.height + 2.0 * sh.spread).max(0.0),
         };
-        ops.push(PaintOp::Fill(r, tint(sh.color)));
+        if radius > 0.0 {
+            ops.push(PaintOp::RoundFill(shifted(r, dx, dy), radius + sh.spread.max(0.0), tint(sh.color)));
+        } else {
+            ops.push(PaintOp::Fill(shifted(r, dx, dy), tint(sh.color)));
+        }
     }
     if let Some(bg) = b.background {
-        ops.push(PaintOp::Fill(shifted(b.rect, dx, dy), tint(bg)));
+        fill_rect(ops, b.rect, tint(bg));
     }
     let bw = b.border_width;
     if bw > 0.0 {
@@ -1547,6 +1568,7 @@ impl<'a> Ctx<'a> {
             text_decoration: 0,
             text_shadow: Default::default(),
             box_shadow: style.box_shadow.clone(),
+            border_radius: style.border_radius,
             outline_width: style.outline_width,
             outline_offset: style.outline_offset,
             outline_color: style.outline_color,
@@ -1647,6 +1669,7 @@ impl<'a> Ctx<'a> {
                     text_decoration: 0,
                     text_shadow: Default::default(),
                     box_shadow: Default::default(),
+                    border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
                     outline_color: None,
@@ -2580,6 +2603,7 @@ impl<'a> Ctx<'a> {
                                 text_decoration: 0,
                                 text_shadow: Default::default(),
                                 box_shadow: Default::default(),
+                                border_radius: Length::Px(0.0),
                                 outline_width: 0.0,
                                 outline_offset: 0.0,
                                 outline_color: None,
@@ -2959,6 +2983,7 @@ impl<'a> Ctx<'a> {
                             text_decoration: 0,
                             text_shadow: Default::default(),
                             box_shadow: Default::default(),
+                            border_radius: Length::Px(0.0),
                             outline_width: 0.0,
                             outline_offset: 0.0,
                             outline_color: None,
@@ -3606,6 +3631,7 @@ impl<'a> Ctx<'a> {
                         text_decoration: 0,
                         text_shadow: Default::default(),
                         box_shadow: Default::default(),
+                        border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
                         outline_color: None,
@@ -4910,6 +4936,7 @@ fn emit_line(
                         text_decoration: *text_decoration,
                         text_shadow: text_shadow.clone(),
                         box_shadow: Default::default(),
+                        border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
                         outline_color: None,
@@ -4956,6 +4983,7 @@ fn emit_line(
                         text_decoration: 0,
                         text_shadow: Default::default(),
                         box_shadow: Default::default(),
+                        border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
                         outline_color: None,
@@ -5026,6 +5054,7 @@ fn emit_line(
                     text_decoration: 0,
                     text_shadow: Default::default(),
                     box_shadow: Default::default(),
+                    border_radius: Length::Px(0.0),
                     outline_width: 0.0,
                     outline_offset: 0.0,
                     outline_color: None,
@@ -6098,6 +6127,33 @@ mod tests {
         let (_, root) = lay("<p>one two three</p>", 800.0);
         let ws = words(&root);
         assert!(ws[0].1.x < ws[2].1.x, "ltr order: {ws:?}");
+    }
+
+    #[test]
+    fn border_radius_rounds_background_fill() {
+        let ops = |html: &str| {
+            let (_, root) = lay(html, 800.0);
+            paint(&root)
+        };
+        // px radius -> RoundFill with that radius.
+        let os = ops("<div style=\"width:100px;height:50px;background:#ff0000;border-radius:10px\">x</div>");
+        let rf: Vec<&PaintOp> = os.iter().filter(|o| matches!(o, PaintOp::RoundFill(..))).collect();
+        assert_eq!(rf.len(), 1, "one round fill: {os:?}");
+        match rf[0] {
+            PaintOp::RoundFill(_, r, _) => assert!(close(*r, 10.0), "radius {r}"),
+            _ => unreachable!(),
+        }
+        assert!(!os.iter().any(|o| matches!(o, PaintOp::Fill(..))), "no square fill: {os:?}");
+        // Percent: 50% of width 100 = 50, clamped to h/2 = 25.
+        let os = ops("<div style=\"width:100px;height:50px;background:#ff0000;border-radius:50%\">x</div>");
+        match os.iter().find(|o| matches!(o, PaintOp::RoundFill(..))) {
+            Some(PaintOp::RoundFill(_, r, _)) => assert!(close(*r, 25.0), "pct clamp {r}"),
+            other => panic!("percent radius: {other:?}"),
+        }
+        // No radius -> square fill (unchanged).
+        let os = ops("<div style=\"width:100px;height:50px;background:#ff0000\">x</div>");
+        assert!(os.iter().any(|o| matches!(o, PaintOp::Fill(..))), "square: {os:?}");
+        assert!(!os.iter().any(|o| matches!(o, PaintOp::RoundFill(..))), "no round: {os:?}");
     }
 
     #[test]

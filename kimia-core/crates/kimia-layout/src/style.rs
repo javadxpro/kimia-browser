@@ -446,6 +446,9 @@ pub struct ComputedStyle {
     pub bottom: Length,
     pub left: Length,
     pub border_width: f64,
+    /// Corner radius (single value for all corners;
+    /// percent resolves against the border-box width).
+    pub border_radius: Length,
     pub border_color: Color,
     pub font_size: f64,
     pub line_height: f64, // factor of font_size
@@ -529,6 +532,7 @@ impl ComputedStyle {
             bottom: Length::Auto,
             left: Length::Auto,
             border_width: 0.0,
+            border_radius: Length::Px(0.0),
             border_color: Color::BLACK,
             font_size: 16.0,
             line_height: 1.2,
@@ -614,6 +618,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         bottom: Length::Auto,
         left: Length::Auto,
         border_width: 0.0,
+        border_radius: Length::Px(0.0),
         border_color: Color::BLACK,
         font_size: parent.font_size,
         line_height: parent.line_height,
@@ -2413,6 +2418,17 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             style.outline_width = if styled { width.unwrap_or(3.0) } else { 0.0 };
             style.outline_color = color;
             style.outline_offset = 0.0;
+        }
+        "border-radius" | "border-top-left-radius" | "border-top-right-radius"
+        | "border-bottom-left-radius" | "border-bottom-right-radius" => {
+            // Subset: one radius for all corners; the
+            // elliptical (slash) part is ignored.
+            let head = value.split('/').next().unwrap_or(value);
+            if let Some(tok) = head.split_whitespace().next() {
+                if let Some(l) = parse_length(tok) {
+                    style.border_radius = l;
+                }
+            }
         }
         "border" => {
             for token in value.split_whitespace() {

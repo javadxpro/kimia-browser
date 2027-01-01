@@ -93,6 +93,13 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                     r.x, r.y, r.width, r.height, c.r, c.g, c.b, c.a
                 );
             }
+            kimia_layout::PaintOp::RoundFill(r, rad, c) => {
+                let _ = writeln!(
+                    out,
+                    "G {:.2} {:.2} {:.2} {:.2} {:.2} {:02X}{:02X}{:02X}{:02X}",
+                    r.x, r.y, r.width, r.height, rad, c.r, c.g, c.b, c.a
+                );
+            }
             kimia_layout::PaintOp::Text {
                 rect,
                 text,
