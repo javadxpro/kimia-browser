@@ -193,6 +193,14 @@ pub fn is_special_scheme(scheme: &str) -> bool {
     matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp" | "file")
 }
 
+/// Resolves [href] against an absolute [base] URL and
+/// serializes the result (WHATWG relative resolution).
+/// None when either side fails to parse as required.
+pub fn resolve_url(base: &str, href: &str) -> Option<String> {
+    let b = Url::parse(base).ok()?;
+    Url::parse_with_base(href, Some(&b)).ok().map(|u| u.serialize())
+}
+
 /// Unicode display host of an absolute URL (punycode labels
 /// decoded). None on parse failure or when the URL has no host.
 pub fn unicode_host(input: &str) -> Option<String> {

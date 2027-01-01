@@ -126,6 +126,13 @@ object UrlUtils {
     fun resolve(base: String?, href: String): String? {
         val h = href.trim()
         if (h.isEmpty()) return null
+        // Native WHATWG resolution first (handles backslashes,
+        // non-special schemes and dot segments the RFC parser
+        // in java.net.URI misses); Kotlin URI fallback below.
+        if (!base.isNullOrBlank()) {
+            val native = KimiaCore.urlResolve(base, h)
+            if (!native.isNullOrBlank()) return native
+        }
         if (schemeOf(h) != null) return normalize(h)
         if (base.isNullOrBlank()) return h
         return try {

@@ -52,6 +52,10 @@ fn url_unicode_host(s: &str) -> Option<String> {
     })
 }
 
+fn resolve_url(base: &str, href: &str) -> Option<String> {
+    kimia_url::resolve_url(base, href)
+}
+
 fn html_text(s: &str) -> Option<String> {
     let doc = Document::parse(s);
     Some(doc.text_content(doc.root))
@@ -205,6 +209,18 @@ pub extern "C" fn kimia_url_unicode_host(input: *const c_char) -> *mut c_char {
     catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
 }
 
+/// Resolves `href` against the absolute `base` URL.
+/// Returns null on parse failure or null input.
+#[no_mangle]
+pub extern "C" fn kimia_url_resolve(base: *const c_char, href: *const c_char) -> *mut c_char {
+    let run = AssertUnwindSafe(|| {
+        let b = c_in(base)?;
+        let h = c_in(href)?;
+        resolve_url(&b, &h).map(c_out)
+    });
+    catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
+}
+
 /// Visible text content of an HTML document (DOM textContent of
 /// the root; comments excluded).
 #[no_mangle]
@@ -334,6 +350,22 @@ mod jni {
         string_fn(env, input, super::url_unicode_host)
     }
 
+    #[export_name = "Java_org_kimia_browser_core_KimiaCore_urlResolveNative"]
+    pub extern "C" fn url_resolve(
+        env: JNIEnv,
+        _this: JClass,
+        base: JString,
+        href: JString,
+    ) -> JString {
+        let run = AssertUnwindSafe(|| {
+            let b = unsafe { get_string(env, base) }?;
+            let h = unsafe { get_string(env, href) }?;
+            let out = super::resolve_url(&b, &h)?;
+            Some(unsafe { new_string(env, &out) })
+        });
+        catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
+    }
+
     #[export_name = "Java_org_kimia_browser_core_KimiaCore_htmlTextNative"]
     pub extern "C" fn html_text(env: JNIEnv, _this: JClass, input: JString) -> JString {
         string_fn(env, input, super::html_text)
@@ -384,6 +416,22 @@ mod tests {
         Some(s)
     }
 
+    fn call2(
+        f: extern "C" fn(*const c_char, *const c_char) -> *mut c_char,
+        a: &str,
+        b: &str,
+    ) -> Option<String> {
+        let ca = CString::new(a).unwrap();
+        let cb = CString::new(b).unwrap();
+        let out = f(ca.as_ptr(), cb.as_ptr());
+        if out.is_null() {
+            return None;
+        }
+        let s = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_string();
+        unsafe { kimia_free_string(out) };
+        Some(s)
+    }
+
     #[test]
     fn version_string() {
         let v = unsafe { CStr::from_ptr(kimia_core_version()) }.to_str().unwrap();
@@ -413,6 +461,23 @@ mod tests {
             Some("sub.example.org")
         );
         assert_eq!(call1(kimia_url_unicode_host, "not a url"), None);
+        assert_eq!(
+            call2(kimia_url_resolve, "https://example.com/a/b", "next").as_deref(),
+            Some("https://example.com/a/next")
+        );
+        assert_eq!(
+            call2(kimia_url_resolve, "https://example.com/a/b", "/root").as_deref(),
+            Some("https://example.com/root")
+        );
+        assert_eq!(
+            call2(kimia_url_resolve, "https://example.com/a/b", "//other.com/x").as_deref(),
+            Some("https://other.com/x")
+        );
+        assert_eq!(
+            call2(kimia_url_resolve, "https://example.com/a/b", "#frag").as_deref(),
+            Some("https://example.com/a/b#frag")
+        );
+        assert_eq!(call2(kimia_url_resolve, "not a base", "/x"), None);
         assert_eq!(call1(kimia_url_normalize, "://not a url"), None);
         assert!(kimia_url_normalize(std::ptr::null()).is_null());
     }
