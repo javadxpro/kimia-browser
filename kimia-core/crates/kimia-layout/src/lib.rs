@@ -6075,7 +6075,7 @@ mod tests {
         assert!(texts.contains("\u{2610}"), "{texts}");
         let inputs = named(&doc, &root, "input");
         assert_eq!(inputs.len(), 2);
-        assert!(inputs[0].width < 20.0, "{}", inputs[0].width);
+        assert!(inputs[0].rect.w < 20.0, "{}", inputs[0].rect.w);
 
         let (_doc, root) = lay(
             "<p><input type=\"radio\" checked>yes <input type=\"radio\">no</p>",
