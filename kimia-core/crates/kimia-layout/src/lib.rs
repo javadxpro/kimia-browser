@@ -1054,8 +1054,29 @@ impl<'a> Ctx<'a> {
                 .get_attribute(node, "alt")
                 .filter(|a| !a.is_empty())
                 .map(|a| a.to_string()),
-            "input" => self
-                .doc
+            "input" => {
+                let ty = self.doc.get_attribute(node, "type").unwrap_or("");
+                if ty.eq_ignore_ascii_case("checkbox") {
+                    return Some(
+                        if self.doc.get_attribute(node, "checked").is_some() {
+                            "\u{2611}"
+                        } else {
+                            "\u{2610}"
+                        }
+                        .to_string(),
+                    );
+                }
+                if ty.eq_ignore_ascii_case("radio") {
+                    return Some(
+                        if self.doc.get_attribute(node, "checked").is_some() {
+                            "\u{25cf}"
+                        } else {
+                            "\u{25cb}"
+                        }
+                        .to_string(),
+                    );
+                }
+                self.doc
                 .get_attribute(node, "value")
                 .filter(|a| !a.is_empty())
                 .map(|a| a.to_string())
@@ -1064,7 +1085,8 @@ impl<'a> Ctx<'a> {
                         .get_attribute(node, "placeholder")
                         .filter(|a| !a.is_empty())
                         .map(|a| a.to_string())
-                }),
+                })
+            }
             "button" | "textarea" => cleaned(&self.doc.text_content(node)),
             "select" => {
                 let mut found = None;
@@ -1120,14 +1142,26 @@ impl<'a> Ctx<'a> {
                     .unwrap_or(150.0);
                 (w, h)
             }
-            "input" => (
-                css_w
-                    .or_else(|| self.attr_dimension(node, "width"))
-                    .unwrap_or(170.0),
-                css_h
-                    .or_else(|| self.attr_dimension(node, "height"))
-                    .unwrap_or(22.0),
-            ),
+            "input" => {
+                let ty = self.doc.get_attribute(node, "type").unwrap_or("");
+                if ty.eq_ignore_ascii_case("checkbox")
+                    || ty.eq_ignore_ascii_case("radio")
+                {
+                    (
+                        css_w.unwrap_or(13.0),
+                        css_h.unwrap_or(13.0),
+                    )
+                } else {
+                    (
+                        css_w
+                            .or_else(|| self.attr_dimension(node, "width"))
+                            .unwrap_or(170.0),
+                        css_h
+                            .or_else(|| self.attr_dimension(node, "height"))
+                            .unwrap_or(22.0),
+                    )
+                }
+            }
             "button" => {
                 let text_w = self.doc.text_content(node).chars().count() as f64
                     * style.char_width();
@@ -6027,6 +6061,30 @@ mod tests {
         all_texts(&root, &mut texts);
         assert!(!texts.contains("cvhidden"), "{texts}");
         assert!(texts.contains("visiblewords"), "{texts}");
+    }
+
+    #[test]
+    fn checkbox_radio_glyphs_and_small_size() {
+        let (doc, root) = lay(
+            "<p><input type=\"checkbox\" checked>taskdone <input type=\"checkbox\">tasktodo</p>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(texts.contains("\u{2611}"), "{texts}");
+        assert!(texts.contains("\u{2610}"), "{texts}");
+        let inputs = named(&doc, &root, "input");
+        assert_eq!(inputs.len(), 2);
+        assert!(inputs[0].width < 20.0, "{}", inputs[0].width);
+
+        let (_doc, root) = lay(
+            "<p><input type=\"radio\" checked>yes <input type=\"radio\">no</p>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(texts.contains("\u{25cf}"), "{texts}");
+        assert!(texts.contains("\u{25cb}"), "{texts}");
     }
 
     #[test]
