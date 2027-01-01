@@ -3561,6 +3561,26 @@ impl<'a> Ctx<'a> {
             }
         };
 
+        // Named-area rectangles (row0, col0, row1excl, col1excl)
+        // from the container's grid-template-areas.
+        let mut area_map: std::collections::HashMap<String, (usize, usize, usize, usize)> =
+            std::collections::HashMap::new();
+        for (r, row) in style.grid_template_areas.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                if let Some(name) = cell {
+                    area_map
+                        .entry(name.clone())
+                        .and_modify(|e| {
+                            e.0 = e.0.min(r);
+                            e.1 = e.1.min(c);
+                            e.2 = e.2.max(r + 1);
+                            e.3 = e.3.max(c + 1);
+                        })
+                        .or_insert((r, c, r + 1, c + 1));
+                }
+            }
+        }
+
         // ---- collect items (mirrors flex collection) ----
         let mut items: Vec<GItem> = Vec::new();
         let mut run: Vec<NodeId> = Vec::new();
@@ -3609,6 +3629,26 @@ impl<'a> Ctx<'a> {
                     }
                     let f = fs.font_size;
                     let pad = resolve_edges(fs.padding, f, Some(content_w));
+                    let (
+                        mut g_col_start,
+                        mut g_col_span,
+                        mut g_row_start,
+                        mut g_row_span,
+                    ) = (
+                        fs.grid_col_start.filter(|&n| n >= 1).map(|n| (n - 1) as usize),
+                        fs.grid_col_span.max(1) as usize,
+                        fs.grid_row_start.filter(|&n| n >= 1).map(|n| (n - 1) as usize),
+                        fs.grid_row_span.max(1) as usize,
+                    );
+                    // A named grid-area overrides line placement.
+                    if let Some(name) = &fs.grid_area_name {
+                        if let Some(&(r0, c0, r1, c1)) = area_map.get(name) {
+                            g_row_start = Some(r0);
+                            g_col_start = Some(c0);
+                            g_row_span = (r1 - r0).max(1);
+                            g_col_span = (c1 - c0).max(1);
+                        }
+                    }
                     items.push(GItem {
                         node: Some(child),
                         ml: fs.margin[3].resolve(f, Some(content_w)).unwrap_or(0.0),
@@ -3618,10 +3658,10 @@ impl<'a> Ctx<'a> {
                         pad_h: pad[1] + pad[3],
                         pad_v: pad[0] + pad[2],
                         border: fs.border_width,
-                        col_start: fs.grid_col_start.filter(|&n| n >= 1).map(|n| (n - 1) as usize),
-                        col_span: fs.grid_col_span.max(1) as usize,
-                        row_start: fs.grid_row_start.filter(|&n| n >= 1).map(|n| (n - 1) as usize),
-                        row_span: fs.grid_row_span.max(1) as usize,
+                        col_start: g_col_start,
+                        col_span: g_col_span,
+                        row_start: g_row_start,
+                        row_span: g_row_span,
                         justify_self: fs.justify_self,
                         align_self: fs.align_self,
                         order: fs.order,
@@ -6180,6 +6220,49 @@ mod tests {
         assert_eq!(red(&root), 0, "no fill without matching fragment");
         let (_doc, root) = lay(html, 800.0);
         assert_eq!(red(&root), 0, "no fill without any fragment");
+    }
+
+    #[test]
+    fn grid_template_areas_place_items() {
+        let (doc, root) = lay(
+            "<div style=\"display:grid;grid-template-columns:100px 100px 100px;             grid-template-areas:'head head head' 'nav main main'\">             <p style=\"grid-area:head\">headwords</p>             <p style=\"grid-area:nav\">navwords</p>             <p style=\"grid-area:main\">mainwords</p></div>",
+            800.0,
+        );
+        let width_of = |needle: &str| -> f64 {
+            for b in named(&doc, &root, "p") {
+                let mut t = String::new();
+                all_texts(b, &mut t);
+                if t.contains(needle) {
+                    return b.rect.width;
+                }
+            }
+            panic!("no p containing {needle}");
+        };
+        assert!((width_of("headwords") - 300.0).abs() < 1.0, "head spans 3 cols");
+        assert!((width_of("navwords") - 100.0).abs() < 1.0, "nav 1 col");
+        assert!((width_of("mainwords") - 200.0).abs() < 1.0, "main spans 2 cols");
+
+        // Areas alone (no template tracks) still position items
+        // side by side.
+        let (_doc, root) = lay(
+            "<div style=\"display:grid;grid-template-areas:'left right'\">             <p style=\"grid-area:right\">rightwords</p>             <p style=\"grid-area:left\">leftwords</p></div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        let x_of = |needle: &str| -> f64 {
+            ops.iter()
+                .find_map(|op| match op {
+                    PaintOp::Text { rect, text, .. } if text.contains(needle) => {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("text op")
+        };
+        assert!(
+            x_of("rightwords") > x_of("leftwords") + 10.0,
+            "right area placed after left"
+        );
     }
 
     #[test]

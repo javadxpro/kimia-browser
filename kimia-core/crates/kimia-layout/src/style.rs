@@ -505,6 +505,10 @@ pub struct ComputedStyle {
     pub grid_col_span: i32,
     pub grid_row_start: Option<i32>,
     pub grid_row_span: i32,
+    /// `grid-template-areas` rows (None cell = `.`).
+    pub grid_template_areas: Vec<Vec<Option<String>>>,
+    /// `grid-area: <name>` on a grid item.
+    pub grid_area_name: Option<String>,
     pub justify_items: AlignItems,
     pub justify_self: AlignItems,
     pub align_content: JustifyContent,
@@ -596,6 +600,8 @@ impl ComputedStyle {
             border_spacing: [Length::Px(0.0); 2],
             border_collapse: false,
             grid_template_columns: Vec::new(),
+            grid_template_areas: Vec::new(),
+            grid_area_name: None,
             grid_template_rows: Vec::new(),
             grid_col_start: None,
             grid_col_span: 1,
@@ -726,6 +732,8 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         border_spacing: [Length::Px(0.0); 2],
         border_collapse: false,
         grid_template_columns: Vec::new(),
+            grid_template_areas: Vec::new(),
+            grid_area_name: None,
         grid_template_rows: Vec::new(),
         grid_col_start: None,
         grid_col_span: 1,
@@ -1768,6 +1776,37 @@ fn split_tracks(value: &str) -> Vec<String> {
 fn minmax_min(value: &str) -> Option<Length> {
     let inner = value.trim().strip_prefix("minmax(")?.strip_suffix(')')?;
     parse_length(inner.split(',').next()?.trim())
+}
+
+fn parse_grid_areas(value: &str) -> Option<Vec<Vec<Option<String>>>> {
+    let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' || c == '\'' {
+            let mut text = String::new();
+            for ch in chars.by_ref() {
+                if ch == c {
+                    break;
+                }
+                text.push(ch);
+            }
+            let cells: Vec<Option<String>> = text
+                .split_whitespace()
+                .map(|t| if t == "." { None } else { Some(t.to_string()) })
+                .collect();
+            if !cells.is_empty() {
+                rows.push(cells);
+            }
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let width = rows[0].len();
+    if width == 0 || rows.iter().any(|r| r.len() != width) {
+        return None;
+    }
+    Some(rows)
 }
 
 fn parse_track_list(value: &str) -> Vec<TrackSize> {
@@ -3418,6 +3457,36 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
         }
         "grid-template-rows" => {
             style.grid_template_rows = parse_track_list(value);
+        }
+        "grid-template-areas" => {
+            if let Some(rows) = parse_grid_areas(value) {
+                style.grid_template_areas = rows;
+            }
+        }
+        "grid-area" => {
+            let v = value.trim();
+            if !v.contains('/') {
+                // Single area name (custom ident); `auto` = none.
+                let name = v.split_whitespace().next().unwrap_or("");
+                if !name.is_empty() && name != "auto" {
+                    style.grid_area_name = Some(name.to_string());
+                }
+            } else {
+                // Numeric form: row-start / col-start / row-end / col-end.
+                let parts: Vec<&str> = v.split('/').collect();
+                if parts.len() == 4 {
+                    let ints: Option<Vec<i32>> = parts
+                        .iter()
+                        .map(|part| part.trim().parse::<i32>().ok())
+                        .collect();
+                    if let Some(nums) = ints {
+                        style.grid_row_start = Some(nums[0]);
+                        style.grid_col_start = Some(nums[1]);
+                        style.grid_row_span = (nums[2] - nums[0]).max(1);
+                        style.grid_col_span = (nums[3] - nums[1]).max(1);
+                    }
+                }
+            }
         }
         "grid-column" => {
             let (start, span) = parse_grid_line(value);
