@@ -213,7 +213,8 @@ object NativePaintParser {
         if (src.startsWith("data:", ignoreCase = true)) return src
         val resolved = UrlUtils.resolve(base, src)
         return when {
-            resolved != null -> resolved
+            resolved != null &&
+                (UrlUtils.isHttp(resolved) || UrlUtils.isHttps(resolved)) -> resolved
             UrlUtils.isHttp(src) || UrlUtils.isHttps(src) -> src
             else -> null
         }
