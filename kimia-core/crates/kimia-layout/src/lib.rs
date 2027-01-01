@@ -1742,6 +1742,33 @@ impl<'a> Ctx<'a> {
                 ambient_floats,
             );
             (b, h, None)
+        } else if atomic.is_none() {
+            match self.layout_multicol(
+                node,
+                style,
+                content_x,
+                content_y,
+                content_w,
+                collapse_top,
+                collapse_bottom,
+                establishes_bfc(style) || style.display == Display::TableCell,
+                ambient_floats,
+                definite_h,
+            ) {
+                Some((b, h)) => (b, h, None),
+                None => self.layout_children(
+                    node,
+                    style,
+                    content_x,
+                    content_y,
+                    content_w,
+                    collapse_top,
+                    collapse_bottom,
+                    establishes_bfc(style) || style.display == Display::TableCell,
+                    ambient_floats,
+                    definite_h,
+                ),
+            }
         } else {
             self.layout_children(
                 node,
@@ -4012,6 +4039,154 @@ impl<'a> Ctx<'a> {
         })
     }
 
+
+    /// Multi-column layout (subset): inline content only,
+    /// balanced columns (or sequential fill at a definite
+    /// height). Children are laid out once at the column
+    /// width, then each line fragment is shifted into its
+    /// column. Returns None (caller falls back) for block
+    /// content, floats, ambient floats, or a single column.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_multicol(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        content_x: f64,
+        content_y: f64,
+        content_w: f64,
+        collapse_top: bool,
+        collapse_bottom: bool,
+        bfc: bool,
+        ambient_floats: &[FloatRect],
+        definite_h: Option<f64>,
+    ) -> Option<(Vec<LayoutBox>, f64)> {
+        if style.column_count == 0 && matches!(style.column_width, Length::Auto) {
+            return None;
+        }
+        if !ambient_floats.is_empty() {
+            return None;
+        }
+        // Inline content only (direct children).
+        for child in self.doc.node(node).children.clone() {
+            if self.doc.element_name(child).is_none() {
+                continue;
+            }
+            let cs = self.style_of(child, style);
+            match cs.display {
+                Display::Inline
+                | Display::InlineBlock
+                | Display::InlineFlex
+                | Display::None => {}
+                _ => return None,
+            }
+            if cs.float != FloatSide::None
+                || matches!(cs.position, Position::Absolute | Position::Fixed)
+            {
+                return None;
+            }
+        }
+        let font = style.font_size;
+        let gap = match style.column_gap {
+            Length::Auto => font,
+            other => other.resolve(font, Some(content_w)).unwrap_or(font),
+        }
+        .max(0.0);
+        let by_width = match style.column_width {
+            Length::Auto => None,
+            other => {
+                let w = other.resolve(font, Some(content_w)).unwrap_or(0.0);
+                if w <= 0.0 {
+                    return None;
+                }
+                Some(((content_w + gap) / (w + gap)).floor().max(1.0) as usize)
+            }
+        };
+        let n = match (style.column_count, by_width) {
+            (0, Some(w)) => w,
+            (c, None) => c as usize,
+            (c, Some(w)) => (c as usize).min(w).max(1),
+        };
+        if n < 2 {
+            return None;
+        }
+        let col_w = (content_w - gap * (n - 1) as f64) / n as f64;
+        if col_w < 1.0 {
+            return None;
+        }
+        let (mut boxes, total_h, _) = self.layout_children(
+            node,
+            style,
+            content_x,
+            content_y,
+            col_w,
+            collapse_top,
+            collapse_bottom,
+            bfc,
+            ambient_floats,
+            definite_h,
+        );
+        if boxes.is_empty() || total_h <= 0.0 {
+            return Some((boxes, total_h));
+        }
+        let col_h = match definite_h {
+            Some(h) if h > 0.0 => h,
+            _ => (total_h / n as f64).ceil(),
+        };
+        if col_h <= 0.0 {
+            return Some((boxes, total_h));
+        }
+        // Shift each inline fragment into its column;
+        // Inline owner boxes keep a union rect afterwards.
+        fn place(
+            b: &mut LayoutBox,
+            content_y: f64,
+            col_h: f64,
+            col_w: f64,
+            gap: f64,
+            cur_col: &mut usize,
+            bottoms: &mut Vec<f64>,
+        ) {
+            if b.kind == BoxKind::Inline {
+                for c in &mut b.children {
+                    place(c, content_y, col_h, col_w, gap, cur_col, bottoms);
+                }
+                if !b.children.is_empty() {
+                    let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+                    let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+                    for c in &b.children {
+                        x0 = x0.min(c.rect.x);
+                        y0 = y0.min(c.rect.y);
+                        x1 = x1.max(c.rect.right());
+                        y1 = y1.max(c.rect.bottom());
+                    }
+                    b.rect = Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+                }
+                return;
+            }
+            let center_rel = (b.rect.y + b.rect.height / 2.0 - content_y).max(0.0);
+            let mut col = (center_rel / col_h).floor() as usize;
+            if col < *cur_col {
+                col = *cur_col;
+            }
+            *cur_col = col;
+            shift_subtree(b, col as f64 * (col_w + gap), -(col as f64 * col_h));
+            while bottoms.len() <= col {
+                bottoms.push(0.0);
+            }
+            let used = b.rect.bottom() - content_y - col as f64 * col_h;
+            if used > bottoms[col] {
+                bottoms[col] = used;
+            }
+        }
+        let mut cur_col = 0usize;
+        let mut bottoms: Vec<f64> = Vec::new();
+        for b in &mut boxes {
+            place(b, content_y, col_h, col_w, gap, &mut cur_col, &mut bottoms);
+        }
+        let used_h = bottoms.iter().copied().fold(0.0f64, f64::max);
+        Some((boxes, used_h))
+    }
+
     fn layout_children(
         &self,
         node: NodeId,
@@ -6171,6 +6346,52 @@ mod tests {
         // No col elements: content widths as before (small).
         let rs = cells("<table><tr><td>a</td><td>b</td></tr></table>");
         assert!(rs[0].width < 100.0, "auto narrow: {:?}", rs[0]);
+    }
+
+    #[test]
+    fn multicol_balances_inline_text() {
+        let words = "aaaa ".repeat(48);
+        let text_ops = |html: &str| -> Vec<(f64, f64, String)> {
+            let (_, root) = lay(html, 800.0);
+            paint(&root)
+                .iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { rect, text, .. } => {
+                        Some((rect.x, rect.y, text.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // Single column baseline: full width, many lines.
+        let plain = text_ops(&format!("<div style=\"width:400px\">{words}</div>"));
+        let multi = text_ops(&format!("<div style=\"width:400px;column-count:2\">{words}</div>"));
+        assert!(!plain.is_empty() && !multi.is_empty());
+        let plain_lines = plain.iter().map(|(_, y, _)| y).fold(
+            (0usize, f64::NEG_INFINITY),
+            |(n, last), y| if *y > last + 1.0 { (n + 1, *y) } else { (n, last) },
+        ).0;
+        let multi_ys: Vec<f64> = multi.iter().map(|(_, y, _)| *y).collect();
+        let multi_lines = multi_ys.iter().fold(
+            (0usize, f64::NEG_INFINITY),
+            |(n, last), y| if *y > last + 1.0 { (n + 1, *y) } else { (n, last) },
+        ).0;
+        // Balanced columns: roughly half the single-column height.
+        let plain_h = plain.iter().map(|(_, y, _)| *y).fold(0.0f64, f64::max);
+        let multi_h = multi_ys.iter().copied().fold(0.0f64, f64::max);
+        assert!(multi_h < plain_h * 0.75, "balanced shorter: {multi_h} vs {plain_h}");
+        // Both columns are used (some text starts right of halfway).
+        let max_x = multi.iter().map(|(x, _, _)| *x).fold(0.0f64, f64::max);
+        assert!(max_x > 200.0, "second column used: max_x={max_x}");
+        // Wrap happens at column width: more visual rows than plain.
+        assert!(multi_lines >= plain_lines, "lines: {multi_lines} vs {plain_lines}");
+        // Block child disables multicol (full-width block).
+        let (doc, root) = lay(
+            "<div style=\"width:400px;columns:2\"><p>block</p></div>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        assert!(close(ps[0].rect.width, 400.0), "fallback block width: {:?}", ps[0].rect);
     }
 
     #[test]

@@ -436,6 +436,12 @@ pub struct ComputedStyle {
     /// `transform: translate(...)` components (visual only;
     /// other transform functions are ignored). Not inherited.
     /// `transform: scale()` factors (visual only).
+    /// Multi-column: `column-count` (0 = auto).
+    pub column_count: u16,
+    /// `column-width` (Auto = unspecified).
+    pub column_width: Length,
+    /// `column-gap` (Auto = 1em at layout).
+    pub column_gap: Length,
     pub transform_scale_x: f64,
     pub transform_scale_y: f64,
     /// `transform: rotate()` angle in degrees (visual).
@@ -543,6 +549,9 @@ impl ComputedStyle {
             grid_auto_flow_dense: false,
             custom_props: Rc::new(Vec::new()),
             content: None,
+            column_count: 0,
+            column_width: Length::Auto,
+            column_gap: Length::Auto,
             transform_scale_x: 1.0,
             transform_scale_y: 1.0,
             transform_rotate_deg: 0.0,
@@ -681,6 +690,9 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         grid_auto_flow_dense: false,
         custom_props: parent.custom_props.clone(),
         content: None,
+        column_count: 0,
+        column_width: Length::Auto,
+        column_gap: Length::Auto,
         transform_scale_x: 1.0,
         transform_scale_y: 1.0,
         transform_rotate_deg: 0.0,
@@ -2937,6 +2949,34 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     style.list_style_type = t;
                     break;
                 }
+            }
+        }
+        "columns" => {
+            for tok in value.split_whitespace() {
+                let low = tok.to_ascii_lowercase();
+                if low == "auto" {
+                    continue;
+                }
+                if let Ok(n) = low.parse::<u16>() {
+                    style.column_count = n;
+                } else if let Some(l) = parse_length(tok) {
+                    style.column_width = l;
+                }
+            }
+        }
+        "column-count" => {
+            if let Ok(n) = value.trim().parse::<u16>() {
+                style.column_count = n;
+            }
+        }
+        "column-width" => {
+            if let Some(l) = parse_length(value) {
+                style.column_width = l;
+            }
+        }
+        "column-gap" => {
+            if let Some(l) = parse_length(value) {
+                style.column_gap = l;
             }
         }
         "transform" => {
