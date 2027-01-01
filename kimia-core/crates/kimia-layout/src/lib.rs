@@ -242,6 +242,23 @@ fn shifted(r: Rect, dx: f64, dy: f64) -> Rect {
 /// Stamps [url] onto every box in the subtree that does not
 /// already carry a (closer) link. Used for block-level anchors,
 /// whose inline runs are flattened without a link context.
+/// Lowest border-box bottom in the subtree.
+fn subtree_bottom(b: &LayoutBox) -> f64 {
+    let mut m = b.rect.y + b.rect.height;
+    for c in &b.children {
+        m = m.max(subtree_bottom(c));
+    }
+    m
+}
+
+/// Moves the box and its whole subtree down by [dy].
+fn shift_subtree_y(b: &mut LayoutBox, dy: f64) {
+    b.rect.y += dy;
+    for c in &mut b.children {
+        shift_subtree_y(c, dy);
+    }
+}
+
 fn stamp_link(bx: &mut LayoutBox, url: &str) {
     if bx.link.is_none() {
         bx.link = Some(url.to_string());
@@ -2018,6 +2035,31 @@ impl<'a> Ctx<'a> {
                     let spanned: f64 = row_h[r..r + cell.rowspan].iter().sum::<f64>()
                         + sp_v * (cell.rowspan - 1) as f64;
                     b.rect.height = spanned;
+                }
+                // vertical-align on the cell aligns its content
+                // within the (possibly stretched) cell height.
+                if matches!(
+                    cell.style.vertical_align,
+                    VerticalAlign::Middle | VerticalAlign::Bottom
+                ) {
+                    let inner_bottom =
+                        b.rect.y + b.rect.height - b.border_width - b.padding[2];
+                    let content_bottom = b
+                        .children
+                        .iter()
+                        .map(subtree_bottom)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let slack = inner_bottom - content_bottom;
+                    if slack > 0.0 && content_bottom.is_finite() {
+                        let dy = if cell.style.vertical_align == VerticalAlign::Middle {
+                            slack / 2.0
+                        } else {
+                            slack
+                        };
+                        for c in &mut b.children {
+                            shift_subtree_y(c, dy);
+                        }
+                    }
                 }
                 if grid.collapse {
                     let mut se = 0u8;
@@ -5507,6 +5549,47 @@ mod tests {
             close(caption.rect.y, td.rect.y + td.rect.height),
             "caption below grid: {:?} vs {:?}", caption.rect, td.rect
         );
+    }
+
+    #[test]
+    fn table_cell_vertical_align() {
+        fn find_text_y(b: &LayoutBox, t: &str) -> Option<f64> {
+            if b.text.as_deref() == Some(t) {
+                return Some(b.rect.y);
+            }
+            for c in &b.children {
+                if let Some(y) = find_text_y(c, t) {
+                    return Some(y);
+                }
+            }
+            None
+        }
+        // Middle: single-line cell beside a 60px-tall cell.
+        let (doc, root) = lay(
+            "<table><tr><td style=\"vertical-align:middle\">m</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
+            800.0,
+        );
+        let tds = named(&doc, &root, "td");
+        let my = find_text_y(&tds[0], "m").unwrap();
+        // cell y=8 h=60, content 19.2 -> slack 40.8 -> dy 20.4.
+        assert!(close(my, 28.4), "middle y {my}");
+        // Bottom.
+        let (doc, root) = lay(
+            "<table><tr><td style=\"vertical-align:bottom\">b</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
+            800.0,
+        );
+        let tds = named(&doc, &root, "td");
+        let by = find_text_y(&tds[0], "b").unwrap();
+        assert!(close(by, 48.8), "bottom y {by}");
+        // Default: content stays at the cell top (baseline cells
+        // are not specially aligned in this engine).
+        let (doc, root) = lay(
+            "<table><tr><td>d</td><td><div style=\"height:60px\">tall</div></td></tr></table>",
+            800.0,
+        );
+        let tds = named(&doc, &root, "td");
+        let dy = find_text_y(&tds[0], "d").unwrap();
+        assert!(close(dy, 8.0), "default top y {dy}");
     }
 
     #[test]
