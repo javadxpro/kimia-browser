@@ -2988,6 +2988,7 @@ impl<'a> Ctx<'a> {
                         &mut boxes,
                         &mut line_top,
                         container_lh.max(blh),
+                        parent_style.font_size,
                         container_node,
                     );
                     line.clear();
@@ -3006,7 +3007,14 @@ impl<'a> Ctx<'a> {
                 solid @ (Atom::Word { .. } | Atom::Atomic { .. } | Atom::InlineBlock { .. }) => {
                     let aw = solid.width();
                     if !line.is_empty() && pen + aw > lx + lw {
-                        emit_line(&line, &mut boxes, &mut line_top, container_lh, container_node);
+                        emit_line(
+                            &line,
+                            &mut boxes,
+                            &mut line_top,
+                            container_lh,
+                            parent_style.font_size,
+                            container_node,
+                        );
                         line.clear();
                         let b = bounds(line_top, container_lh);
                         lx = b.0;
@@ -3019,7 +3027,14 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        emit_line(&line, &mut boxes, &mut line_top, container_lh, container_node);
+        emit_line(
+                            &line,
+                            &mut boxes,
+                            &mut line_top,
+                            container_lh,
+                            parent_style.font_size,
+                            container_node,
+                        );
         (boxes, line_top - top)
     }
 
@@ -3102,7 +3117,9 @@ impl<'a> Ctx<'a> {
                         node,
                         width: w,
                         height: h,
+                        font_size: st.font_size,
                         owner,
+                        valign: st.vertical_align,
                     });
                     return;
                 }
@@ -3146,6 +3163,7 @@ impl<'a> Ctx<'a> {
                         height: h,
                         margin,
                         owner,
+                        valign: st.vertical_align,
                         bx,
                     });
                     return;
@@ -3168,6 +3186,7 @@ enum Atom {
         line_height: f64,
         color: Color,
         owner: Option<NodeId>,
+        valign: VerticalAlign,
     },
     Space {
         width: f64,
@@ -3177,7 +3196,9 @@ enum Atom {
         node: NodeId,
         width: f64,
         height: f64,
+        font_size: f64,
         owner: Option<NodeId>,
+        valign: VerticalAlign,
     },
     /// A fully laid-out inline-block subtree (laid out at a
     /// tentative origin, shifted into place at emit time).
@@ -3187,6 +3208,7 @@ enum Atom {
         height: f64,
         margin: [f64; 4],
         owner: Option<NodeId>,
+        valign: VerticalAlign,
         bx: LayoutBox,
     },
     Break {
@@ -3205,12 +3227,12 @@ impl Atom {
         }
     }
 
-    fn height(&self) -> f64 {
+    fn valign(&self) -> VerticalAlign {
         match self {
-            Atom::Word { line_height, .. } => *line_height,
-            Atom::Atomic { height, .. } => *height,
-            Atom::InlineBlock { height, .. } => *height,
-            _ => 0.0,
+            Atom::Word { valign, .. } => *valign,
+            Atom::Atomic { valign, .. } => *valign,
+            Atom::InlineBlock { valign, .. } => *valign,
+            _ => VerticalAlign::Baseline,
         }
     }
 
@@ -3232,12 +3254,108 @@ fn emit_line(
     boxes: &mut Vec<LayoutBox>,
     line_top: &mut f64,
     container_line_height: f64,
+    container_font: f64,
     container_node: NodeId,
 ) {
-    let mut height = container_line_height;
-    for (atom, _) in line {
-        height = height.max(atom.height());
+    // Vertical alignment (subset): line box height is the
+    // space needed above plus below a shared baseline. Atoms
+    // with descent-0 metrics: a baseline-aligned atom's
+    // baseline sits at its bottom edge. middle centers on a
+    // point half an x-height (0.25em) above the baseline;
+    // sub/super shift by 0.2em/0.35em; text-top/text-bottom
+    // align to the container em box (0.8em above / 0.2em below
+    // the baseline); lengths raise by the given offset
+    // (percentages of the atom's line height). top/bottom
+    // atoms align to the line box edges and grow it when
+    // taller than the baseline content.
+    fn offsets(
+        va: VerticalAlign,
+        h: f64,
+        font: f64,
+        lh: f64,
+        cfont: f64,
+    ) -> Option<(f64, f64)> {
+        match va {
+            VerticalAlign::Baseline => Some((h, 0.0)),
+            VerticalAlign::Middle => {
+                Some((h / 2.0 + 0.25 * font, h / 2.0 - 0.25 * font))
+            }
+            VerticalAlign::Sub => Some((h - 0.2 * font, 0.2 * font)),
+            VerticalAlign::Super => Some((h + 0.35 * font, -0.35 * font)),
+            VerticalAlign::TextTop => {
+                let a = 0.8 * cfont;
+                Some((a, h - a))
+            }
+            VerticalAlign::TextBottom => {
+                let b = 0.2 * cfont;
+                Some((h - b, b))
+            }
+            VerticalAlign::Length(l) => {
+                let o = l.resolve(font, Some(lh)).unwrap_or(0.0);
+                Some((h + o, -o))
+            }
+            VerticalAlign::Top | VerticalAlign::Bottom => None,
+        }
     }
+    let metrics = |atom: &Atom| -> (f64, f64, f64) {
+        // (height, font size, line height)
+        match atom {
+            Atom::Word {
+                line_height,
+                font_size,
+                ..
+            } => (*line_height, *font_size, *line_height),
+            Atom::Atomic {
+                height,
+                font_size,
+                ..
+            } => (*height, *font_size, font_size * 1.2),
+            Atom::InlineBlock { height, bx, .. } => {
+                (*height, bx.font_size, bx.font_size * 1.2)
+            }
+            _ => (0.0, 0.0, 0.0),
+        }
+    };
+    let mut above = container_line_height;
+    let mut below = 0.0f64;
+    for (atom, _) in line {
+        let (h, font, lh) = metrics(atom);
+        if let Some((a, b)) = offsets(atom.valign(), h, font, lh, container_font) {
+            above = above.max(a.max(0.0));
+            below = below.max(b.max(0.0));
+        }
+    }
+    for (atom, _) in line {
+        let (h, _, _) = metrics(atom);
+        match atom.valign() {
+            VerticalAlign::Top => {
+                let cur = above + below;
+                if h > cur {
+                    below += h - cur;
+                }
+            }
+            VerticalAlign::Bottom => {
+                let cur = above + below;
+                if h > cur {
+                    above += h - cur;
+                }
+            }
+            _ => {}
+        }
+    }
+    let height = above + below;
+    let lt = *line_top;
+    let baseline_y = lt + above;
+    let atom_top = |atom: &Atom| -> f64 {
+        let (h, font, lh) = metrics(atom);
+        match offsets(atom.valign(), h, font, lh, container_font) {
+            Some((a, _)) => baseline_y - a,
+            None => match atom.valign() {
+                VerticalAlign::Top => lt,
+                _ => lt + height - h,
+            },
+        }
+    };
     let mut i = 0;
     while i < line.len() {
         let owner = line[i].0.owner();
@@ -3258,7 +3376,7 @@ fn emit_line(
                         kind: BoxKind::Text,
                         rect: Rect {
                             x: *ax,
-                            y: *line_top + (height - *line_height),
+                            y: atom_top(atom),
                             width: *width,
                             height: *line_height,
                         },
@@ -3285,7 +3403,7 @@ fn emit_line(
                         kind: BoxKind::Atomic,
                         rect: Rect {
                             x: *ax,
-                            y: *line_top + height - *ah,
+                            y: atom_top(atom),
                             width: *width,
                             height: *ah,
                         },
@@ -3302,14 +3420,11 @@ fn emit_line(
                     });
                 }
                 Atom::InlineBlock {
-                    bx,
-                    margin,
-                    height: ah,
-                    ..
+                    bx, margin, ..
                 } => {
                     let mut b = bx.clone();
                     let dx = *ax + margin[3] - b.rect.x;
-                    let dy = *line_top + height - ah + margin[0] - b.rect.y;
+                    let dy = atom_top(atom) + margin[0] - b.rect.y;
                     shift_subtree(&mut b, dx, dy);
                     fragments.push(b);
                 }
@@ -3367,6 +3482,7 @@ fn make_word(text: String, style: &ComputedStyle, owner: Option<NodeId>) -> Atom
         line_height: style.line_height_px(),
         color: style.color,
         owner,
+        valign: style.vertical_align,
     }
 }
 
@@ -4361,6 +4477,65 @@ mod tests {
         let divs = named(&doc, &root, "div");
         assert!(close(divs[1].rect.y, 8.0) && close(divs[1].rect.x, 8.0),
             "pos {},{}", divs[1].rect.x, divs[1].rect.y);
+    }
+
+    #[test]
+    fn vertical_align_sub_and_super() {
+        let (doc, root) = lay(
+            "<div style=\"font-size: 20px\">a<span style=\"vertical-align: sub\">b</span>c<span style=\"vertical-align: super\">d</span></div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        let yof = |ch: &str| {
+            frags
+                .iter()
+                .find(|f| f.text.as_deref() == Some(ch))
+                .unwrap_or_else(|| panic!("fragment {ch}"))
+                .rect
+                .y
+        };
+        // Line height 24px atoms (font 20). super rises 0.35em=7
+        // above the baseline: above = 24+7 = 31, below = sub 4.
+        // Baseline at 8+31 = 39: a at 15, sub b at 19, super d at 8.
+        assert!(close(yof("a"), 15.0), "a y {}", yof("a"));
+        assert!(close(yof("b"), 19.0), "b y {}", yof("b"));
+        assert!(close(yof("d"), 8.0), "d y {}", yof("d"));
+        assert!(close(div.rect.height, 35.0), "div h {}", div.rect.height);
+    }
+
+    #[test]
+    fn vertical_align_top_and_length_offset() {
+        let (doc, root) = lay(
+            "<div style=\"font-size: 20px\">x<span style=\"display: inline-block; vertical-align: top; width: 10px; height: 50px\"></span>y</div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        // The 50px top-aligned box grows the line box to 50.
+        assert!(close(div.rect.height, 50.0), "div h {}", div.rect.height);
+        let span = named(&doc, &root, "span")[0];
+        assert!(close(span.rect.y, 8.0) && close(span.rect.height, 50.0),
+            "span y{} h{}", span.rect.y, span.rect.height);
+
+        let (doc, root) = lay(
+            "<div style=\"font-size: 20px\">a<span style=\"vertical-align: 10px\">b</span></div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        let yof = |ch: &str| {
+            frags
+                .iter()
+                .find(|f| f.text.as_deref() == Some(ch))
+                .unwrap_or_else(|| panic!("fragment {ch}"))
+                .rect
+                .y
+        };
+        // b raised 10px: above = 34, so a drops to 18, b at 8.
+        assert!(close(yof("a"), 18.0), "a y {}", yof("a"));
+        assert!(close(yof("b"), 8.0), "b y {}", yof("b"));
     }
 
     #[test]

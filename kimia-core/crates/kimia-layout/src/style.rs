@@ -116,6 +116,20 @@ pub enum AlignItems {
     Auto,
 }
 
+/// `vertical-align` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VerticalAlign {
+    Baseline,
+    Middle,
+    Top,
+    Bottom,
+    Sub,
+    Super,
+    TextTop,
+    TextBottom,
+    Length(Length),
+}
+
 /// One track size in a grid template (subset).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrackSize {
@@ -162,6 +176,7 @@ pub struct ComputedStyle {
     pub margin: [Length; 4],
     pub padding: [Length; 4],
     pub float: FloatSide,
+    pub vertical_align: VerticalAlign,
     pub clear: ClearSide,
     pub position: Position,
     /// Offsets for positioned boxes: [top, right, bottom, left].
@@ -215,6 +230,7 @@ impl ComputedStyle {
             margin: [Length::Px(0.0); 4],
             padding: [Length::Px(0.0); 4],
             float: FloatSide::None,
+            vertical_align: VerticalAlign::Baseline,
             clear: ClearSide::None,
             position: Position::Static,
             top: Length::Auto,
@@ -276,6 +292,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         margin: [Length::Px(0.0); 4],
         padding: [Length::Px(0.0); 4],
         float: FloatSide::None,
+        vertical_align: VerticalAlign::Baseline,
         clear: ClearSide::None,
         position: Position::Static,
         top: Length::Auto,
@@ -1461,6 +1478,21 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 [a, b, ..] => style.border_spacing = [*a, *b],
                 _ => {}
             }
+        }
+        "vertical-align" => {
+            let v = value.trim().to_ascii_lowercase();
+            style.vertical_align = match v.as_str() {
+                "middle" => VerticalAlign::Middle,
+                "top" => VerticalAlign::Top,
+                "bottom" => VerticalAlign::Bottom,
+                "sub" => VerticalAlign::Sub,
+                "super" => VerticalAlign::Super,
+                "text-top" => VerticalAlign::TextTop,
+                "text-bottom" => VerticalAlign::TextBottom,
+                _ => parse_length(&v)
+                    .map(VerticalAlign::Length)
+                    .unwrap_or(VerticalAlign::Baseline),
+            };
         }
         "border-collapse" => match value.trim().to_ascii_lowercase().as_str() {
             "collapse" => style.border_collapse = true,
