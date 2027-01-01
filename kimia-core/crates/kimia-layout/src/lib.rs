@@ -4066,9 +4066,6 @@ impl<'a> Ctx<'a> {
                             link: link.clone(),
                             text_decoration,
                             text_shadow: text_shadow.clone(),
-                            outline_width: 0.0,
-                            outline_offset: 0.0,
-                            outline_color: None,
                         };
                         let mut rest = text.as_str();
                         while rest.chars().count() > take {
