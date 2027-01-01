@@ -98,6 +98,7 @@ pub enum FlexWrap {
 /// CSS `justify-content` values (subset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JustifyContent {
+    Stretch,
     FlexStart,
     FlexEnd,
     Center,
@@ -1609,6 +1610,7 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             }
         }
         "align-content" => match value.trim().to_ascii_lowercase().as_str() {
+            "stretch" | "normal" => style.align_content = JustifyContent::Stretch,
             "flex-end" | "end" => style.align_content = JustifyContent::FlexEnd,
             "center" => style.align_content = JustifyContent::Center,
             "space-between" => style.align_content = JustifyContent::SpaceBetween,

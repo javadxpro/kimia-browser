@@ -437,6 +437,9 @@ fn justify_offsets(j: JustifyContent, leftover: f64, n: usize) -> (f64, f64) {
                 (0.0, 0.0)
             }
         }
+        // Only produced by align-content parsing; distribution
+        // modes that grow tracks/lines handle it before calling.
+        JustifyContent::Stretch => (0.0, 0.0),
     }
 }
 
@@ -1718,12 +1721,15 @@ impl<'a> Ctx<'a> {
                 lines.push(cur);
             }
 
-            let mut boxes: Vec<LayoutBox> = Vec::new();
-            let mut total_h = 0.0f64;
-            let mut line_y = content_y;
-            let nlines = lines.len();
-            for (li, line) in lines.iter().enumerate() {
+            // Pass A: flex each line's main sizes, record its
+            // justify distribution, and probe outer heights at
+            // the final widths for natural line cross sizes.
+            let mut line_justify: Vec<(f64, f64)> = Vec::with_capacity(lines.len());
+            let mut line_crosses: Vec<f64> = Vec::with_capacity(lines.len());
+            for line in &lines {
                 if line.is_empty() {
+                    line_justify.push((0.0, 0.0));
+                    line_crosses.push(0.0);
                     continue;
                 }
                 let mut bases: Vec<f64> = line.iter().map(|&i| items[i].base).collect();
@@ -1747,8 +1753,94 @@ impl<'a> Ctx<'a> {
                 for (slot, &i) in line.iter().enumerate() {
                     items[i].base = bases[slot];
                 }
-                let (start, between) =
-                    justify_offsets(style.justify_content, leftover, line.len());
+                line_justify
+                    .push(justify_offsets(style.justify_content, leftover, line.len()));
+                let mut lc = 0.0f64;
+                for &i in line {
+                    let item = &items[i];
+                    let oc = match (&item.node, &item.style) {
+                        (Some(n), Some(fs)) => {
+                            if let Some(h) = fs.height.resolve(fs.font_size, definite_h) {
+                                item.mt + item.mb + item.pad_v + 2.0 * item.border
+                                    + h.max(0.0)
+                            } else {
+                                let snap = self.abs_snapshot();
+                                let mut fs2 = fs.clone();
+                                fs2.width = Length::Px(item.base.max(0.0));
+                                let probe = self.layout_block(
+                                    *n,
+                                    &fs2,
+                                    content_x,
+                                    content_w,
+                                    content_y,
+                                    false,
+                                    ambient_floats,
+                                    definite_h,
+                                );
+                                self.abs_rollback(&snap);
+                                item.mt + probe.rect.height + item.mb
+                            }
+                        }
+                        _ => {
+                            let snap = self.abs_snapshot();
+                            let (_, h, _) = self.layout_inline_run(
+                                &item.run,
+                                node,
+                                style,
+                                content_x,
+                                item.base,
+                                content_y,
+                                ambient_floats,
+                                definite_h,
+                            );
+                            self.abs_rollback(&snap);
+                            h
+                        }
+                    };
+                    lc = lc.max(oc);
+                }
+                line_crosses.push(lc);
+            }
+            // align-content distributes leftover cross space
+            // between lines. Single-line containers stretch
+            // their one line to the container cross size.
+            let nonempty = lines.iter().filter(|l| !l.is_empty()).count();
+            let mut line_off = 0.0f64;
+            let mut line_between = 0.0f64;
+            if let Some(dh) = definite_h {
+                if nonempty == 1 {
+                    for (li, c) in line_crosses.iter_mut().enumerate() {
+                        if !lines[li].is_empty() {
+                            *c = dh;
+                        }
+                    }
+                } else if nonempty > 1 {
+                    let total: f64 = line_crosses.iter().sum::<f64>()
+                        + gap_row * (nonempty - 1) as f64;
+                    let leftover = (dh - total).max(0.0);
+                    if style.align_content == JustifyContent::Stretch {
+                        let add = leftover / nonempty as f64;
+                        for c in &mut line_crosses {
+                            *c += add;
+                        }
+                    } else {
+                        let (o, b) =
+                            justify_offsets(style.align_content, leftover, nonempty);
+                        line_off = o;
+                        line_between = b;
+                    }
+                }
+            }
+
+            let mut boxes: Vec<LayoutBox> = Vec::new();
+            let mut total_h = 0.0f64;
+            let mut line_y = content_y + line_off;
+            let nlines = lines.len();
+            for (li, line) in lines.iter().enumerate() {
+                if line.is_empty() {
+                    continue;
+                }
+                let (start, between) = line_justify[li];
                 let mut cursor_x = content_x + start;
                 struct Placed {
                     bx: LayoutBox,
@@ -1760,8 +1852,8 @@ impl<'a> Ctx<'a> {
                     align: AlignItems,
                     height_auto: bool,
                 }
+                let line_cross = line_crosses[li];
                 let mut placed: Vec<Placed> = Vec::new();
-                let mut line_cross = 0.0f64;
                 for &i in line {
                     let item = &items[i];
                     let bx = match (&item.node, &item.style) {
@@ -1815,7 +1907,6 @@ impl<'a> Ctx<'a> {
                         }
                     };
                     let outer_cross = item.mt + bx.rect.height + item.mb;
-                    line_cross = line_cross.max(outer_cross);
                     let height_auto = match &item.style {
                         Some(fs) => fs
                             .height
@@ -1858,7 +1949,7 @@ impl<'a> Ctx<'a> {
                 total_h += line_cross;
                 if li + 1 < nlines {
                     total_h += gap_row;
-                    line_y += line_cross + gap_row;
+                    line_y += line_cross + gap_row + line_between;
                 }
             }
             return (boxes, total_h);
@@ -1973,7 +2064,7 @@ impl<'a> Ctx<'a> {
             }
             cols
         };
-        let col_widths: Vec<f64> = columns
+        let mut col_widths: Vec<f64> = columns
             .iter()
             .map(|col| {
                 col.iter()
@@ -1986,6 +2077,29 @@ impl<'a> Ctx<'a> {
                     .fold(0.0f64, f64::max)
             })
             .collect();
+        // align-content distributes leftover width between
+        // wrapped columns (stretch grows them equally).
+        let mut col_off = 0.0f64;
+        let mut col_between = 0.0f64;
+        if style.flex_wrap == FlexWrap::Wrap && columns.len() > 1 {
+            let total_w: f64 = col_widths.iter().sum::<f64>()
+                + gap_col * (columns.len() - 1) as f64;
+            let leftover_w = (content_w - total_w).max(0.0);
+            if style.align_content == JustifyContent::Stretch {
+                let add = leftover_w / columns.len() as f64;
+                for w in &mut col_widths {
+                    *w += add;
+                }
+            } else {
+                let (o, b) = justify_offsets(
+                    style.align_content,
+                    leftover_w,
+                    columns.len(),
+                );
+                col_off = o;
+                col_between = b;
+            }
+        }
         let (leftover, container_main) = match definite_h {
             Some(dh) => {
                 // Flex each column (flex line) against the full
@@ -2036,7 +2150,7 @@ impl<'a> Ctx<'a> {
         };
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut total_h = 0.0f64;
-        let mut col_x = content_x;
+        let mut col_x = content_x + col_off;
         let wrap = style.flex_wrap == FlexWrap::Wrap;
         for (ci, col) in columns.iter().enumerate() {
             // Distribute this column's leftover along its main axis.
@@ -2130,7 +2244,7 @@ impl<'a> Ctx<'a> {
                 boxes.push(bx);
                 y += outer_h(item) + gap_row + cbetween;
             }
-            col_x += col_w + gap_col;
+            col_x += col_w + gap_col + col_between;
         }
         let first_col_len = columns.first().map(|c| c.len()).unwrap_or(0);
         if first_col_len > 1 {
@@ -5058,6 +5172,68 @@ mod tests {
         assert!(close(spans[0].rect.y, 32.0), "ib y {}", spans[0].rect.y);
         assert!(close(spans[0].rect.height, 28.0), "ib h {}", spans[0].rect.height);
         assert!(close(div.rect.height, 52.0), "div h {}", div.rect.height);
+    }
+
+    #[test]
+    fn flex_align_content_row() {
+        // Three 30px lines in a 200px container: space-between
+        // puts 55px between lines.
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-wrap: wrap; align-content: space-between; width: 200px; height: 200px\">
+               <div style=\"width: 120px; height: 30px\"></div>
+               <div style=\"width: 120px; height: 30px\"></div>
+               <div style=\"width: 120px; height: 30px\"></div>
+             </div>",
+            800.0,
+        );
+        let outer = named(&doc, &root, "div")[0];
+        let items: Vec<_> = outer.children.iter().filter(|c| c.kind == BoxKind::Block).collect();
+        assert!(close(items[0].rect.y, 8.0) && close(items[1].rect.y, 93.0)
+            && close(items[2].rect.y, 178.0),
+            "ys {} {} {}", items[0].rect.y, items[1].rect.y, items[2].rect.y);
+
+        // Stretch: lines grow equally (30 + 110/3) and an
+        // auto-height item stretches to its line cross size.
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-wrap: wrap; align-content: stretch; width: 200px; height: 200px\">
+               <div style=\"width: 120px\"><div style=\"height: 30px\"></div></div>
+               <div style=\"width: 120px\"><div style=\"height: 30px\"></div></div>
+               <div style=\"width: 120px\"><div style=\"height: 30px\"></div></div>
+             </div>",
+            800.0,
+        );
+        let outer = named(&doc, &root, "div")[0];
+        let items: Vec<_> = outer.children.iter().filter(|c| c.kind == BoxKind::Block).collect();
+        assert!(close(items[1].rect.y, 74.6667), "y1 {}", items[1].rect.y);
+        assert!(close(items[0].rect.height, 66.6667), "h0 {}", items[0].rect.height);
+
+        // Single-line container: the line takes the container
+        // cross size, so a stretched item fills the height.
+        let (doc, root) = lay(
+            "<div style=\"display: flex; height: 200px\">
+               <div style=\"width: 50px\"><div style=\"height: 30px\"></div></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.height, 200.0), "single-line h {}", divs[1].rect.height);
+    }
+
+    #[test]
+    fn flex_align_content_column_wrap() {
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-direction: column; flex-wrap: wrap; align-content: space-between; height: 60px; width: 200px\">
+               <div style=\"height: 30px; width: 50px\"></div>
+               <div style=\"height: 30px; width: 50px\"></div>
+               <div style=\"height: 30px; width: 70px\"></div>
+             </div>",
+            800.0,
+        );
+        let outer = named(&doc, &root, "div")[0];
+        let items: Vec<_> = outer.children.iter().filter(|c| c.kind == BoxKind::Block).collect();
+        // Columns are 50 + 70 wide; the 80px leftover goes
+        // between them, so column 2 starts at 8 + 50 + 80.
+        assert!(close(items[2].rect.x, 138.0), "x2 {}", items[2].rect.x);
     }
 
     #[test]
