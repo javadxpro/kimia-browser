@@ -52,4 +52,29 @@ class NativePaintTest {
         assertNull(NativePaintParser.decodeJsString(null))
         assertEquals("plain", NativePaintParser.decodeJsString("plain"))
     }
+
+    @Test
+    fun parse_save_clip_restore_balances() {
+        val ops = NativePaintParser.parse(
+            "S\nC 8.00 8.00 100.00 50.00\nF 0.00 0.00 10.00 10.00 FF0000\nR\n"
+        )
+        assertEquals(4, ops.size)
+        assertTrue(ops[0] is PaintCommand.Save)
+        val clip = ops[1] as PaintCommand.Clip
+        assertEquals(100f, clip.width, 0.001f)
+        assertTrue(ops[3] is PaintCommand.Restore)
+
+        // Unbalanced save at the end: it and its tail are dropped.
+        val unbalanced = NativePaintParser.parse(
+            "F 0.00 0.00 10.00 10.00 FF0000\nS\nC 1.00 1.00 5.00 5.00\n"
+        )
+        assertEquals(1, unbalanced.size)
+        assertTrue(unbalanced[0] is PaintCommand.Fill)
+
+        // Lone restore is dropped.
+        val lone = NativePaintParser.parse(
+            "R\nF 0.00 0.00 10.00 10.00 FF0000\n"
+        )
+        assertEquals(1, lone.size)
+    }
 }

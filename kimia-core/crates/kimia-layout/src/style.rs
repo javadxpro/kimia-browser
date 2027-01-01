@@ -221,6 +221,7 @@ pub struct ComputedStyle {
     pub visibility_hidden: bool,
     pub list_style_type: ListStyleType,
     pub list_item: bool,
+    pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
     /// Offsets for positioned boxes: [top, right, bottom, left].
@@ -279,6 +280,7 @@ impl ComputedStyle {
             visibility_hidden: false,
             list_style_type: ListStyleType::Disc,
             list_item: false,
+            overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
             top: Length::Auto,
@@ -355,6 +357,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         visibility_hidden: parent.visibility_hidden,
         list_style_type: parent.list_style_type,
         list_item: false,
+        overflow_hidden: false,
         color: parent.color,
         background: None,
         white_space: parent.white_space,
@@ -1583,6 +1586,17 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     style.list_style_type = t;
                     break;
                 }
+            }
+        }
+        "overflow" | "overflow-x" | "overflow-y" => {
+            // Any hidden/clip axis clips the padding box
+            // (visible computes to auto per spec; we clip on
+            // both axes in that case).
+            if matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "hidden" | "clip"
+            ) {
+                style.overflow_hidden = true;
             }
         }
         "visibility" => {

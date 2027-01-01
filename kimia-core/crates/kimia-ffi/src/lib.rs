@@ -64,6 +64,11 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
     let mut out = String::new();
     for op in ops {
         match op {
+            kimia_layout::PaintOp::Save => out.push_str("S\n"),
+            kimia_layout::PaintOp::Restore => out.push_str("R\n"),
+            kimia_layout::PaintOp::Clip(r) => {
+                let _ = writeln!(out, "C {:.2} {:.2} {:.2} {:.2}", r.x, r.y, r.width, r.height);
+            }
             kimia_layout::PaintOp::Fill(r, c) => {
                 let _ = writeln!(
                     out,

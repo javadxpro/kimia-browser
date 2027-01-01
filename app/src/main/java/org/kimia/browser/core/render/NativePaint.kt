@@ -29,6 +29,17 @@ sealed interface PaintCommand {
         val argb: Int,
         val text: String,
     ) : PaintCommand
+
+    data object Save : PaintCommand
+
+    data object Restore : PaintCommand
+
+    data class Clip(
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+    ) : PaintCommand
 }
 
 /**
@@ -56,6 +67,16 @@ object NativePaintParser {
                             argb(parts[5]),
                         )
                     }
+                    "S" -> out += PaintCommand.Save
+                    "R" -> out += PaintCommand.Restore
+                    "C" -> if (parts.size >= 5) {
+                        out += PaintCommand.Clip(
+                            parts[1].toFloat(),
+                            parts[2].toFloat(),
+                            parts[3].toFloat(),
+                            parts[4].toFloat(),
+                        )
+                    }
                     "T" -> if (parts.size >= 6) {
                         out += PaintCommand.Text(
                             parts[1].toFloat(),
@@ -70,6 +91,33 @@ object NativePaintParser {
                 // Skip malformed lines; the rest of the list stays usable.
             }
         }
+        // Balance unbalanced saves (truncated payloads):
+        // drop trailing saves/clips with no matching restore,
+        // and lone restores.
+        var depth = 0
+        var i = 0
+        while (i < out.size) {
+            when (out[i]) {
+                is PaintCommand.Save -> depth++
+                is PaintCommand.Restore -> {
+                    if (depth == 0) {
+                        out.removeAt(i)
+                        continue
+                    }
+                    depth--
+                }
+                else -> {}
+            }
+            i++
+        }
+        while (depth > 0) {
+            val idx = out.indexOfLast { it is PaintCommand.Save }
+            if (idx < 0) break
+            // Remove the save and everything after it (its
+            // commands were meant to be clipped).
+            while (out.size > idx) out.removeAt(out.size - 1)
+            depth--
+        }
         return out
     }
 
@@ -79,6 +127,8 @@ object NativePaintParser {
             when (op) {
                 is PaintCommand.Fill -> op.y + op.height
                 is PaintCommand.Text -> op.y + op.fontSize * 1.2f
+                is PaintCommand.Clip -> op.y + op.height
+                PaintCommand.Save, PaintCommand.Restore -> 0f
             }
         } ?: 0f
 
@@ -198,8 +248,15 @@ class NativePaintView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        val saveCount = canvas.save()
+        try {
         for (op in ops) {
             when (op) {
+                PaintCommand.Save -> canvas.save()
+                PaintCommand.Restore -> canvas.restore()
+                is PaintCommand.Clip -> canvas.clipRect(
+                    op.x, op.y, op.x + op.width, op.y + op.height,
+                )
                 is PaintCommand.Fill -> {
                     fillPaint.color = op.argb
                     canvas.drawRect(op.x, op.y, op.x + op.width, op.y + op.height, fillPaint)
@@ -212,6 +269,9 @@ class NativePaintView @JvmOverloads constructor(
                     canvas.drawText(op.text, op.x, op.y + op.fontSize * 1.2f, textPaint)
                 }
             }
+        }
+        } finally {
+            canvas.restoreToCount(saveCount)
         }
     }
 }

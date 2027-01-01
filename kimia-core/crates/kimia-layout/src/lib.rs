@@ -104,6 +104,9 @@ pub struct LayoutBox {
     /// the last in-flow line box), for aligning inline-blocks
     /// by their content baseline. None = no line boxes.
     pub baseline: Option<f64>,
+    /// `overflow: hidden` — paint clips descendants to the
+    /// padding box. Never set on generated boxes.
+    pub clip: bool,
     pub background: Option<Color>,
     pub color: Color,
     pub font_size: f64,
@@ -150,6 +153,9 @@ struct TableGrid {
 /// A single paint operation, in painter's order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaintOp {
+    Save,
+    Clip(Rect),
+    Restore,
     Fill(Rect, Color),
     Text {
         rect: Rect,
@@ -256,8 +262,25 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>) {
             });
         }
     }
-    for child in &b.children {
-        paint_into(child, ops);
+    if b.clip {
+        // Clip descendants to the padding box (spec:
+        // overflow clips at the padding edge).
+        ops.push(PaintOp::Save);
+        let bw = b.border_width;
+        ops.push(PaintOp::Clip(Rect {
+            x: b.rect.x + bw,
+            y: b.rect.y + bw,
+            width: (b.rect.width - 2.0 * bw).max(0.0),
+            height: (b.rect.height - 2.0 * bw).max(0.0),
+        }));
+        for child in &b.children {
+            paint_into(child, ops);
+        }
+        ops.push(PaintOp::Restore);
+    } else {
+        for child in &b.children {
+            paint_into(child, ops);
+        }
     }
 }
 
@@ -1159,6 +1182,7 @@ impl<'a> Ctx<'a> {
             suppress_edges: 0,
             hidden: style.visibility_hidden,
             baseline: content_baseline.map(|b| border + pad[0] + b),
+            clip: style.overflow_hidden,
             border_color: style.border_color,
             background: style.background,
             color: style.color,
@@ -5540,6 +5564,30 @@ mod tests {
             "list-style:none still drew a bullet"
         );
         assert!(ops.iter().any(|op| matches!(op, PaintOp::Text { text, .. } if text == "b.")));
+    }
+
+    #[test]
+    fn overflow_hidden_clips_descendants() {
+        let (doc, root) = lay(
+            "<div style=\"overflow: hidden; width: 100px; height: 50px; background: #00ff00\"><div style=\"height: 300px; background: #ff0000\"></div></div>",
+            800.0,
+        );
+        let ops = paint(&root);
+        let save_i = ops.iter().position(|op| matches!(op, PaintOp::Save)).expect("save");
+        let clip_i = ops.iter().position(|op| matches!(op, PaintOp::Clip(_))).expect("clip");
+        let restore_i = ops.iter().position(|op| matches!(op, PaintOp::Restore)).expect("restore");
+        assert!(save_i < clip_i && clip_i < restore_i, "S C R order: {ops:?}");
+        let red_between = ops[clip_i + 1..restore_i]
+            .iter()
+            .any(|op| matches!(op, PaintOp::Fill(_, c) if c.r == 255));
+        assert!(red_between, "child fill inside clip: {ops:?}");
+        match &ops[clip_i] {
+            PaintOp::Clip(r) => assert!(
+                close(r.x, 8.0) && close(r.y, 8.0) && close(r.width, 100.0) && close(r.height, 50.0),
+                "clip rect {r:?}"
+            ),
+            _ => unreachable!(),
+        }
     }
 
     #[test]
