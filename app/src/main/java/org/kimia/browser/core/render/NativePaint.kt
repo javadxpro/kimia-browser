@@ -537,7 +537,7 @@ class NativePaintView @JvmOverloads constructor(
     private var contentHeightPx: Float = 0f
 
     /** Invoked with the (unresolved) href when a link is tapped. */
-    var linkClickHandler: ((String) -> Unit)? = null
+    var linkClickHandler: ((String, Float, Float) -> Unit)? = null
 
     /** Invoked when a link is long-pressed (href unresolved). */
     var linkLongPressHandler: ((String) -> Unit)? = null
