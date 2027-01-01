@@ -3060,7 +3060,6 @@ impl<'a> Ctx<'a> {
         let mut line_top = top;
         let (mut lx, mut lw) = bounds(line_top, container_lh);
         let mut pen = lx;
-        let mut last_solid = false;
         for atom in atoms {
             match atom {
                 Atom::Break { line_height: blh } => {
@@ -3080,12 +3079,13 @@ impl<'a> Ctx<'a> {
                     lx = b.0;
                     lw = b.1;
                     pen = lx;
-                    last_solid = false;
                 }
                 Atom::Space { width: sw, .. } => {
-                    if last_solid && (no_wrap || pen + sw <= lx + lw) {
+                    // Advance over the space when the line has
+                    // content (consecutive spaces in pre-wrap all
+                    // count); leading spaces at a line start drop.
+                    if !line.is_empty() && (no_wrap || pen + sw <= lx + lw) {
                         pen += sw;
-                        last_solid = false;
                     }
                 }
                 solid @ (Atom::Word { .. } | Atom::Atomic { .. } | Atom::InlineBlock { .. }) => {
@@ -3110,7 +3110,6 @@ impl<'a> Ctx<'a> {
                     }
                     line.push((solid, pen));
                     pen += aw;
-                    last_solid = true;
                 }
             }
         }
