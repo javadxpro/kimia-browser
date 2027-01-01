@@ -5591,7 +5591,7 @@ mod tests {
         let tds = named(&doc, &root, "td");
         let by = find_text_y(&tds[0], "b").unwrap();
         assert!(close(by - base_y, slack), "bottom shift {} vs {slack}", by - base_y);
-    }}
+    }
 
     #[test]
     fn percent_height_against_definite_parent() {
