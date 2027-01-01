@@ -898,6 +898,8 @@ enum Pseudo {
     NthLastOfType(i32, i32),
     Root,
     Empty,
+    /// `:target` — element whose id equals the URL fragment.
+    Target,
     /// `:not(<compound>)` — matches when the inner compound does not.
     Not(Box<Compound>),
     /// `:is(<compound list>)` — matches when any argument does.
@@ -1030,6 +1032,7 @@ fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
         "nth-last-of-type" => { let (a, b) = nth(arg)?; Pseudo::NthLastOfType(a, b) }
         "root" => Pseudo::Root,
         "empty" => Pseudo::Empty,
+        "target" => Pseudo::Target,
         "not" => {
             let inner = parse_compound(arg?.trim())?;
             if inner.pseudo_elt.is_some() {
@@ -1556,7 +1559,12 @@ fn nth_matches(index1: i32, a: i32, b: i32) -> bool {
     diff % a == 0 && diff / a >= 0
 }
 
-fn pseudo_matches(doc: &Document, node: NodeId, pseudo: &Pseudo) -> bool {
+fn pseudo_matches(
+    doc: &Document,
+    node: NodeId,
+    pseudo: &Pseudo,
+    fragment: Option<&str>,
+) -> bool {
     match pseudo {
         Pseudo::Root => doc.node(node).parent.is_none() || doc.element_name(doc.node(node).parent.unwrap_or(node)).is_none(),
         Pseudo::Empty => doc
@@ -1565,9 +1573,12 @@ fn pseudo_matches(doc: &Document, node: NodeId, pseudo: &Pseudo) -> bool {
             .iter()
             .all(|&id| matches!(&doc.node(id).kind, kimia_dom::NodeKind::Text(t) if !t.is_empty()) == false
                 && !matches!(&doc.node(id).kind, kimia_dom::NodeKind::Element { .. })),
-        Pseudo::Not(inner) => !compound_matches(doc, node, inner),
+        Pseudo::Target => {
+            fragment.map_or(false, |f| doc.get_attribute(node, "id") == Some(f))
+        }
+        Pseudo::Not(inner) => !compound_matches(doc, node, inner, fragment),
         Pseudo::Is(args) | Pseudo::Where(args) => {
-            args.iter().any(|c| compound_matches(doc, node, c))
+            args.iter().any(|c| compound_matches(doc, node, c, fragment))
         }
         _ => {
             let siblings = element_siblings(doc, node);
@@ -1602,7 +1613,12 @@ fn pseudo_matches(doc: &Document, node: NodeId, pseudo: &Pseudo) -> bool {
     }
 }
 
-fn compound_matches(doc: &Document, node: NodeId, compound: &Compound) -> bool {
+fn compound_matches(
+    doc: &Document,
+    node: NodeId,
+    compound: &Compound,
+    fragment: Option<&str>,
+) -> bool {
     if let Some(tag) = &compound.tag {
         if doc.element_name(node) != Some(tag.as_str()) {
             return false;
@@ -1622,7 +1638,7 @@ fn compound_matches(doc: &Document, node: NodeId, compound: &Compound) -> bool {
         }
     }
     for pseudo in &compound.pseudos {
-        if !pseudo_matches(doc, node, pseudo) {
+        if !pseudo_matches(doc, node, pseudo, fragment) {
             return false;
         }
     }
@@ -1640,8 +1656,14 @@ fn previous_element_sibling(doc: &Document, node: NodeId) -> Option<NodeId> {
         .find(|&id| doc.element_name(id).is_some())
 }
 
-fn selector_matches_at(doc: &Document, node: NodeId, selector: &Selector, idx: usize) -> bool {
-    if !compound_matches(doc, node, &selector.parts[idx]) {
+fn selector_matches_at(
+    doc: &Document,
+    node: NodeId,
+    selector: &Selector,
+    idx: usize,
+    fragment: Option<&str>,
+) -> bool {
+    if !compound_matches(doc, node, &selector.parts[idx], fragment) {
         return false;
     }
     if idx == 0 {
@@ -1650,14 +1672,14 @@ fn selector_matches_at(doc: &Document, node: NodeId, selector: &Selector, idx: u
     match selector.combinators[idx - 1] {
         Combinator::Child => match doc.node(node).parent {
             Some(parent) if doc.element_name(parent).is_some() => {
-                selector_matches_at(doc, parent, selector, idx - 1)
+                selector_matches_at(doc, parent, selector, idx - 1, fragment)
             }
             _ => false,
         },
         Combinator::Descendant => {
             let mut ancestor = doc.node(node).parent;
             while let Some(id) = ancestor {
-                if doc.element_name(id).is_some() && selector_matches_at(doc, id, selector, idx - 1) {
+                if doc.element_name(id).is_some() && selector_matches_at(doc, id, selector, idx - 1, fragment) {
                     return true;
                 }
                 ancestor = doc.node(id).parent;
@@ -1665,13 +1687,13 @@ fn selector_matches_at(doc: &Document, node: NodeId, selector: &Selector, idx: u
             false
         }
         Combinator::AdjacentSibling => match previous_element_sibling(doc, node) {
-            Some(sib) => selector_matches_at(doc, sib, selector, idx - 1),
+            Some(sib) => selector_matches_at(doc, sib, selector, idx - 1, fragment),
             None => false,
         },
         Combinator::GeneralSibling => {
             let mut sib = previous_element_sibling(doc, node);
             while let Some(id) = sib {
-                if selector_matches_at(doc, id, selector, idx - 1) {
+                if selector_matches_at(doc, id, selector, idx - 1, fragment) {
                     return true;
                 }
                 sib = previous_element_sibling(doc, id);
@@ -1681,8 +1703,13 @@ fn selector_matches_at(doc: &Document, node: NodeId, selector: &Selector, idx: u
     }
 }
 
-fn selector_matches(doc: &Document, node: NodeId, selector: &Selector) -> bool {
-    selector_matches_at(doc, node, selector, selector.parts.len() - 1)
+fn selector_matches(
+    doc: &Document,
+    node: NodeId,
+    selector: &Selector,
+    fragment: Option<&str>,
+) -> bool {
+    selector_matches_at(doc, node, selector, selector.parts.len() - 1, fragment)
 }
 
 // ---------------------------------------------------------------------
@@ -3660,6 +3687,7 @@ pub(crate) fn computed_style(
     parent: &ComputedStyle,
     rules: &[Rule],
     order_offset: usize,
+    fragment: Option<&str>,
 ) -> ComputedStyle {
     let tag = doc.element_name(node).unwrap_or("").to_string();
     let mut style = ua_style(&tag, parent);
@@ -3695,7 +3723,7 @@ pub(crate) fn computed_style(
     for (rule_idx, rule) in rules.iter().enumerate() {
         let mut best: Option<(u32, u32, u32)> = None;
         for selector in &rule.selectors {
-            if selector_matches(doc, node, selector) {
+            if selector_matches(doc, node, selector, fragment) {
                 best = Some(match best {
                     Some(current) if current >= selector.specificity => current,
                     _ => selector.specificity,
@@ -3761,7 +3789,7 @@ pub(crate) fn pseudo_style(
         let mut best: Option<(u32, u32, u32)> = None;
         for selector in &rule.selectors {
             if selector_pseudo_element(selector) == Some(elt)
-                && selector_matches(doc, node, selector)
+                && selector_matches(doc, node, selector, fragment)
             {
                 best = Some(match best {
                     Some(current) if current >= selector.specificity => current,

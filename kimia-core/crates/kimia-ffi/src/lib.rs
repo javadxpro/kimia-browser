@@ -71,12 +71,20 @@ fn html_title(s: &str) -> Option<String> {
 /// `T x y font RRGGBB escaped-text` text; coordinates with two
 /// decimals). Returns None for non-positive/huge widths.
 fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
+    layout_paint_list_fragment(html, viewport_width, None)
+}
+
+fn layout_paint_list_fragment(
+    html: &str,
+    viewport_width: f64,
+    fragment: Option<&str>,
+) -> Option<String> {
     use std::fmt::Write as _;
     if !(viewport_width > 0.0) || viewport_width > 1_000_000.0 {
         return None;
     }
     let doc = Document::parse(html);
-    let root = kimia_layout::layout_document(&doc, viewport_width);
+    let root = kimia_layout::layout_document_fragment(&doc, viewport_width, fragment);
     let ops = kimia_layout::paint(&root);
     let mut out = String::new();
     for op in ops {
@@ -319,7 +327,7 @@ fn layout_anchor_y(html: &str, viewport_width: f64, fragment: &str) -> Option<f6
         }
     }
     let target = target?;
-    let root = kimia_layout::layout_document(&doc, viewport_width);
+    let root = kimia_layout::layout_document_fragment(&doc, viewport_width, Some(frag));
     fn find(b: &kimia_layout::LayoutBox, target: usize) -> Option<f64> {
         if b.node == target {
             return Some(b.rect.y);
@@ -335,6 +343,22 @@ fn layout_anchor_y(html: &str, viewport_width: f64, fragment: &str) -> Option<f6
 pub extern "C" fn kimia_layout_paint(html: *const c_char, viewport_width: f64) -> *mut c_char {
     let run = AssertUnwindSafe(|| {
         c_in(html).and_then(|s| layout_paint_list(&s, viewport_width)).map(c_out)
+    });
+    catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
+}
+
+/// Like `kimia_layout_paint`, with the URL fragment used for
+/// `:target` matching (null/empty = no target).
+#[no_mangle]
+pub extern "C" fn kimia_layout_paint_frag(
+    html: *const c_char,
+    viewport_width: f64,
+    fragment: *const c_char,
+) -> *mut c_char {
+    let run = AssertUnwindSafe(|| {
+        let s = c_in(html)?;
+        let f = c_in(fragment);
+        layout_paint_list_fragment(&s, viewport_width, f.as_deref()).map(c_out)
     });
     catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
 }
@@ -515,6 +539,24 @@ mod jni {
         catch_unwind(run).unwrap_or(None).unwrap_or(-1.0)
     }
 
+    #[export_name = "Java_org_kimia_browser_core_KimiaCore_layoutPaintListFragNative"]
+    pub extern "C" fn layout_paint_list_frag(
+        env: JNIEnv,
+        _this: JClass,
+        input: JString,
+        viewport_width: f64,
+        fragment: JString,
+    ) -> JString {
+        let run = AssertUnwindSafe(|| {
+            let s = unsafe { get_string(env, input) }?;
+            let f = unsafe { get_string(env, fragment) };
+            let out =
+                super::layout_paint_list_fragment(&s, viewport_width, f.as_deref())?;
+            Some(unsafe { new_string(env, &out) })
+        });
+        catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
+    }
+
     #[export_name = "Java_org_kimia_browser_core_KimiaCore_trustDecisionNative"]
     pub extern "C" fn trust_decision(env: JNIEnv, _this: JClass, input: JString) -> i32 {
         let run = AssertUnwindSafe(|| {
@@ -625,6 +667,21 @@ mod tests {
         let cs = CString::new("https://user:pass@example.com/").unwrap();
         assert_eq!(kimia_trust_decision(cs.as_ptr()), 2, "credentials deny");
         assert_eq!(kimia_trust_decision(std::ptr::null()), 2, "null denies");
+    }
+
+    #[test]
+    fn paint_frag_applies_target_styles() {
+        let html = "<style>#sec:target{background:#ff0000}</style><p id=\"sec\">words</p>";
+        let cs = CString::new(html).unwrap();
+        let frag = CString::new("sec").unwrap();
+        let out = kimia_layout_paint_frag(cs.as_ptr(), 800.0, frag.as_ptr());
+        assert!(!out.is_null());
+        let text = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_string();
+        assert!(text.contains("FF0000FF"), ":target fill missing: {text}");
+        // Without the fragment the rule does not apply.
+        let plain = kimia_layout_paint(cs.as_ptr(), 800.0);
+        let ptext = unsafe { CStr::from_ptr(plain) }.to_str().unwrap().to_string();
+        assert!(!ptext.contains("FF0000FF"), "unexpected target fill: {ptext}");
     }
 
     #[test]

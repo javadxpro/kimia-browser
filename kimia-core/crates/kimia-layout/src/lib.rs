@@ -241,6 +241,17 @@ pub enum PaintOp {
 /// Lays out a document at the given viewport width and returns the
 /// root (`<html>`) box.
 pub fn layout_document(doc: &Document, viewport_width: f64) -> LayoutBox {
+    layout_document_fragment(doc, viewport_width, None)
+}
+
+/// Like `layout_document`, with the URL fragment used for
+/// `:target` matching (a leading `#` is tolerated; an empty
+/// fragment means no target).
+pub fn layout_document_fragment(
+    doc: &Document,
+    viewport_width: f64,
+    fragment: Option<&str>,
+) -> LayoutBox {
     let mut rules: Vec<Rule> = Vec::new();
     for id in 0..doc.nodes().len() {
         if doc.element_name(id) == Some("style") {
@@ -251,6 +262,9 @@ pub fn layout_document(doc: &Document, viewport_width: f64) -> LayoutBox {
         doc,
         rules,
         viewport_width,
+        fragment: fragment
+            .map(|f| f.trim_start_matches('#').to_string())
+            .filter(|f| !f.is_empty()),
         abs_stack: std::cell::RefCell::new(Vec::new()),
         abs_base: std::cell::RefCell::new(Vec::new()),
     };
@@ -601,6 +615,8 @@ struct Ctx<'a> {
     doc: &'a Document,
     rules: Vec<Rule>,
     viewport_width: f64,
+    /// URL fragment for `:target` matching (None = no target).
+    fragment: Option<String>,
     /// Stack of pending out-of-flow boxes per positioned ancestor
     /// (innermost last); `abs_base` collects boxes with no
     /// positioned ancestor (placed against the initial containing
@@ -937,7 +953,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn style_of(&self, node: NodeId, parent: &ComputedStyle) -> ComputedStyle {
-        computed_style(self.doc, node, parent, &self.rules, 0)
+        computed_style(self.doc, node, parent, &self.rules, 0, self.fragment.as_deref())
     }
 
     fn tag_of(&self, node: NodeId) -> &str {
@@ -5909,6 +5925,11 @@ mod tests {
         (doc, root)
     }
 
+    fn lay_frag(html: &str, viewport: f64, fragment: &str) -> LayoutBox {
+        let doc = Document::parse(html);
+        layout_document_fragment(&doc, viewport, Some(fragment))
+    }
+
     fn named<'a>(doc: &Document, root: &'a LayoutBox, tag: &str) -> Vec<&'a LayoutBox> {
         fn walk<'a>(
             doc: &Document,
@@ -6133,6 +6154,25 @@ mod tests {
         let (_y, base_fs) = find(&ops, "normal");
         let (_y, sm_fs) = find(&ops, "smalltext");
         assert!(sm_fs < base_fs, "small element smaller font");
+    }
+
+    #[test]
+    fn target_pseudo_matches_fragment() {
+        let html = "<style>#sec:target{background-color:#ff0000}</style>            <p id=\"sec\">targetwords</p><p id=\"other\">otherwords</p>";
+        let red = |root: &LayoutBox| {
+            paint(root)
+                .iter()
+                .filter(|op| matches!(op, PaintOp::Fill(_, c) if c.r == 255 && c.g == 0 && c.b == 0))
+                .count()
+        };
+        let root = lay_frag(html, 800.0, "sec");
+        assert_eq!(red(&root), 1, ":target fill with fragment");
+        let root = lay_frag(html, 800.0, "#sec");
+        assert_eq!(red(&root), 1, ":target fill with #fragment");
+        let root = lay_frag(html, 800.0, "missing");
+        assert_eq!(red(&root), 0, "no fill without matching fragment");
+        let (_doc, root) = lay(html, 800.0);
+        assert_eq!(red(&root), 0, "no fill without any fragment");
     }
 
     #[test]
