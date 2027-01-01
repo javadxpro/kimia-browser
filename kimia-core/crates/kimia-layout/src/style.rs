@@ -269,6 +269,9 @@ pub struct ComputedStyle {
     pub aspect_ratio: Option<f64>,
     /// `line-clamp` (incl. the prefixed alias; not inherited).
     pub line_clamp: Option<usize>,
+    /// `text-decoration` bits: 1 underline, 2 overline,
+    /// 4 line-through (inherited; propagates to inlines).
+    pub text_decoration: u8,
     /// Raw `content` value (pseudo-elements only; resolved
     /// at layout time). Not inherited.
     pub content: Option<String>,
@@ -346,6 +349,7 @@ impl ComputedStyle {
             opacity: 1.0,
             aspect_ratio: None,
             line_clamp: None,
+            text_decoration: 0,
             content: None,
             translate_x: Vec::new(),
             translate_y: Vec::new(),
@@ -460,6 +464,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         opacity: 1.0,
         aspect_ratio: None,
         line_clamp: None,
+        text_decoration: parent.text_decoration,
         content: None,
         translate_x: Vec::new(),
         translate_y: Vec::new(),
@@ -1884,6 +1889,19 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 style.opacity = o.clamp(0.0, 1.0);
             }
         }
+        "text-decoration" | "text-decoration-line" => {
+            let mut bits = 0u8;
+            for tok in value.split_whitespace() {
+                match tok.to_ascii_lowercase().as_str() {
+                    "underline" => bits |= 1,
+                    "overline" => bits |= 2,
+                    "line-through" => bits |= 4,
+                    "none" => bits = 0,
+                    _ => {}
+                }
+            }
+            style.text_decoration = bits;
+        }
         "text-overflow" => {
             style.text_overflow = match value.trim().to_ascii_lowercase().as_str() {
                 "ellipsis" => TextOverflow::Ellipsis,
@@ -2215,6 +2233,13 @@ pub(crate) fn computed_style(
 ) -> ComputedStyle {
     let tag = doc.element_name(node).unwrap_or("").to_string();
     let mut style = ua_style(&tag, parent);
+    if tag == "a" {
+        // UA default: hyperlinks are underlined; author
+        // text-decoration rules below override this.
+        if doc.get_attribute(node, "href").map_or(false, |h| !h.is_empty()) {
+            style.text_decoration |= 1;
+        }
+    }
 
     let mut applicable: Vec<((u32, u32, u32), usize, &str, &str)> = Vec::new();
     for (rule_idx, rule) in rules.iter().enumerate() {

@@ -115,6 +115,8 @@ pub struct LayoutBox {
     /// `<a href>` (inline content only); paint emits a
     /// clickable-area op for it.
     pub link: Option<String>,
+    /// `text-decoration` bits (1/2/4) for Text fragments.
+    pub text_decoration: u8,
     /// Visual offset from `transform: translate(...)`:
     /// layout is unaffected; paint shifts this box's whole
     /// subtree by it (accumulated down the tree).
@@ -313,6 +315,30 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
                 color: tint(b.color),
                 font_size: b.font_size,
             });
+        }
+        if b.kind == BoxKind::Text && b.text_decoration != 0 {
+            let t = (b.font_size * 0.06).max(1.0);
+            let deco = |yoff: f64| Rect {
+                x: trect.x,
+                y: trect.y + yoff,
+                width: trect.width,
+                height: t,
+            };
+            if b.text_decoration & 1 != 0 {
+                ops.push(PaintOp::Fill(
+                    shifted(deco(b.font_size * 1.2 + b.font_size * 0.08), dx, dy),
+                    tint(b.color),
+                ));
+            }
+            if b.text_decoration & 2 != 0 {
+                ops.push(PaintOp::Fill(shifted(deco(1.0), dx, dy), tint(b.color)));
+            }
+            if b.text_decoration & 4 != 0 {
+                ops.push(PaintOp::Fill(
+                    shifted(deco(b.font_size * 0.9), dx, dy),
+                    tint(b.color),
+                ));
+            }
         }
         if let Some(url) = &b.link {
             ops.push(PaintOp::Link(shifted(trect, dx, dy), url.clone()));
@@ -1428,6 +1454,7 @@ impl<'a> Ctx<'a> {
             clip: style.overflow_hidden,
             opacity: style.opacity,
             visual_offset: (0.0, 0.0),
+            text_decoration: 0,
             link: None,
             border_color: style.border_color,
             background: style.background,
@@ -1522,6 +1549,7 @@ impl<'a> Ctx<'a> {
                     clip: false,
                     opacity: 1.0,
                     visual_offset: (0.0, 0.0),
+                    text_decoration: 0,
                     link: None,
                     border_color: Color::BLACK,
                     background: None,
@@ -2390,6 +2418,7 @@ impl<'a> Ctx<'a> {
                                 clip: false,
                                 opacity: 1.0,
                                 visual_offset: (0.0, 0.0),
+                                text_decoration: 0,
                                 link: None,
                                 border_color: Color::BLACK,
                                 background: None,
@@ -2738,6 +2767,7 @@ impl<'a> Ctx<'a> {
                             clip: false,
                             opacity: 1.0,
                             visual_offset: (0.0, 0.0),
+                            text_decoration: 0,
                             link: None,
                             border_color: Color::BLACK,
                             background: None,
@@ -3369,6 +3399,7 @@ impl<'a> Ctx<'a> {
                         clip: false,
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
+                        text_decoration: 0,
                         link: None,
                         border_color: Color::BLACK,
                         background: None,
@@ -3837,6 +3868,7 @@ impl<'a> Ctx<'a> {
                         valign,
                         hidden,
                         link,
+                        text_decoration,
                     } if ww > width => {
                         let n = text.chars().count();
                         let per = ww / n.max(1) as f64;
@@ -3851,6 +3883,7 @@ impl<'a> Ctx<'a> {
                             valign,
                             hidden,
                             link: link.clone(),
+                            text_decoration,
                         };
                         let mut rest = text.as_str();
                         while rest.chars().count() > take {
@@ -4368,6 +4401,7 @@ enum Atom {
         valign: VerticalAlign,
         hidden: bool,
         link: Option<String>,
+        text_decoration: u8,
     },
     Space {
         width: f64,
@@ -4599,6 +4633,7 @@ fn emit_line(
                     color,
                     hidden,
                     link,
+                    text_decoration,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -4619,6 +4654,7 @@ fn emit_line(
                         clip: false,
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
+                        text_decoration: *text_decoration,
                         link: link.clone(),
                         border_color: Color::BLACK,
                         background: None,
@@ -4659,6 +4695,7 @@ fn emit_line(
                         clip: false,
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
+                        text_decoration: 0,
                         link: link.clone(),
                         border_color: Color::BLACK,
                         background: if *gray_bg {
@@ -4723,6 +4760,7 @@ fn emit_line(
                     clip: false,
                     opacity: 1.0,
                     visual_offset: (0.0, 0.0),
+                    text_decoration: 0,
                     link: None,
                     border_color: Color::BLACK,
                     background: None,
@@ -4864,6 +4902,7 @@ fn make_word(
         valign: style.vertical_align,
         hidden: style.visibility_hidden,
         link: link.clone(),
+        text_decoration: style.text_decoration,
     }
 }
 
@@ -6968,6 +7007,44 @@ mod tests {
         // Plain text: no link ops.
         let (_, root) = lay("<p>plain</p>", 800.0);
         assert!(links(&paint(&root)).is_empty());
+    }
+
+    #[test]
+    fn text_decoration_paints_lines() {
+        let fills = |ops: &[PaintOp]| -> Vec<Rect> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Fill(r, _) => Some(*r),
+                    _ => None,
+                })
+                .collect()
+        };
+        let thin = |rs: &[Rect], w: f64| {
+            rs.iter().any(|r| r.height <= 2.0 && r.height > 0.0 && close(r.width, w))
+        };
+        // UA default: hyperlinks are underlined ("go" = 19.2px).
+        let (_, root) = lay("<p><a href=\"https://example.com/x\">go</a></p>", 800.0);
+        let fs = fills(&paint(&root));
+        assert!(thin(&fs, 19.2), "underline: {fs:?}");
+        // Author text-decoration:none removes it.
+        let (_, root) = lay(
+            "<style>a{text-decoration:none}</style><p><a href=\"https://example.com/x\">go</a></p>",
+            800.0,
+        );
+        let fs = fills(&paint(&root));
+        assert!(!thin(&fs, 19.2), "none removes: {fs:?}");
+        // line-through on a span ("cut" = 28.8px).
+        let (_, root) = lay("<p><span style=\"text-decoration:line-through\">cut</span></p>", 800.0);
+        let fs = fills(&paint(&root));
+        assert!(thin(&fs, 28.8), "line-through: {fs:?}");
+        // Inherited through nested inlines.
+        let (_, root) = lay("<p style=\"text-decoration:underline\"><span><b>bold</b></span></p>", 800.0);
+        let fs = fills(&paint(&root));
+        assert!(thin(&fs, 38.4), "inherited underline: {fs:?}");
+        // Plain text: no thin fills at all.
+        let (_, root) = lay("<p>plain</p>", 800.0);
+        let fs = fills(&paint(&root));
+        assert!(fs.iter().all(|r| r.height > 2.0), "plain: {fs:?}");
     }
 
     #[test]
