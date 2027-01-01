@@ -269,6 +269,9 @@ pub struct ComputedStyle {
     pub aspect_ratio: Option<f64>,
     /// `line-clamp` (incl. the prefixed alias; not inherited).
     pub line_clamp: Option<usize>,
+    /// Raw `content` value (pseudo-elements only; resolved
+    /// at layout time). Not inherited.
+    pub content: Option<String>,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -339,6 +342,7 @@ impl ComputedStyle {
             opacity: 1.0,
             aspect_ratio: None,
             line_clamp: None,
+            content: None,
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -450,6 +454,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         opacity: 1.0,
         aspect_ratio: None,
         line_clamp: None,
+        content: None,
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -615,12 +620,20 @@ enum Pseudo {
     Empty,
 }
 
+/// Pseudo-elements with generated content (subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PseudoElt {
+    Before,
+    After,
+}
+
 #[derive(Debug, Clone)]
 struct Compound {
     tag: Option<String>, // None or "*" = any
     id: Option<String>,
     classes: Vec<String>,
     pseudos: Vec<Pseudo>,
+    pseudo_elt: Option<PseudoElt>,
 }
 
 #[derive(Debug, Clone)]
@@ -719,6 +732,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
     let mut id: Option<String> = None;
     let mut classes = Vec::new();
     let mut pseudos = Vec::new();
+    let mut pseudo_elt: Option<PseudoElt> = None;
     let mut rest = text;
     if let Some(stripped) = rest.strip_prefix('*') {
         rest = stripped;
@@ -755,15 +769,33 @@ fn parse_compound(text: &str) -> Option<Compound> {
             }
             ':' => {
                 let body = &rest[1..];
-                // Pseudo-elements (::before) are unsupported.
-                if body.starts_with(':') {
-                    return None;
-                }
+                let double_colon = body.starts_with(':');
+                let body = if double_colon { &body[1..] } else { body };
                 let name_end = body
                     .find(|c: char| c == '.' || c == '#' || c == ':' || c == '(')
                     .unwrap_or(body.len());
                 let name = &body[..name_end];
                 if name.is_empty() {
+                    return None;
+                }
+                let lower = name.to_ascii_lowercase();
+                // Pseudo-elements: ::before/::after and the
+                // legacy single-colon spellings must end the
+                // compound; other pseudo-elements unsupported.
+                if lower == "before" || lower == "after" {
+                    let after = &body[name_end..];
+                    if !after.is_empty() || pseudo_elt.is_some() {
+                        return None;
+                    }
+                    pseudo_elt = Some(if lower == "before" {
+                        PseudoElt::Before
+                    } else {
+                        PseudoElt::After
+                    });
+                    rest = after;
+                    continue;
+                }
+                if double_colon {
                     return None;
                 }
                 let mut after = &body[name_end..];
@@ -784,6 +816,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
         id,
         classes,
         pseudos,
+        pseudo_elt,
     })
 }
 
@@ -873,6 +906,13 @@ fn parse_selector(text: &str) -> Option<Selector> {
     if parts.is_empty() {
         return None;
     }
+    // A pseudo-element may only appear on the last compound.
+    if parts[..parts.len().saturating_sub(1)]
+        .iter()
+        .any(|c| c.pseudo_elt.is_some())
+    {
+        return None;
+    }
     let mut specificity = (0u32, 0u32, 0u32);
     for compound in &parts {
         if compound.id.is_some() {
@@ -880,6 +920,9 @@ fn parse_selector(text: &str) -> Option<Selector> {
         }
         specificity.1 += (compound.classes.len() + compound.pseudos.len()) as u32;
         if compound.tag.is_some() {
+            specificity.2 += 1;
+        }
+        if compound.pseudo_elt.is_some() {
             specificity.2 += 1;
         }
     }
@@ -891,8 +934,9 @@ fn parse_selector(text: &str) -> Option<Selector> {
 }
 
 fn parse_declarations(block: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for decl in block.split(';') {
+    // Split on ';' outside string literals (content values
+    // may contain semicolons).
+    fn push_decl(out: &mut Vec<(String, String)>, decl: &str) {
         if let Some((name, value)) = decl.split_once(':') {
             let name = name.trim().to_ascii_lowercase();
             let value = value.trim().to_string();
@@ -901,6 +945,36 @@ fn parse_declarations(block: &str) -> Vec<(String, String)> {
             }
         }
     }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = block.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                cur.push(c);
+                if c == '\\' {
+                    if let Some(n) = chars.next() {
+                        cur.push(n);
+                    }
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                    cur.push(c);
+                } else if c == ';' {
+                    push_decl(&mut out, &cur);
+                    cur.clear();
+                } else {
+                    cur.push(c);
+                }
+            }
+        }
+    }
+    push_decl(&mut out, &cur);
     out
 }
 
@@ -1739,6 +1813,16 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
             }
         }
+        "content" => {
+            let v = value.trim();
+            style.content = if v.eq_ignore_ascii_case("none")
+                || v.eq_ignore_ascii_case("normal")
+            {
+                None
+            } else {
+                Some(v.to_string())
+            };
+        }
         "aspect-ratio" => {
             style.aspect_ratio = parse_aspect_ratio(value);
         }
@@ -2111,6 +2195,48 @@ pub(crate) fn computed_style(
         for (prop, val) in parse_declarations(inline) {
             apply_declaration(&mut style, parent, &prop, &val);
         }
+    }
+    style
+}
+
+fn selector_pseudo_element(selector: &Selector) -> Option<PseudoElt> {
+    selector.parts.last().and_then(|c| c.pseudo_elt)
+}
+
+/// Computed style of an element's ::before/::after box: the
+/// element's own style with matching pseudo-element rules
+/// applied in cascade order. The inline style attribute does
+/// not apply to pseudo-elements.
+pub(crate) fn pseudo_style(
+    doc: &Document,
+    node: NodeId,
+    element_style: &ComputedStyle,
+    rules: &[Rule],
+    elt: PseudoElt,
+) -> ComputedStyle {
+    let mut style = element_style.clone();
+    let mut applicable: Vec<((u32, u32, u32), usize, &str, &str)> = Vec::new();
+    for (rule_idx, rule) in rules.iter().enumerate() {
+        let mut best: Option<(u32, u32, u32)> = None;
+        for selector in &rule.selectors {
+            if selector_pseudo_element(selector) == Some(elt)
+                && selector_matches(doc, node, selector)
+            {
+                best = Some(match best {
+                    Some(current) if current >= selector.specificity => current,
+                    _ => selector.specificity,
+                });
+            }
+        }
+        if let Some(spec) = best {
+            for (prop, val) in &rule.declarations {
+                applicable.push((spec, rule_idx, prop, val));
+            }
+        }
+    }
+    applicable.sort_by_key(|(spec, order, _, _)| (*spec, *order));
+    for (_, _, prop, val) in &applicable {
+        apply_declaration(&mut style, element_style, prop, val);
     }
     style
 }

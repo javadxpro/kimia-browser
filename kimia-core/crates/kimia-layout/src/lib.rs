@@ -43,7 +43,8 @@ pub mod style;
 
 pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
-    FloatSide, JustifyContent, Length, ListStyleType, OverflowWrap, Position, TextAlign,
+    FloatSide, JustifyContent, Length, ListStyleType, OverflowWrap, Position, PseudoElt,
+    TextAlign,
     TextOverflow, TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
 };
 
@@ -995,6 +996,116 @@ impl<'a> Ctx<'a> {
     /// Marker label for a list item at [node]: ordered styles
     /// count preceding list-item siblings (1-based). `start`
     /// attributes and reversed lists are not modeled.
+    /// Emits generated-content atoms for a pseudo-element of
+    /// [node]: resolves the pseudo style from the element's
+    /// own style, renders `content` (string literals and
+    /// attr() concatenated; other components skipped), and
+    /// splits it like normal-flow text. Inline text only.
+    fn pseudo_content_atoms(
+        &self,
+        node: NodeId,
+        element_style: &ComputedStyle,
+        elt: PseudoElt,
+        owner: Option<NodeId>,
+        out: &mut Vec<Atom>,
+        space_pending: &mut bool,
+    ) {
+        let pst = style::pseudo_style(self.doc, node, element_style, &self.rules, elt);
+        if pst.display == Display::None {
+            return;
+        }
+        let Some(raw) = &pst.content else { return };
+        let text = self.content_text(node, raw);
+        if text.is_empty() {
+            return;
+        }
+        let mut word = String::new();
+        for c in text.chars() {
+            if is_collapsible_space(c) {
+                if !word.is_empty() {
+                    out.push(make_word(std::mem::take(&mut word), &pst, owner));
+                }
+                *space_pending = true;
+            } else {
+                if *space_pending && word.is_empty() {
+                    out.push(Atom::Space {
+                        width: pst.space_width(),
+                        owner,
+                    });
+                    *space_pending = false;
+                }
+                word.push(c);
+            }
+        }
+        if !word.is_empty() {
+            out.push(make_word(word, &pst, owner));
+        }
+    }
+
+    /// Resolves a `content` value to text: quoted strings
+    /// (with CSS escapes) and attr(name) are concatenated;
+    /// other components (counters, open-quote, ...) skipped.
+    fn content_text(&self, node: NodeId, raw: &str) -> String {
+        let mut out = String::new();
+        let mut rest = raw.trim();
+        while !rest.is_empty() {
+            let c = rest.chars().next().unwrap();
+            if c == '"' || c == '\'' {
+                let seg: Vec<char> = rest[1..].chars().collect();
+                let mut i = 0usize;
+                let mut s = String::new();
+                while i < seg.len() {
+                    let ch = seg[i];
+                    if ch == c {
+                        i += 1;
+                        break;
+                    }
+                    if ch == '\\' {
+                        i += 1;
+                        if i >= seg.len() {
+                            break;
+                        }
+                        let mut hex = String::new();
+                        while i < seg.len() && hex.len() < 6 && seg[i].is_ascii_hexdigit() {
+                            hex.push(seg[i]);
+                            i += 1;
+                        }
+                        if hex.is_empty() {
+                            s.push(seg[i]);
+                            i += 1;
+                        } else {
+                            if i < seg.len() && seg[i].is_whitespace() {
+                                i += 1;
+                            }
+                            if let Some(cp) =
+                                u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                            {
+                                s.push(cp);
+                            }
+                        }
+                    } else {
+                        s.push(ch);
+                        i += 1;
+                    }
+                }
+                out.push_str(&s);
+                let byte_len = 1 + seg[..i].iter().map(|ch| ch.len_utf8()).sum::<usize>();
+                rest = rest[byte_len.min(rest.len())..].trim_start();
+            } else if rest.len() >= 5 && rest[..5].eq_ignore_ascii_case("attr(") {
+                let close = rest.find(')').unwrap_or(rest.len());
+                let name = rest[5..close].trim();
+                if let Some(v) = self.doc.get_attribute(node, name) {
+                    out.push_str(&v);
+                }
+                rest = rest[(close + 1).min(rest.len())..].trim_start();
+            } else {
+                let end = rest.find(|ch: char| ch.is_whitespace()).unwrap_or(rest.len());
+                rest = rest[end..].trim_start();
+            }
+        }
+        out
+    }
+
     fn marker_label(&self, node: NodeId, style: &ComputedStyle) -> Option<String> {
         if style.list_style_type == ListStyleType::None {
             return None;
@@ -2063,6 +2174,7 @@ impl<'a> Ctx<'a> {
                                 ambient_floats,
                                 definite_h,
                                 true,
+                                false,
                             );
                             self.abs_rollback(&snap);
                             h
@@ -2153,6 +2265,7 @@ impl<'a> Ctx<'a> {
                                 ambient_floats,
                                 definite_h,
                                 true,
+                                false,
                             );
                             LayoutBox {
                                 node,
@@ -2302,6 +2415,7 @@ impl<'a> Ctx<'a> {
                         ambient_floats,
                         definite_h,
                         true,
+                        false,
                     );
                     self.abs_rollback(&snap);
                     h
@@ -2497,6 +2611,7 @@ impl<'a> Ctx<'a> {
                             ambient_floats,
                             definite_h,
                             true,
+                            false,
                         );
                         LayoutBox {
                             node,
@@ -3013,6 +3128,7 @@ impl<'a> Ctx<'a> {
                         ambient_floats,
                         definite_h,
                         true,
+                        false,
                     );
                     self.abs_rollback(&snap);
                     h
@@ -3124,6 +3240,7 @@ impl<'a> Ctx<'a> {
                         ambient_floats,
                         definite_h,
                         true,
+                        false,
                     );
                     LayoutBox {
                         node,
@@ -3201,7 +3318,7 @@ impl<'a> Ctx<'a> {
         let own_start = floats.len();
 
         macro_rules! flush_run {
-            () => {
+            ($last:expr) => {
                 if !run.is_empty() && !self.run_is_whitespace_only(&run) {
                     cursor += prev_bottom;
                     prev_bottom = 0.0;
@@ -3216,6 +3333,7 @@ impl<'a> Ctx<'a> {
                         &floats,
                         cb_height,
                         first,
+                        $last,
                     );
                     last_baseline = rb.map(|b| (run_top - content_top) + b);
                     cursor += h;
@@ -3241,7 +3359,7 @@ impl<'a> Ctx<'a> {
                             Position::Absolute | Position::Fixed
                         );
                     if floated {
-                        flush_run!();
+                        flush_run!(false);
                         self.layout_float(
                             child,
                             &cs,
@@ -3258,7 +3376,7 @@ impl<'a> Ctx<'a> {
                         // Out of flow: collected for placement by
                         // the nearest positioned ancestor (or the
                         // initial containing block).
-                        flush_run!();
+                        flush_run!(false);
                         self.abs_register(child, &cs);
                         continue;
                     }
@@ -3273,7 +3391,7 @@ impl<'a> Ctx<'a> {
                         | Display::TableRow
                         | Display::TableRowGroup
                         | Display::TableCell => {
-                            flush_run!();
+                            flush_run!(false);
                             let eff_mt = self.eff_top_margin(child, &cs, content_w, cb_height);
                             let cleared = cs.clear != ClearSide::None;
                             let gap = if first && collapse_top && !cleared {
@@ -3325,7 +3443,30 @@ impl<'a> Ctx<'a> {
                 _ => {}
             }
         }
-        flush_run!();
+        flush_run!(true);
+        if first && boxes.is_empty() {
+            // No in-flow content was laid out, but the
+            // container may still generate ::before/::after
+            // content boxes.
+            let run_top = cursor + prev_bottom;
+            let (mut inline_boxes, h, rb) = self.layout_inline_run(
+                &[],
+                node,
+                style,
+                content_x,
+                content_w,
+                run_top,
+                &floats,
+                cb_height,
+                true,
+                true,
+            );
+            if !inline_boxes.is_empty() {
+                last_baseline = rb.map(|b| (run_top - content_top) + b);
+                cursor = run_top + h;
+                boxes.append(&mut inline_boxes);
+            }
+        }
         let mut content_h = cursor - content_top
             + if collapse_bottom { 0.0 } else { prev_bottom };
         if include_floats {
@@ -3504,9 +3645,22 @@ impl<'a> Ctx<'a> {
         floats: &[FloatRect],
         cb_height: Option<f64>,
         indent_first: bool,
+        last_run: bool,
     ) -> (Vec<LayoutBox>, f64, Option<f64>) {
         let mut atoms: Vec<Atom> = Vec::new();
         let mut pending_space = false;
+        if indent_first {
+            // The container's ::before content starts its
+            // first run.
+            self.pseudo_content_atoms(
+                container_node,
+                parent_style,
+                PseudoElt::Before,
+                Some(container_node),
+                &mut atoms,
+                &mut pending_space,
+            );
+        }
         for &item in items {
             self.flatten(
                 item,
@@ -3534,6 +3688,18 @@ impl<'a> Ctx<'a> {
             }
             (l, (r - l).max(0.0))
         };
+        if last_run {
+            // The container's ::after content ends its last
+            // run.
+            self.pseudo_content_atoms(
+                container_node,
+                parent_style,
+                PseudoElt::After,
+                Some(container_node),
+                &mut atoms,
+                &mut pending_space,
+            );
+        }
         // overflow-wrap: break-word / word-break: break-all:
         // pre-split words wider than the container into
         // chunks that fit whole lines (splitting mid-line to
@@ -3989,10 +4155,26 @@ impl<'a> Ctx<'a> {
                     });
                     return;
                 }
+                self.pseudo_content_atoms(
+                    node,
+                    &st,
+                    PseudoElt::Before,
+                    Some(node),
+                    out,
+                    space_pending,
+                );
                 let child_ids: Vec<NodeId> = self.doc.node(node).children.clone();
                 for child in child_ids {
                     self.flatten(child, &st, Some(node), cb_width, cb_height, out, space_pending);
                 }
+                self.pseudo_content_atoms(
+                    node,
+                    &st,
+                    PseudoElt::After,
+                    Some(node),
+                    out,
+                    space_pending,
+                );
             }
             _ => {}
         }
@@ -6297,6 +6479,93 @@ mod tests {
         assert!(ts.contains(&"ffff".to_string()), "control words: {ts:?}");
         let d = named(&doc, &root, "div")[0];
         assert!(close(d.rect.height, 57.6), "control height {}", d.rect.height);
+    }
+
+    #[test]
+    fn generated_content_before_after() {
+        let texts = |ops: &[PaintOp]| -> Vec<String> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let word_x = |ops: &[PaintOp], word: &str| -> f64 {
+            ops.iter()
+                .find_map(|op| match op {
+                    PaintOp::Text { rect, text, .. } if text == word => Some(rect.x),
+                    _ => None,
+                })
+                .unwrap_or(-1.0)
+        };
+        // Inline element: ::before/::after wrap the text.
+        let (_, root) = lay(
+            "<style>.q::before { content: \"\u{ab} \" } .q::after { content: \" \u{bb}\" }</style><p><span class=\"q\">word</span></p>",
+            800.0,
+        );
+        let ops = paint(&root);
+        let ts = texts(&ops);
+        assert!(ts.contains(&"\u{ab}".to_string()), "before: {ts:?}");
+        assert!(ts.contains(&"\u{bb}".to_string()), "after: {ts:?}");
+        assert!(
+            word_x(&ops, "\u{ab}") < word_x(&ops, "word")
+                && word_x(&ops, "word") < word_x(&ops, "\u{bb}"),
+            "order around word"
+        );
+
+        // Block container ::before precedes its first run.
+        let (_, root) = lay(
+            "<style>.b::before { content: \"B \" }</style><p class=\"b\">text</p>",
+            800.0,
+        );
+        let ops = paint(&root);
+        assert!(word_x(&ops, "B") < word_x(&ops, "text"), "block before order");
+
+        // Empty container still generates content.
+        let (doc, root) = lay(
+            "<style>.e::before { content: \"hi\" }</style><p class=\"e\"></p>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(ts.contains(&"hi".to_string()), "empty container: {ts:?}");
+        let p = named(&doc, &root, "p")[0];
+        assert!(close(p.rect.height, 19.2), "empty p height {}", p.rect.height);
+
+        // attr() and the legacy single-colon spelling.
+        let (_, root) = lay(
+            "<style>.a:after { content: attr(data-x) }</style><p><span class=\"a\" data-x=\"42\">v</span></p>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(ts.contains(&"42".to_string()), "attr: {ts:?}");
+
+        // Semicolons inside strings survive declaration parsing.
+        let (_, root) = lay(
+            "<style>.s::before { content: \";\" }</style><p><span class=\"s\">x</span></p>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(ts.contains(&";".to_string()), "semicolon: {ts:?}");
+
+        // content: none and display: none suppress generation.
+        let (_, root) = lay(
+            "<style>.n::before { content: none } .d::before { content: \"X\"; display: none }</style><p><span class=\"n d\">x</span></p>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(!ts.contains(&"X".to_string()), "suppressed: {ts:?}");
+
+        // Specificity: p.t::before beats .t::before.
+        let (_, root) = lay(
+            "<style>.t::before { content: \"low\" } p.t::before { content: \"high\" }</style><p class=\"t\">x</p>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert!(
+            ts.contains(&"high".to_string()) && !ts.contains(&"low".to_string()),
+            "specificity: {ts:?}"
+        );
     }
 
     #[test]
