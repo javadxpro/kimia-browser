@@ -57,6 +57,13 @@ class CoreUnitTest {
         assertEquals("https://example.com/Path", UrlUtils.canonical("https://Example.COM/Path/"))
         assertEquals("https://example.com/Path", UrlUtils.canonical("HTTPS://example.com/Path"))
         assertEquals(UrlUtils.canonical("https://example.com/a"), UrlUtils.canonical("https://EXAMPLE.com/a/"))
+        // Query/fragment trailing slashes are significant and kept;
+        // only the path loses trailing slashes.
+        assertEquals("https://example.com?next=/", UrlUtils.canonical("https://example.com/?next=/"))
+        assertEquals("https://example.com/a#Sec", UrlUtils.canonical("https://example.com/a#Sec"))
+        // Userinfo case is preserved; only the host lowercases.
+        assertEquals("https://User@example.com:8080/a", UrlUtils.canonical("https://User@EXAMPLE.com:8080/a/"))
+        assertEquals("https://[2001:db8::1]:8080/a", UrlUtils.canonical("https://[2001:DB8::1]:8080/a/"))
     }
 
     @Test fun searchEnginesAndSuggestions() {

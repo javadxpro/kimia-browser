@@ -149,18 +149,49 @@ object UrlUtils {
      * only cosmetically (host case, trailing slash, default
      * port via normalization) map to the same key.
      */
+    /**
+     * Storage key form: native-normalized URL with scheme and
+     * host lowercased (userinfo/port untouched) and trailing
+     * slashes removed from the path only — query and fragment
+     * keep their exact form. History keys additionally strip
+     * the fragment (see Repositories.historyKey).
+     */
     fun canonical(url: String): String {
         var s = normalize(url).trim()
         val schemeEnd = s.indexOf("://")
-        if (schemeEnd >= 0) {
-            val authStart = schemeEnd + 3
-            val pathStart = s.indexOf('/', authStart)
-            val authEnd = if (pathStart >= 0) pathStart else s.length
-            val auth = s.substring(authStart, authEnd).lowercase()
-            val rest = if (pathStart >= 0) s.substring(pathStart) else ""
-            s = s.substring(0, schemeEnd).lowercase() + "://" + auth + rest
+        if (schemeEnd < 0) return s
+        val authStart = schemeEnd + 3
+        var authEnd = s.length
+        for (i in authStart until s.length) {
+            val c = s[i]
+            if (c == '/' || c == '?' || c == '#') {
+                authEnd = i
+                break
+            }
         }
-        return s.trimEnd('/')
+        val auth = s.substring(authStart, authEnd)
+        val at = auth.lastIndexOf('@')
+        val userinfo = if (at >= 0) auth.substring(0, at + 1) else ""
+        val hostPort = if (at >= 0) auth.substring(at + 1) else auth
+        val hostEnd = if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close >= 0) close + 1 else hostPort.length
+        } else {
+            val colon = hostPort.indexOf(':')
+            if (colon >= 0) colon else hostPort.length
+        }
+        val host = hostPort.substring(0, hostEnd).lowercase()
+        val port = hostPort.substring(hostEnd)
+        s = s.substring(0, schemeEnd).lowercase() + "://" + userinfo + host + port +
+            s.substring(authEnd)
+        // Strip trailing slashes from the path component only
+        // (down to the end of the authority), leaving any
+        // query/fragment untouched.
+        val qStart = s.indexOfFirst { it == '?' || it == '#' }
+            .let { if (it >= 0) it else s.length }
+        var end = qStart
+        while (end > authEnd && s[end - 1] == '/') end--
+        return s.substring(0, end) + s.substring(qStart)
     }
 
     fun upgrade(url: String): String =
