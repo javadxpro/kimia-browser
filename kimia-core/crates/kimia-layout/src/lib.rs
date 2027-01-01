@@ -239,7 +239,7 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64) {
         let (x, y, w, h) = (b.rect.x, b.rect.y, b.rect.width, b.rect.height);
         let inner_h = (h - 2.0 * bw).max(0.0);
         if b.suppress_edges & 8 == 0 {
-            ops.push(PaintOp::Fill(Rect { x, y, width: w, height: bw }, tint(b.border_color));
+            ops.push(PaintOp::Fill(Rect { x, y, width: w, height: bw }, tint(b.border_color)));
         }
         if b.suppress_edges & 2 == 0 {
             ops.push(PaintOp::Fill(
