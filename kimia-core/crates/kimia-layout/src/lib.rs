@@ -43,7 +43,7 @@ pub mod style;
 
 pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
-    FloatSide, JustifyContent, Length, Position, TrackSize, VerticalAlign,
+    FloatSide, JustifyContent, Length, Position, TextAlign, TrackSize, VerticalAlign,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -3001,6 +3001,27 @@ impl<'a> Ctx<'a> {
             (l, (r - l).max(0.0))
         };
         let container_lh = parent_style.line_height_px();
+        // text-align: (start offset, extra width to distribute
+        // over the line's gaps) for a completed line spanning
+        // [lx, lx + lw]. The last line of a paragraph (forced
+        // break or end of the run) is never justified.
+        let align_params =
+            |line: &[(Atom, f64)], lx: f64, lw: f64, last: bool| -> (f64, f64) {
+                if line.is_empty() {
+                    return (0.0, 0.0);
+                }
+                let content_end = line
+                    .iter()
+                    .map(|(a, x)| x + a.width())
+                    .fold(0.0f64, f64::max);
+                let leftover = (lx + lw - content_end).max(0.0);
+                match parent_style.text_align {
+                    TextAlign::Right => (leftover, 0.0),
+                    TextAlign::Center => (leftover / 2.0, 0.0),
+                    TextAlign::Justify if !last => (0.0, leftover),
+                    _ => (0.0, 0.0),
+                }
+            };
         let mut boxes: Vec<LayoutBox> = Vec::new();
         let mut line: Vec<(Atom, f64)> = Vec::new();
         let mut line_top = top;
@@ -3010,12 +3031,15 @@ impl<'a> Ctx<'a> {
         for atom in atoms {
             match atom {
                 Atom::Break { line_height: blh } => {
+                    let (off, extra) = align_params(&line, lx, lw, true);
                     emit_line(
                         &line,
                         &mut boxes,
                         &mut line_top,
                         container_lh.max(blh),
                         parent_style.font_size,
+                        off,
+                        extra,
                         container_node,
                     );
                     line.clear();
@@ -3034,12 +3058,15 @@ impl<'a> Ctx<'a> {
                 solid @ (Atom::Word { .. } | Atom::Atomic { .. } | Atom::InlineBlock { .. }) => {
                     let aw = solid.width();
                     if !line.is_empty() && pen + aw > lx + lw {
+                        let (off, extra) = align_params(&line, lx, lw, false);
                         emit_line(
                             &line,
                             &mut boxes,
                             &mut line_top,
                             container_lh,
                             parent_style.font_size,
+                            off,
+                            extra,
                             container_node,
                         );
                         line.clear();
@@ -3054,12 +3081,15 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        let (off, extra) = align_params(&line, lx, lw, true);
         emit_line(
                             &line,
                             &mut boxes,
                             &mut line_top,
                             container_lh,
                             parent_style.font_size,
+                            off,
+                            extra,
                             container_node,
                         );
         (boxes, line_top - top)
@@ -3282,6 +3312,8 @@ fn emit_line(
     line_top: &mut f64,
     container_line_height: f64,
     container_font: f64,
+    start_offset: f64,
+    justify_extra: f64,
     container_node: NodeId,
 ) {
     // Vertical alignment (subset): line box height is the
@@ -3383,12 +3415,37 @@ fn emit_line(
             },
         }
     };
+    // text-align adjustments: shift the whole line by
+    // start_offset, and (justify) stretch the gaps between
+    // atoms proportionally so the line fills its bounds.
+    let adj: Vec<f64> = {
+        let mut gaps: Vec<f64> = vec![0.0; line.len()];
+        let mut total_gap = 0.0f64;
+        for i in 1..line.len() {
+            let g = (line[i].1 - (line[i - 1].1 + line[i - 1].0.width())).max(0.0);
+            gaps[i] = g;
+            total_gap += g;
+        }
+        let scale = if justify_extra > 0.0 && total_gap > 0.0 {
+            justify_extra / total_gap
+        } else {
+            0.0
+        };
+        let mut acc = start_offset;
+        let mut v: Vec<f64> = Vec::with_capacity(line.len());
+        for i in 0..line.len() {
+            acc += gaps[i] * scale;
+            v.push(line[i].1 + acc);
+        }
+        v
+    };
     let mut i = 0;
     while i < line.len() {
         let owner = line[i].0.owner();
         let mut fragments: Vec<LayoutBox> = Vec::new();
         while i < line.len() && line[i].0.owner() == owner {
-            let (atom, ax) = &line[i];
+            let (atom, _) = &line[i];
+            let ax = adj[i];
             match atom {
                 Atom::Word {
                     text,
@@ -3402,7 +3459,7 @@ fn emit_line(
                         node: owner.unwrap_or(container_node),
                         kind: BoxKind::Text,
                         rect: Rect {
-                            x: *ax,
+                            x: ax,
                             y: atom_top(atom),
                             width: *width,
                             height: *line_height,
@@ -3429,7 +3486,7 @@ fn emit_line(
                         node: *node,
                         kind: BoxKind::Atomic,
                         rect: Rect {
-                            x: *ax,
+                            x: ax,
                             y: atom_top(atom),
                             width: *width,
                             height: *ah,
@@ -3450,7 +3507,7 @@ fn emit_line(
                     bx, margin, ..
                 } => {
                     let mut b = bx.clone();
-                    let dx = *ax + margin[3] - b.rect.x;
+                    let dx = ax + margin[3] - b.rect.x;
                     let dy = atom_top(atom) + margin[0] - b.rect.y;
                     shift_subtree(&mut b, dx, dy);
                     fragments.push(b);
@@ -4606,6 +4663,60 @@ mod tests {
         let outer = named(&doc, &root, "div")[0];
         let items: Vec<_> = outer.children.iter().filter(|c| c.kind == BoxKind::Block).collect();
         assert!(close(items[1].rect.y, 28.0), "y {}", items[1].rect.y);
+    }
+
+    #[test]
+    fn text_align_center_right_justify() {
+        // font 20px -> char width 12; "ab" is 24 wide.
+        let (doc, root) = lay(
+            "<div style=\"width: 200px; font-size: 20px; text-align: center\">ab</div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        assert!(close(frags[0].rect.x, 96.0), "center x {}", frags[0].rect.x);
+
+        let (doc, root) = lay(
+            "<div style=\"width: 200px; font-size: 20px; text-align: right\">ab</div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        assert!(close(frags[0].rect.x, 184.0), "right x {}", frags[0].rect.x);
+
+        // Justify: first line stretches its single gap by the
+        // 52px leftover; the last line stays left-aligned.
+        let (doc, root) = lay(
+            "<div style=\"width: 160px; font-size: 20px; text-align: justify\">aaaa bbbb cccc dddd</div>",
+            800.0,
+        );
+        let div = named(&doc, &root, "div")[0];
+        let mut frags = Vec::new();
+        text_fragments(div, &mut frags);
+        let xof = |w: &str| {
+            frags
+                .iter()
+                .find(|f| f.text.as_deref() == Some(w))
+                .unwrap_or_else(|| panic!("word {w}"))
+                .rect
+                .x
+        };
+        assert!(close(xof("aaaa"), 8.0), "aaaa {}", xof("aaaa"));
+        assert!(close(xof("bbbb"), 120.0), "bbbb {}", xof("bbbb"));
+        assert!(close(xof("cccc"), 8.0), "cccc {}", xof("cccc"));
+        assert!(close(xof("dddd"), 68.0), "dddd {}", xof("dddd"));
+    }
+
+    #[test]
+    fn center_element_centers_text() {
+        let (doc, root) = lay("<center style=\"font-size: 20px\">ab</center>", 800.0);
+        let c = named(&doc, &root, "center")[0];
+        let mut frags = Vec::new();
+        text_fragments(c, &mut frags);
+        // Full-width line (784): x = 8 + (784-24)/2 = 388.
+        assert!(close(frags[0].rect.x, 388.0), "x {}", frags[0].rect.x);
     }
 
     #[test]

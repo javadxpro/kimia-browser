@@ -130,6 +130,16 @@ pub enum VerticalAlign {
     Length(Length),
 }
 
+/// `text-align` values (subset; `start`/`end` map to
+/// left/right — bidi is not modeled).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TextAlign {
+    Left,
+    Right,
+    Center,
+    Justify,
+}
+
 /// One track size in a grid template (subset).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrackSize {
@@ -177,6 +187,7 @@ pub struct ComputedStyle {
     pub padding: [Length; 4],
     pub float: FloatSide,
     pub vertical_align: VerticalAlign,
+    pub text_align: TextAlign,
     pub clear: ClearSide,
     pub position: Position,
     /// Offsets for positioned boxes: [top, right, bottom, left].
@@ -231,6 +242,7 @@ impl ComputedStyle {
             padding: [Length::Px(0.0); 4],
             float: FloatSide::None,
             vertical_align: VerticalAlign::Baseline,
+            text_align: TextAlign::Left,
             clear: ClearSide::None,
             position: Position::Static,
             top: Length::Auto,
@@ -293,6 +305,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         padding: [Length::Px(0.0); 4],
         float: FloatSide::None,
         vertical_align: VerticalAlign::Baseline,
+        text_align: TextAlign::Left,
         clear: ClearSide::None,
         position: Position::Static,
         top: Length::Auto,
@@ -303,6 +316,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         border_color: Color::BLACK,
         font_size: parent.font_size,
         line_height: parent.line_height,
+        text_align: parent.text_align,
         color: parent.color,
         background: None,
         white_space_pre: parent.white_space_pre,
@@ -425,6 +439,9 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
             st.padding = [Length::Px(1.0); 4];
         }
         _ => {}
+    }
+    if tag == "center" {
+        st.text_align = TextAlign::Center;
     }
     st
 }
@@ -1478,6 +1495,14 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 [a, b, ..] => style.border_spacing = [*a, *b],
                 _ => {}
             }
+        }
+        "text-align" => {
+            style.text_align = match value.trim().to_ascii_lowercase().as_str() {
+                "right" | "end" => TextAlign::Right,
+                "center" => TextAlign::Center,
+                "justify" => TextAlign::Justify,
+                _ => TextAlign::Left,
+            };
         }
         "vertical-align" => {
             let v = value.trim().to_ascii_lowercase();
