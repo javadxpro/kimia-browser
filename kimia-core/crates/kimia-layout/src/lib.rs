@@ -7296,7 +7296,9 @@ mod tests {
             800.0,
         );
         let ps = named(&doc, &root, "p");
-        assert!(close(ps[0].rect.y, 18.0), "block-start margin: {:?}", ps[0].rect);
+        // The 10px top margin collapses through body/div
+        // (max of adjoining margins 8/0/10 wins over body 8).
+        assert!(close(ps[0].rect.y, 10.0), "block-start margin: {:?}", ps[0].rect);
         // inset-inline-start / inset-block-start on abs boxes.
         let (doc, root) = lay(
             "<div style=\"position:relative;width:200px;height:100px\"><div style=\"position:absolute;width:30px;height:40px;inset-inline-start:7px;inset-block-start:9px\"></div></div>",
