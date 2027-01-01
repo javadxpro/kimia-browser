@@ -151,6 +151,22 @@ pub enum WhiteSpace {
     PreLine,
 }
 
+/// `overflow-wrap`/`word-wrap` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OverflowWrap {
+    Normal,
+    BreakWord,
+    Anywhere,
+}
+
+/// `word-break` values (subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WordBreak {
+    Normal,
+    BreakAll,
+    KeepAll,
+}
+
 /// `text-transform` values (subset).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TextTransform {
@@ -236,6 +252,8 @@ pub struct ComputedStyle {
     pub letter_spacing: Length,
     pub word_spacing: Length,
     pub text_indent: Length,
+    pub overflow_wrap: OverflowWrap,
+    pub word_break: WordBreak,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -300,6 +318,8 @@ impl ComputedStyle {
             letter_spacing: Length::Auto,
             word_spacing: Length::Auto,
             text_indent: Length::Auto,
+            overflow_wrap: OverflowWrap::Normal,
+            word_break: WordBreak::Normal,
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -356,6 +376,13 @@ impl ComputedStyle {
         (self.font_size * 0.6 + ls).max(0.0)
     }
 
+    /// Whether overlong words may be broken across lines
+    /// (`overflow-wrap: break-word|anywhere`, or
+    /// `word-break: break-all`).
+    pub fn breaks_long_words(&self) -> bool {
+        self.word_break == WordBreak::BreakAll || self.overflow_wrap != OverflowWrap::Normal
+    }
+
     /// Advance of a space character (character advance plus
     /// word-spacing).
     pub fn space_width(&self) -> f64 {
@@ -398,6 +425,8 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         letter_spacing: parent.letter_spacing,
         word_spacing: parent.word_spacing,
         text_indent: parent.text_indent,
+        overflow_wrap: parent.overflow_wrap,
+        word_break: parent.word_break,
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -1628,6 +1657,22 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     break;
                 }
             }
+        }
+        "overflow-wrap" | "word-wrap" => {
+            style.overflow_wrap = match value.trim().to_ascii_lowercase().as_str() {
+                "break-word" => OverflowWrap::BreakWord,
+                "anywhere" => OverflowWrap::Anywhere,
+                "normal" => OverflowWrap::Normal,
+                _ => style.overflow_wrap,
+            };
+        }
+        "word-break" => {
+            style.word_break = match value.trim().to_ascii_lowercase().as_str() {
+                "break-all" => WordBreak::BreakAll,
+                "keep-all" => WordBreak::KeepAll,
+                "normal" => WordBreak::Normal,
+                _ => style.word_break,
+            };
         }
         "text-indent" => {
             if let Some(l) = parse_length(value) {

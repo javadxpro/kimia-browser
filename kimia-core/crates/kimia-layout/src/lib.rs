@@ -43,8 +43,8 @@ pub mod style;
 
 pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
-    FloatSide, JustifyContent, Length, ListStyleType, Position, TextAlign, TextTransform,
-    TrackSize, VerticalAlign, WhiteSpace,
+    FloatSide, JustifyContent, Length, ListStyleType, OverflowWrap, Position, TextAlign,
+    TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -3487,6 +3487,60 @@ impl<'a> Ctx<'a> {
             }
             (l, (r - l).max(0.0))
         };
+        // overflow-wrap: break-word / word-break: break-all:
+        // pre-split words wider than the container into
+        // chunks that fit whole lines (splitting mid-line to
+        // fill the remainder is not modeled). nowrap/pre
+        // never break.
+        let no_wrap_pre = matches!(
+            parent_style.white_space,
+            WhiteSpace::Pre | WhiteSpace::NoWrap
+        );
+        if parent_style.breaks_long_words() && !no_wrap_pre && width > 0.0 {
+            let mut split: Vec<Atom> = Vec::with_capacity(atoms.len());
+            for atom in atoms {
+                match atom {
+                    Atom::Word {
+                        text,
+                        width: ww,
+                        font_size,
+                        line_height,
+                        color,
+                        owner,
+                        valign,
+                        hidden,
+                    } if ww > width => {
+                        let n = text.chars().count();
+                        let per = ww / n.max(1) as f64;
+                        let take = ((width / per).floor() as usize).max(1);
+                        let mk = |chunk: &str| Atom::Word {
+                            width: chunk.chars().count() as f64 * per,
+                            text: chunk.to_string(),
+                            font_size,
+                            line_height,
+                            color,
+                            owner,
+                            valign,
+                            hidden,
+                        };
+                        let mut rest = text.as_str();
+                        while rest.chars().count() > take {
+                            let cut = rest
+                                .char_indices()
+                                .nth(take)
+                                .map(|(i, _)| i)
+                                .unwrap_or(rest.len());
+                            let (chunk, r) = rest.split_at(cut);
+                            split.push(mk(chunk));
+                            rest = r;
+                        }
+                        split.push(mk(rest));
+                    }
+                    other => split.push(other),
+                }
+            }
+            atoms = split;
+        }
         let container_lh = parent_style.line_height_px();
         let no_wrap = matches!(
             parent_style.white_space,
@@ -5849,6 +5903,51 @@ mod tests {
         );
         let ops = paint(&root);
         assert!(close(word_x(&ops, "tail"), 8.0), "tail x {}", word_x(&ops, "tail"));
+    }
+
+    #[test]
+    fn overflow_wrap_breaks_long_words() {
+        let texts = |ops: &[PaintOp]| -> Vec<(String, f64)> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Text { rect, text, .. } => Some((text.clone(), rect.y)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // 20 chars at 9.6px = 192px in a 100px box: chunks of
+        // 10 chars (96px) on two lines.
+        let (_, root) = lay(
+            "<div style=\"width: 100px; overflow-wrap: break-word\">aaaaaaaaaaaaaaaaaaaa</div>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        let chunks: Vec<&(String, f64)> = ts.iter().filter(|(t, _)| t.starts_with('a')).collect();
+        assert_eq!(chunks.len(), 2, "chunks: {ts:?}");
+        assert!(chunks.iter().all(|(t, _)| t.chars().count() == 10), "chunk sizes: {ts:?}");
+        assert!(close(chunks[1].1 - chunks[0].1, 19.2), "line gap: {ts:?}");
+
+        // Control: without overflow-wrap the word stays whole
+        // and overflows on one line.
+        let (_, root) = lay("<div style=\"width: 100px\">aaaaaaaaaaaaaaaaaaaa</div>", 800.0);
+        let ts = texts(&paint(&root));
+        assert_eq!(
+            ts.iter().filter(|(t, _)| t.chars().count() == 20).count(),
+            1,
+            "unbroken word: {ts:?}"
+        );
+
+        // word-break: break-all behaves the same here.
+        let (_, root) = lay(
+            "<div style=\"width: 100px; word-break: break-all\">aaaaaaaaaaaaaaaaaaaa</div>",
+            800.0,
+        );
+        let ts = texts(&paint(&root));
+        assert_eq!(
+            ts.iter().filter(|(t, _)| t.chars().count() == 10).count(),
+            2,
+            "break-all chunks: {ts:?}"
+        );
     }
 
     #[test]
