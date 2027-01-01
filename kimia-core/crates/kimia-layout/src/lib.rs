@@ -4183,14 +4183,25 @@ impl<'a> Ctx<'a> {
                         *space_pending = false;
                     }
                     let (w, h) = self.atomic_size(node, &st, cb_width, cb_height);
+                    let is_img = tag == "img";
                     out.push(Atom::Atomic {
                         node,
                         width: w,
                         height: h,
                         font_size: st.font_size,
+                        color: st.color,
                         owner,
                         valign: st.vertical_align,
                         hidden: st.visibility_hidden,
+                        alt: if is_img {
+                            self.doc
+                                .get_attribute(node, "alt")
+                                .filter(|a| !a.is_empty())
+                                .map(|a| a.to_string())
+                        } else {
+                            None
+                        },
+                        gray_bg: is_img && st.background.is_none(),
                     });
                     return;
                 }
@@ -4289,9 +4300,16 @@ enum Atom {
         width: f64,
         height: f64,
         font_size: f64,
+        color: Color,
         owner: Option<NodeId>,
         valign: VerticalAlign,
         hidden: bool,
+        /// img alt text for the placeholder (native paint
+        /// has no decoded images yet).
+        alt: Option<String>,
+        /// Draw the light-gray placeholder box behind the
+        /// alt text (img without a CSS background).
+        gray_bg: bool,
     },
     /// A fully laid-out inline-block subtree (laid out at a
     /// tentative origin, shifted into place at emit time).
@@ -4532,6 +4550,10 @@ fn emit_line(
                     width,
                     height: ah,
                     hidden,
+                    color,
+                    alt,
+                    gray_bg,
+                    font_size,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -4553,10 +4575,19 @@ fn emit_line(
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
                         border_color: Color::BLACK,
-                        background: None,
-                        color: Color::BLACK,
-                        font_size: 0.0,
-                        text: None,
+                        background: if *gray_bg {
+                            Some(Color {
+                                r: 238,
+                                g: 238,
+                                b: 238,
+                                a: 255,
+                            })
+                        } else {
+                            None
+                        },
+                        color: *color,
+                        font_size: *font_size,
+                        text: alt.clone(),
                         children: Vec::new(),
                     });
                 }
