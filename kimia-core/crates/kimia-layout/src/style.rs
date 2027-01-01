@@ -267,6 +267,8 @@ pub struct ComputedStyle {
     pub opacity: f64,
     /// `aspect-ratio` as width/height (not inherited).
     pub aspect_ratio: Option<f64>,
+    /// `-webkit-line-clamp`/`line-clamp` (not inherited).
+    pub line_clamp: Option<usize>,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -336,6 +338,7 @@ impl ComputedStyle {
             text_overflow: TextOverflow::Clip,
             opacity: 1.0,
             aspect_ratio: None,
+            line_clamp: None,
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -446,6 +449,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         text_overflow: TextOverflow::Clip,
         opacity: 1.0,
         aspect_ratio: None,
+        line_clamp: None,
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -1724,6 +1728,14 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     break;
                 }
             }
+        }
+        "-webkit-line-clamp" | "line-clamp" => {
+            let v = value.trim().to_ascii_lowercase();
+            style.line_clamp = if v == "none" {
+                None
+            } else {
+                v.parse::<usize>().ok().filter(|&n| n >= 1)
+            };
         }
         "aspect-ratio" => {
             style.aspect_ratio = parse_aspect_ratio(value);
