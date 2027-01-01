@@ -458,6 +458,10 @@ pub struct ComputedStyle {
     pub line_height: f64, // factor of font_size
     pub color: Color,
     pub background: Option<Color>,
+    /// `background-image: url(...)` value as written
+    /// (not inherited; stretched to the border box).
+    /// Gradient values are not modeled.
+    pub background_image: Option<String>,
     pub white_space: WhiteSpace,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
@@ -544,6 +548,7 @@ impl ComputedStyle {
             line_height: 1.2,
             color: Color::BLACK,
             background: None,
+            background_image: None,
             white_space: WhiteSpace::Normal,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
@@ -662,6 +667,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         overflow_hidden: false,
         color: parent.color,
         background: None,
+        background_image: None,
         white_space: parent.white_space,
         flex_direction: FlexDirection::Row,
         flex_wrap: FlexWrap::NoWrap,
@@ -2029,6 +2035,28 @@ fn parse_length(value: &str) -> Option<Length> {
     None
 }
 
+/// Extracts the URL from a `background-image` value:
+/// `url(...)` (quoted or not). Gradients/`none` -> None.
+fn parse_url_value(value: &str) -> Option<String> {
+    let v = value.trim();
+    let lower = v.to_ascii_lowercase();
+    let start = lower.find("url(")? + 4;
+    let rest = &v[start..];
+    let end = rest.find(')')?;
+    let inner = rest[..end].trim();
+    let inner = inner
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| inner.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(inner);
+    let inner = inner.trim();
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner.to_string())
+    }
+}
+
 fn parse_color(value: &str) -> Option<Color> {
     let v = value.trim().to_ascii_lowercase();
     let named: Option<Color> = match v.as_str() {
@@ -2617,8 +2645,13 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 style.background = Some(c);
             }
         }
+        "background-image" => {
+            style.background_image = parse_url_value(value);
+        }
         "background" => {
-            // Shorthand: take the first color token.
+            // Shorthand: take the first color token and
+            // any url(...) image.
+            style.background_image = parse_url_value(value);
             for token in value.split_whitespace() {
                 if let Some(c) = parse_color(token) {
                     style.background = Some(c);
