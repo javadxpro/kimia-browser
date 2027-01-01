@@ -371,6 +371,13 @@ class NativePaintView @JvmOverloads constructor(
     var baseUrl: String? = null
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val boldTypeface: Typeface =
+        Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    private val italicTypeface: Typeface =
+        Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
+    private val boldItalicTypeface: Typeface =
+        Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
     }
@@ -516,9 +523,9 @@ class NativePaintView @JvmOverloads constructor(
                     textPaint.color = op.argb
                     textPaint.textSize = op.fontSize
                     val face = when {
-                        op.weight >= 600 && op.italic -> Typeface.BOLD_ITALIC
-                        op.weight >= 600 -> Typeface.BOLD
-                        op.italic -> Typeface.ITALIC
+                        op.weight >= 600 && op.italic -> boldItalicTypeface
+                        op.weight >= 600 -> boldTypeface
+                        op.italic -> italicTypeface
                         else -> Typeface.DEFAULT
                     }
                     if (textPaint.typeface !== face) textPaint.typeface = face
