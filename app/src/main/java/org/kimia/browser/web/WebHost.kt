@@ -17,9 +17,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.kimia.browser.KimiaApplication
+import org.kimia.browser.core.KimiaCore
 import org.kimia.browser.core.json.Json
 import org.kimia.browser.core.json.JsonString
 import org.kimia.browser.core.model.SiteSettings
+import org.kimia.browser.core.render.NativePaintParser
+import org.kimia.browser.core.render.NativePaintView
 import org.kimia.browser.core.settings.BrowserSettings
 import org.kimia.browser.core.tabs.BrowserTab
 import org.kimia.browser.core.url.UrlUtils
@@ -61,6 +64,7 @@ class WebHost(
 
     private val webViews = HashMap<String, WebView>()
     private val clients = HashMap<String, KimiaClients>()
+    private val nativeViews = HashMap<String, NativePaintView>()
 
     /**
      * Last page URL per tab, updated only on the main thread (load /
@@ -128,11 +132,48 @@ class WebHost(
         return wv
     }
 
-    /** Attaches (or re-attaches) a tab's WebView into [container]. */
+    /**
+     * Experimental Rust-engine rendering is on when the
+     * `native_engine` mirror preference is set (synchronously
+     * readable, as in MainActivity.attachBaseContext) and the
+     * native core library loaded. Default off.
+     */
+    fun nativeEngineEnabled(): Boolean =
+        KimiaCore.isAvailable &&
+            context.getSharedPreferences("kimia_mirror", Context.MODE_PRIVATE)
+                .getBoolean("native_engine", false)
+
+    /** Attaches (or re-attaches) a tab's view into [container]. */
     fun bind(tab: BrowserTab, container: ViewGroup) {
         val wv = getOrCreate(tab)
         (wv.parent as? ViewGroup)?.removeView(wv)
-        if (wv.parent == null) container.addView(wv)
+        val native = nativeViews[tab.id]
+        (native?.parent as? ViewGroup)?.removeView(native)
+        if (nativeEngineEnabled()) {
+            val view = native ?: NativePaintView(context).also { nativeViews[tab.id] = it }
+            container.addView(view)
+            refreshNativeRender(tab.id)
+        } else if (wv.parent == null) {
+            container.addView(wv)
+        }
+    }
+
+    /**
+     * Re-renders [tabId]'s page through the Rust engine from
+     * the (background) WebView's current HTML. No-op without a
+     * bound native view. Called on bind and on page finish.
+     */
+    fun refreshNativeRender(tabId: String) {
+        val view = nativeViews[tabId] ?: return
+        val wv = webViews[tabId] ?: return
+        runCatching {
+            wv.evaluateJavascript("document.documentElement.outerHTML") { value ->
+                val html = NativePaintParser.decodeJsString(value) ?: return@evaluateJavascript
+                val width = if (view.width > 0) view.width.toFloat()
+                    else context.resources.displayMetrics.widthPixels.toFloat()
+                view.setHtml(html, width)
+            }
+        }
     }
 
     fun unbind(tabId: String) {
@@ -142,6 +183,8 @@ class WebHost(
 
     /** Destroys a tab's WebView (tab suspension / close). State must be saved by caller first. */
     fun destroy(tabId: String) {
+        val native = nativeViews.remove(tabId)
+        (native?.parent as? ViewGroup)?.removeView(native)
         lastKnownUrls.remove(tabId)
         val wv = webViews.remove(tabId) ?: return
         clients.remove(tabId)

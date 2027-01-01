@@ -1,6 +1,7 @@
 package org.kimia.browser.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -39,6 +40,13 @@ class KimiaCoreTest {
             "My Page",
             KimiaCore.htmlTitle("<title>My Page</title><p>x</p>"),
         )
+        // Rust-engine paint list for NativePaintView.
+        val paint = KimiaCore.layoutPaintList(
+            "<p style=\"background: #00ff00\">Painted</p>", 800.0,
+        )!!
+        assertTrue(paint.lines().any { it.startsWith("F ") && it.contains("00FF00") })
+        assertTrue(paint.lines().any { it.startsWith("T ") && it.contains("Painted") })
+        assertNull(KimiaCore.layoutPaintList("<p>x</p>", 0.0))
         // App-path adoption: UrlUtils.normalize prefers the native
         // WHATWG parser when the library is loaded.
         assertEquals(

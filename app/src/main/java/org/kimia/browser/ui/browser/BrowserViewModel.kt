@@ -936,6 +936,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 _secure.value = _secure.value + (tabId to UrlUtils.isHttps(url))
                 refreshNavigationState(tabId)
+                webHost.refreshNativeRender(tabId)
                 if (settings.value.showTabPreviews) captureThumbnail(tabId)
                 publishTabState()
                 saveSessionSoon()

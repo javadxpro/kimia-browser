@@ -2,7 +2,7 @@
 name = "kimia-ffi"
 version = "0.1.0"
 edition = "2021"
-description = "KIMIA core C ABI surface for the Android JNI bridge (Phase 1: pure URL/DOM/trust functions)"
+description = "KIMIA core C ABI surface for the Android JNI bridge (URL/DOM/trust + layout paint lists)"
 license = "MIT OR Apache-2.0"
 
 [lib]
@@ -12,3 +12,4 @@ crate-type = ["cdylib", "rlib"]
 kimia-url = { path = "../kimia-url" }
 kimia-dom = { path = "../kimia-dom" }
 kimia-security = { path = "../kimia-security" }
+kimia-layout = { path = "../kimia-layout" }

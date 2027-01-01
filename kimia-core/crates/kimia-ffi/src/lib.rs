@@ -49,6 +49,55 @@ fn html_title(s: &str) -> Option<String> {
     Some(doc.title().unwrap_or_default())
 }
 
+/// Lays out [html] at [viewport_width] CSS px and encodes the
+/// paint list as lines (`F x y w h RRGGBB` fills,
+/// `T x y font RRGGBB escaped-text` text; coordinates with two
+/// decimals). Returns None for non-positive/huge widths.
+fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
+    use std::fmt::Write as _;
+    if !(viewport_width > 0.0) || viewport_width > 1_000_000.0 {
+        return None;
+    }
+    let doc = Document::parse(html);
+    let root = kimia_layout::layout_document(&doc, viewport_width);
+    let ops = kimia_layout::paint(&root);
+    let mut out = String::new();
+    for op in ops {
+        match op {
+            kimia_layout::PaintOp::Fill(r, c) => {
+                let _ = writeln!(
+                    out,
+                    "F {:.2} {:.2} {:.2} {:.2} {:02X}{:02X}{:02X}",
+                    r.x, r.y, r.width, r.height, c.r, c.g, c.b
+                );
+            }
+            kimia_layout::PaintOp::Text {
+                rect,
+                text,
+                color,
+                font_size,
+            } => {
+                let mut esc = String::with_capacity(text.len());
+                for ch in text.chars() {
+                    match ch {
+                        '\\' => esc.push_str("\\\\"),
+                        '\n' => esc.push_str("\\n"),
+                        '\r' => esc.push_str("\\r"),
+                        '\t' => esc.push_str("\\t"),
+                        _ => esc.push(ch),
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "T {:.2} {:.2} {:.2} {:02X}{:02X}{:02X} {}",
+                    rect.x, rect.y, font_size, color.r, color.g, color.b, esc
+                );
+            }
+        }
+    }
+    Some(out)
+}
+
 /// 0 = allow, 1 = ask, 2 = deny (fail closed on parse errors).
 fn trust_decision(s: &str) -> i32 {
     match Url::parse(s) {
@@ -125,6 +174,16 @@ pub extern "C" fn kimia_html_text(html: *const c_char) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn kimia_html_title(html: *const c_char) -> *mut c_char {
     let run = AssertUnwindSafe(|| c_in(html).and_then(|s| html_title(&s)).map(c_out));
+    catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
+}
+
+/// Lays out HTML and returns the encoded paint list (see
+/// `layout_paint_list`). Null on bad input.
+#[no_mangle]
+pub extern "C" fn kimia_layout_paint(html: *const c_char, viewport_width: f64) -> *mut c_char {
+    let run = AssertUnwindSafe(|| {
+        c_in(html).and_then(|s| layout_paint_list(&s, viewport_width)).map(c_out)
+    });
     catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
 }
 
@@ -237,6 +296,21 @@ mod jni {
         string_fn(env, input, super::html_title)
     }
 
+    #[export_name = "Java_org_kimia_browser_core_KimiaCore_layoutPaintListNative"]
+    pub extern "C" fn layout_paint_list(
+        env: JNIEnv,
+        _this: JClass,
+        input: JString,
+        viewport_width: f64,
+    ) -> JString {
+        let run = AssertUnwindSafe(|| {
+            let s = unsafe { get_string(env, input) }?;
+            let out = super::layout_paint_list(&s, viewport_width)?;
+            Some(unsafe { new_string(env, &out) })
+        });
+        catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
+    }
+
     #[export_name = "Java_org_kimia_browser_core_KimiaCore_trustDecisionNative"]
     pub extern "C" fn trust_decision(env: JNIEnv, _this: JClass, input: JString) -> i32 {
         let run = AssertUnwindSafe(|| {
@@ -305,5 +379,19 @@ mod tests {
         let cs = CString::new("https://user:pass@example.com/").unwrap();
         assert_eq!(kimia_trust_decision(cs.as_ptr()), 2, "credentials deny");
         assert_eq!(kimia_trust_decision(std::ptr::null()), 2, "null denies");
+    }
+
+    #[test]
+    fn layout_paint_encodes_fills_and_text() {
+        let html = "<p style=\"background: #ff0000\">Hi <b>there</b></p>";
+        let cs = CString::new(html).unwrap();
+        let out = kimia_layout_paint(cs.as_ptr(), 800.0);
+        assert!(!out.is_null());
+        let text = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_string();
+        assert!(text.contains("FF0000"), "fill color missing: {text}");
+        assert!(text.lines().any(|l| l.starts_with("T ") && l.contains("Hi")), "text Hi missing: {text}");
+        assert!(text.lines().any(|l| l.starts_with("T ") && l.contains("there")), "text there missing");
+        assert!(kimia_layout_paint(cs.as_ptr(), 0.0).is_null(), "zero width must fail");
+        assert!(kimia_layout_paint(std::ptr::null(), 800.0).is_null(), "null must fail");
     }
 }
