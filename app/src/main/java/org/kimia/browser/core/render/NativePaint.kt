@@ -155,12 +155,13 @@ object NativePaintParser {
 }
 
 /**
- * Draws a Rust-engine paint list on a Canvas. Experimental:
- * [setHtml] runs layout synchronously on the calling (UI)
- * thread and there is no scrolling — content taller than the
- * view is clipped. Enable via the `native_engine` mirror
- * preference (see WebHost); the WebView keeps loading pages in
- * the background to supply HTML.
+ * Draws a Rust-engine paint list on a Canvas. Experimental.
+ * [setHtml] runs layout synchronously on the calling thread;
+ * WebHost instead lays out on a background scope and calls
+ * [setPaintList] on the main thread, wrapping this view in a
+ * ScrollView. Enable via the `nativeEngine` setting (see
+ * WebHost); the WebView keeps loading pages in the background
+ * to supply HTML.
  */
 class NativePaintView @JvmOverloads constructor(
     context: Context,

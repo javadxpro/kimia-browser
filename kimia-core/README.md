@@ -41,11 +41,10 @@ time comes, and no runtime on the parsing hot paths.
 
 ## Current gaps (next milestones, in order)
 
-1. Polish the experimental Rust-engine rendering path (behind the
-   `native_engine` mirror preference; WebView still loads pages in
-   the background): synchronous layout on the UI thread, no
-   scrolling, re-render on bind/page-finish only. Next: off-thread
-   layout, scrollable native view, user-facing settings toggle.
+1. Harden the experimental Rust-engine rendering path (settings
+   toggle, off-thread layout, scrollable; WebView still loads
+   pages in the background): clickable links, image placeholders,
+   scroll-position preservation across re-renders, text scaling.
 2. Grow the native surface adopted by the Kotlin app beyond URL
    normalization, site-trust decisions and reader titles (done):
    e.g. native-first host extraction (needs a Unicode host form for

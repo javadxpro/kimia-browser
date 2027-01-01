@@ -12,6 +12,7 @@ import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.widget.ScrollView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -65,6 +66,8 @@ class WebHost(
     private val webViews = HashMap<String, WebView>()
     private val clients = HashMap<String, KimiaClients>()
     private val nativeViews = HashMap<String, NativePaintView>()
+    private val nativeScrollViews = HashMap<String, ScrollView>()
+    private val nativeRenderSeq = HashMap<String, Int>()
 
     /**
      * Last page URL per tab, updated only on the main thread (load /
@@ -147,11 +150,22 @@ class WebHost(
     fun bind(tab: BrowserTab, container: ViewGroup) {
         val wv = getOrCreate(tab)
         (wv.parent as? ViewGroup)?.removeView(wv)
-        val native = nativeViews[tab.id]
-        (native?.parent as? ViewGroup)?.removeView(native)
+        val scroll = nativeScrollViews[tab.id]
+        (scroll?.parent as? ViewGroup)?.removeView(scroll)
         if (nativeEngineEnabled()) {
-            val view = native ?: NativePaintView(context).also { nativeViews[tab.id] = it }
-            container.addView(view)
+            val sv = scroll ?: ScrollView(context).also { sview ->
+                val inner = NativePaintView(context)
+                nativeViews[tab.id] = inner
+                sview.addView(
+                    inner,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                nativeScrollViews[tab.id] = sview
+            }
+            container.addView(sv)
             refreshNativeRender(tab.id)
         } else if (wv.parent == null) {
             container.addView(wv)
@@ -160,31 +174,46 @@ class WebHost(
 
     /**
      * Re-renders [tabId]'s page through the Rust engine from
-     * the (background) WebView's current HTML. No-op without a
-     * bound native view. Called on bind and on page finish.
+     * the (background) WebView's current HTML. Layout runs on
+     * the app IO scope; a sequence guard drops stale results.
+     * No-op without a bound native view. Called on bind and on
+     * page finish.
      */
     fun refreshNativeRender(tabId: String) {
         val view = nativeViews[tabId] ?: return
         val wv = webViews[tabId] ?: return
+        val seq = (nativeRenderSeq[tabId] ?: 0) + 1
+        nativeRenderSeq[tabId] = seq
         runCatching {
             wv.evaluateJavascript("document.documentElement.outerHTML") { value ->
                 val html = NativePaintParser.decodeJsString(value) ?: return@evaluateJavascript
                 val width = if (view.width > 0) view.width.toFloat()
                     else context.resources.displayMetrics.widthPixels.toFloat()
-                view.setHtml(html, width)
+                val app = KimiaApplication.from(context)
+                app.appScope.launch {
+                    val payload = KimiaCore.layoutPaintList(html, width.toDouble())
+                    withContext(Dispatchers.Main) {
+                        if (nativeRenderSeq[tabId] == seq) view.setPaintList(payload)
+                    }
+                }
             }
         }
     }
 
     fun unbind(tabId: String) {
-        val wv = webViews[tabId] ?: return
-        (wv.parent as? ViewGroup)?.removeView(wv)
+        val wv = webViews[tabId]
+        (wv?.parent as? ViewGroup)?.removeView(wv)
+        val scroll = nativeScrollViews[tabId]
+        (scroll?.parent as? ViewGroup)?.removeView(scroll)
     }
 
     /** Destroys a tab's WebView (tab suspension / close). State must be saved by caller first. */
     fun destroy(tabId: String) {
         val native = nativeViews.remove(tabId)
         (native?.parent as? ViewGroup)?.removeView(native)
+        val scroll = nativeScrollViews.remove(tabId)
+        (scroll?.parent as? ViewGroup)?.removeView(scroll)
+        nativeRenderSeq.remove(tabId)
         lastKnownUrls.remove(tabId)
         val wv = webViews.remove(tabId) ?: return
         clients.remove(tabId)

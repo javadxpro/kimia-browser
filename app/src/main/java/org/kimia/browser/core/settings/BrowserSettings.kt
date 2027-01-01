@@ -61,6 +61,7 @@ data class BrowserSettings(
     var maxActiveWebViews: Int = 5,
     var restoreClosedTabLimit: Int = 20,
     var showTabPreviews: Boolean = true,
+    var nativeEngine: Boolean = false,
     var confirmClosePrivateTabs: Boolean = true,
 
     // ---- 5. Privacy
@@ -167,6 +168,7 @@ data class BrowserSettings(
         o.put("maxActiveWebViews", JsonNumber(maxActiveWebViews.coerceIn(1, 20).toDouble()))
         o.put("restoreClosedTabLimit", JsonNumber(restoreClosedTabLimit.toDouble()))
         o.put("showTabPreviews", JsonBoolean(showTabPreviews))
+        o.put("nativeEngine", JsonBoolean(nativeEngine))
         o.put("confirmClosePrivateTabs", JsonBoolean(confirmClosePrivateTabs))
         o.put("blockPopups", JsonBoolean(blockPopups))
         o.put("thirdPartyCookies", JsonString(thirdPartyCookies))
@@ -294,6 +296,7 @@ data class BrowserSettings(
                 maxActiveWebViews = i("maxActiveWebViews", d.maxActiveWebViews).coerceIn(1, 20),
                 restoreClosedTabLimit = i("restoreClosedTabLimit", d.restoreClosedTabLimit).coerceIn(0, 100),
                 showTabPreviews = b("showTabPreviews", d.showTabPreviews),
+                nativeEngine = b("nativeEngine", d.nativeEngine),
                 confirmClosePrivateTabs = b("confirmClosePrivateTabs", d.confirmClosePrivateTabs),
                 blockPopups = b("blockPopups", d.blockPopups),
                 thirdPartyCookies = s("thirdPartyCookies", d.thirdPartyCookies),

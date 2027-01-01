@@ -410,6 +410,7 @@ private fun TabsSection(vm: BrowserViewModel, onBack: () -> Unit) {
                 SliderRow("Maximum active WebViews", "${s.maxActiveWebViews}", s.maxActiveWebViews.toFloat(), 1f..10f, steps = 8) { v -> vm.updateSettings { it.copy(maxActiveWebViews = v.toInt()) } }
                 SliderRow("Recently closed tabs kept", "${s.restoreClosedTabLimit}", s.restoreClosedTabLimit.toFloat(), 0f..50f, steps = 49) { v -> vm.updateSettings { it.copy(restoreClosedTabLimit = v.toInt()) } }
                 SwitchRow("Tab previews", "Capture thumbnails for the tab grid", s.showTabPreviews) { v -> vm.updateSettings { it.copy(showTabPreviews = v) } }
+                SwitchRow("KIMIA engine (experimental)", "Render pages with the Rust engine instead of WebView", s.nativeEngine) { v -> vm.updateSettings { it.copy(nativeEngine = v) } }
                 SwitchRow("Confirm closing private tabs", null, s.confirmClosePrivateTabs) { v -> vm.updateSettings { it.copy(confirmClosePrivateTabs = v) } }
             }
         }

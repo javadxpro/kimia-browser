@@ -39,6 +39,7 @@ class SettingsStore(private val context: Context) {
         context.getSharedPreferences("kimia_mirror", Context.MODE_PRIVATE)
             .edit()
             .putString("app_language", settings.appLanguage)
+            .putBoolean("native_engine", settings.nativeEngine)
             .apply()
         context.settingsDataStore.edit { prefs ->
             prefs[key] = settings.toJson()
