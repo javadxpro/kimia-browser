@@ -7077,6 +7077,35 @@ mod tests {
     }
 
     #[test]
+    fn not_selector_matches_and_specificity() {
+        // :not(.skip) styles only the non-skipped paragraph.
+        let (doc, root) = lay(
+            "<style>p:not(.skip){color:#ff0000}</style><p>one</p><p class=\"skip\">two</p>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        assert_eq!((ps[0].color.r, ps[0].color.g, ps[0].color.b), (255, 0, 0), "first p red");
+        assert_eq!((ps[1].color.r, ps[1].color.g, ps[1].color.b), (0, 0, 0), "skipped p black");
+        // Specificity: p:not(.skip) (0,1,1) beats p (0,0,1)
+        // even when the plain rule comes later.
+        let (doc, root) = lay(
+            "<style>p:not(.skip){color:#ff0000} p{color:#0000ff}</style><p>one</p>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        assert_eq!((ps[0].color.r, ps[0].color.g, ps[0].color.b), (255, 0, 0), ":not specificity wins");
+        // Nested functional pseudo inside :not.
+        let (doc, root) = lay(
+            "<style>p:not(:nth-child(2)){color:#00ff00}</style><div><p>a</p><p>b</p><p>c</p></div>",
+            800.0,
+        );
+        let ps = named(&doc, &root, "p");
+        assert_eq!((ps[0].color.r, ps[0].color.g, ps[0].color.b), (0, 255, 0), "1st not nth-child(2)");
+        assert_eq!((ps[1].color.r, ps[1].color.g, ps[1].color.b), (0, 0, 0), "2nd is nth-child(2)");
+        assert_eq!((ps[2].color.r, ps[2].color.g, ps[2].color.b), (0, 255, 0), "3rd not nth-child(2)");
+    }
+
+    #[test]
     fn stylesheet_margin_override() {
         let (doc, root) = lay("<style>p{margin-top:0}</style><p>x</p>", 800.0);
         let p = named(&doc, &root, "p")[0];

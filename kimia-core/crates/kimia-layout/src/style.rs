@@ -617,7 +617,7 @@ enum Combinator {
 
 /// Structural pseudo-classes (subset). `Nth*` carry (a, b) for
 /// the An+B microsyntax; matching uses 1-based indices.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone)]
 enum Pseudo {
     FirstChild,
     LastChild,
@@ -631,6 +631,8 @@ enum Pseudo {
     NthLastOfType(i32, i32),
     Root,
     Empty,
+    /// `:not(<compound>)` — matches when the inner compound does not.
+    Not(Box<Compound>),
 }
 
 /// Pseudo-elements with generated content (subset).
@@ -736,6 +738,13 @@ fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
         "nth-last-of-type" => { let (a, b) = nth(arg)?; Pseudo::NthLastOfType(a, b) }
         "root" => Pseudo::Root,
         "empty" => Pseudo::Empty,
+        "not" => {
+            let inner = parse_compound(arg?.trim())?;
+            if inner.pseudo_elt.is_some() {
+                return None;
+            }
+            Pseudo::Not(Box::new(inner))
+        }
         _ => return None,
     })
 }
@@ -814,7 +823,24 @@ fn parse_compound(text: &str) -> Option<Compound> {
                 let mut after = &body[name_end..];
                 let mut arg = None;
                 if let Some(stripped) = after.strip_prefix('(') {
-                    let close = stripped.find(')')?;
+                    // Balanced scan so nested functional pseudos
+                    // (:not(:nth-child(2))) capture correctly.
+                    let mut depth = 1usize;
+                    let mut close = None;
+                    for (i, c) in stripped.char_indices() {
+                        match c {
+                            '(' => depth += 1,
+                            ')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = Some(i);
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let close = close?;
                     arg = Some(&stripped[..close]);
                     after = &stripped[close + 1..];
                 }
@@ -831,6 +857,34 @@ fn parse_compound(text: &str) -> Option<Compound> {
         pseudos,
         pseudo_elt,
     })
+}
+
+/// (id, class, type) specificity of one compound. `:not()`
+/// itself adds nothing; its argument's specificity counts.
+fn compound_specificity(compound: &Compound) -> (u32, u32, u32) {
+    let mut s = (0u32, 0u32, 0u32);
+    if compound.id.is_some() {
+        s.0 += 1;
+    }
+    s.1 += compound.classes.len() as u32;
+    for pseudo in &compound.pseudos {
+        match pseudo {
+            Pseudo::Not(inner) => {
+                let (a, b, c) = compound_specificity(inner);
+                s.0 += a;
+                s.1 += b;
+                s.2 += c;
+            }
+            _ => s.1 += 1,
+        }
+    }
+    if compound.tag.is_some() {
+        s.2 += 1;
+    }
+    if compound.pseudo_elt.is_some() {
+        s.2 += 1;
+    }
+    s
 }
 
 fn parse_selector(text: &str) -> Option<Selector> {
@@ -928,16 +982,10 @@ fn parse_selector(text: &str) -> Option<Selector> {
     }
     let mut specificity = (0u32, 0u32, 0u32);
     for compound in &parts {
-        if compound.id.is_some() {
-            specificity.0 += 1;
-        }
-        specificity.1 += (compound.classes.len() + compound.pseudos.len()) as u32;
-        if compound.tag.is_some() {
-            specificity.2 += 1;
-        }
-        if compound.pseudo_elt.is_some() {
-            specificity.2 += 1;
-        }
+        let (a, b, c) = compound_specificity(compound);
+        specificity.0 += a;
+        specificity.1 += b;
+        specificity.2 += c;
     }
     Some(Selector {
         parts,
@@ -1187,7 +1235,7 @@ fn nth_matches(index1: i32, a: i32, b: i32) -> bool {
     diff % a == 0 && diff / a >= 0
 }
 
-fn pseudo_matches(doc: &Document, node: NodeId, pseudo: Pseudo) -> bool {
+fn pseudo_matches(doc: &Document, node: NodeId, pseudo: &Pseudo) -> bool {
     match pseudo {
         Pseudo::Root => doc.node(node).parent.is_none() || doc.element_name(doc.node(node).parent.unwrap_or(node)).is_none(),
         Pseudo::Empty => doc
@@ -1196,6 +1244,7 @@ fn pseudo_matches(doc: &Document, node: NodeId, pseudo: Pseudo) -> bool {
             .iter()
             .all(|&id| matches!(&doc.node(id).kind, kimia_dom::NodeKind::Text(t) if !t.is_empty()) == false
                 && !matches!(&doc.node(id).kind, kimia_dom::NodeKind::Element { .. })),
+        Pseudo::Not(inner) => !compound_matches(doc, node, inner),
         _ => {
             let siblings = element_siblings(doc, node);
             let pos = siblings.iter().position(|&id| id == node);
@@ -1217,11 +1266,11 @@ fn pseudo_matches(doc: &Document, node: NodeId, pseudo: Pseudo) -> bool {
                 Pseudo::FirstOfType => t_from_start == 1,
                 Pseudo::LastOfType => t_from_end == 1,
                 Pseudo::OnlyOfType => type_list.len() == 1,
-                Pseudo::NthChild(a, b) => nth_matches(from_start, a, b),
-                Pseudo::NthLastChild(a, b) => nth_matches(from_end, a, b),
-                Pseudo::NthOfType(a, b) => nth_matches(t_from_start, a, b),
-                Pseudo::NthLastOfType(a, b) => nth_matches(t_from_end, a, b),
-                Pseudo::Root | Pseudo::Empty => unreachable!(),
+                Pseudo::NthChild(a, b) => nth_matches(from_start, *a, *b),
+                Pseudo::NthLastChild(a, b) => nth_matches(from_end, *a, *b),
+                Pseudo::NthOfType(a, b) => nth_matches(t_from_start, *a, *b),
+                Pseudo::NthLastOfType(a, b) => nth_matches(t_from_end, *a, *b),
+                Pseudo::Root | Pseudo::Empty | Pseudo::Not(_) => unreachable!(),
             }
         }
     }
@@ -1247,7 +1296,7 @@ fn compound_matches(doc: &Document, node: NodeId, compound: &Compound) -> bool {
         }
     }
     for pseudo in &compound.pseudos {
-        if !pseudo_matches(doc, node, *pseudo) {
+        if !pseudo_matches(doc, node, pseudo) {
             return false;
         }
     }
