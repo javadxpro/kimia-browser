@@ -1707,6 +1707,13 @@ impl<'a> Ctx<'a> {
                 .filter(|a| !a.is_empty())
                 .map(|a| a.to_string());
         }
+        if atomic.is_some() && tag == "video" {
+            bx.image = self
+                .doc
+                .get_attribute(node, "poster")
+                .filter(|a| !a.is_empty())
+                .map(|a| a.to_string());
+        }
         if atomic.is_some() {
             bx.text = self.atomic_label(node, &tag);
             if tag == "img" && bx.background.is_none() {
@@ -4702,6 +4709,13 @@ link,
                                 .get_attribute(node, "src")
                                 .filter(|a| !a.is_empty())
                                 .map(|a| a.to_string())
+                        } else if tag == "video" {
+                            // Video poster frame (the video
+                            // itself does not play natively).
+                            self.doc
+                                .get_attribute(node, "poster")
+                                .filter(|a| !a.is_empty())
+                                .map(|a| a.to_string())
                         } else {
                             None
                         },
@@ -6450,6 +6464,15 @@ mod tests {
         assert!(
             os.iter().any(|o| matches!(o, PaintOp::Image(_, _, 2))),
             "object-fit cover: {os:?}"
+        );
+        // Video poster paints as an image slot.
+        let os = {
+            let (_, root) = lay("<video poster=\"thumb.jpg\" width=\"320\" height=\"180\"></video>", 800.0);
+            paint(&root)
+        };
+        assert!(
+            os.iter().any(|o| matches!(o, PaintOp::Image(_, u, _) if u == "thumb.jpg")),
+            "video poster: {os:?}"
         );
     }
 
