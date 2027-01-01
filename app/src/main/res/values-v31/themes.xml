@@ -7,6 +7,6 @@
         <item name="android:navigationBarColor">@color/kimia_bg</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowSplashScreenBackground">@color/kimia_icon_bg</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/kimia_launcher_icon</item>
     </style>
 </resources>
