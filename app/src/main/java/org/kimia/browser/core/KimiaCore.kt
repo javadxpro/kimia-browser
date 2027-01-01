@@ -96,9 +96,22 @@ object KimiaCore {
      * line: `F x y w h RRGGBB` / `T x y font RRGGBB text`), or
      * null when the native core is unavailable.
      */
-    fun layoutPaintList(html: String, viewportWidth: Double): String? =
-        if (!isAvailable) null
-        else try { layoutPaintListNative(html, viewportWidth) } catch (t: Throwable) { null }
+    fun layoutPaintList(
+        html: String,
+        viewportWidth: Double,
+        fragment: String? = null,
+    ): String? {
+        if (!isAvailable) return null
+        if (!fragment.isNullOrEmpty()) {
+            try {
+                return layoutPaintListFragNative(html, viewportWidth, fragment)
+            } catch (t: Throwable) {
+                // Older core without the fragment entry point:
+                // fall through to the plain paint list.
+            }
+        }
+        return try { layoutPaintListNative(html, viewportWidth) } catch (t: Throwable) { null }
+    }
 
     /**
      * CSS-px Y of the element matching [fragment] (with or

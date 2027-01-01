@@ -277,8 +277,8 @@ class WebHost(
                 val app = KimiaApplication.from(context)
                 val pageUrl = wv.url ?: ""
                 app.appScope.launch {
-                    val payload = KimiaCore.layoutPaintList(html, width.toDouble())
                     val frag = pageUrl.substringAfter('#', "")
+                    val payload = KimiaCore.layoutPaintList(html, width.toDouble(), frag)
                     val anchorY = if (frag.isNotEmpty()) {
                         KimiaCore.layoutAnchorY(html, width.toDouble(), frag)
                     } else {
