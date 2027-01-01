@@ -1456,9 +1456,9 @@ fn parse_color(value: &str) -> Option<Color> {
                 let part = part.trim();
                 if i == 3 {
                     let a: f64 = if let Some(pct) = part.strip_suffix('%') {
-                        pct.parse().ok()? / 100.0
+                        (pct.parse::<f64>().ok()? / 100.0)
                     } else {
-                        part.parse().ok()?
+                        part.parse::<f64>().ok()?
                     };
                     rgba[i] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
                 } else if let Some(pct) = part.strip_suffix('%') {
