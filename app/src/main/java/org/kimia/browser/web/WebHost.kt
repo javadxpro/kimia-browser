@@ -172,17 +172,18 @@ class WebHost(
                 inner.linkClickHandler = { href, x, y ->
                     if (href == "kimia-details") {
                         toggleDetailsAt(tab.id, wv, x, y)
-                        return@linkClickHandler
-                    }
-                    val resolved = resolveNativeLink(tab.id, href)
-                    if (resolved != null) {
-                        val cur = currentUrl(tab.id) ?: ""
-                        val frag = resolved.substringAfter('#', "")
-                        val samePage = resolved.substringBefore('#') == cur.substringBefore('#')
-                        if (samePage && frag.isNotEmpty()) {
-                            scrollNativeToFragment(tab.id, frag)
-                        } else {
-                            loadUrlById(tab.id, resolved)
+                    } else {
+                        val resolved = resolveNativeLink(tab.id, href)
+                        if (resolved != null) {
+                            val cur = currentUrl(tab.id) ?: ""
+                            val frag = resolved.substringAfter('#', "")
+                            val samePage =
+                                resolved.substringBefore('#') == cur.substringBefore('#')
+                            if (samePage && frag.isNotEmpty()) {
+                                scrollNativeToFragment(tab.id, frag)
+                            } else {
+                                loadUrlById(tab.id, resolved)
+                            }
                         }
                     }
                 }
