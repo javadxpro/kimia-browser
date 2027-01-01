@@ -189,6 +189,12 @@ class WebHost(
      * No-op without a bound native view. Called on bind and on
      * page finish.
      */
+    /** Total scrollable content height of a native ScrollView. */
+    private fun scrollRangeOf(sv: ScrollView): Int {
+        val child = sv.getChildAt(0) ?: return sv.height
+        return child.height + sv.paddingTop + sv.paddingBottom
+    }
+
     fun refreshNativeRender(tabId: String) {
         val view = nativeViews[tabId] ?: return
         val wv = webViews[tabId] ?: return
@@ -216,14 +222,14 @@ class WebHost(
                             // Reading position as a fraction of the
                             // scrollable range, captured before the
                             // new content replaces the old.
-                            val rangeBefore = sv?.computeVerticalScrollRange() ?: 0
+                            val rangeBefore = sv?.let { scrollRangeOf(it) } ?: 0
                             val maxBefore = (rangeBefore - (sv?.height ?: 0)).coerceAtLeast(0)
                             val fraction = if (maxBefore > 0) sv!!.scrollY.toFloat() / maxBefore else 0f
                             view.setPaintList(payload)
                             nativeRenderUrls[tabId] = urlNow
                             if (sv != null) {
                                 sv.post {
-                                    val rangeAfter = sv.computeVerticalScrollRange()
+                                    val rangeAfter = scrollRangeOf(sv)
                                     val maxAfter = (rangeAfter - sv.height).coerceAtLeast(0)
                                     val target = if (samePage) (maxAfter * fraction).toInt() else 0
                                     sv.scrollTo(0, target)
