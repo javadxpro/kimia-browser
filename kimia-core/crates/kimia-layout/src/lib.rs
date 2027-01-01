@@ -2841,7 +2841,34 @@ impl<'a> Ctx<'a> {
             let extras = pad[1] + pad[3] + 2.0 * fs.border_width;
             let ml = fs.margin[3].resolve(font, Some(content_w)).unwrap_or(0.0);
             let mr = fs.margin[1].resolve(font, Some(content_w)).unwrap_or(0.0);
-            let shrink = (pref - extras - ml - mr).clamp(0.0, content_w.max(0.0));
+            // Shrink-to-fit caps at the width available beside
+            // earlier floats at this float's top (after
+            // clearance), so a float narrows to fit instead of
+            // dropping below its neighbor when possible.
+            let mut y_top = base_y;
+            if fs.clear != ClearSide::None {
+                let applies = |f: &FloatRect| match fs.clear {
+                    ClearSide::Left => f.left,
+                    ClearSide::Right => !f.left,
+                    ClearSide::Both => true,
+                    ClearSide::None => false,
+                };
+                for f in floats[..existing_len].iter().filter(|f| applies(f)) {
+                    y_top = y_top.max(f.y1);
+                }
+            }
+            let (mut l_inset, mut r_inset) = (0.0f64, 0.0f64);
+            for f in &floats[..existing_len] {
+                if f.y0 <= y_top && y_top < f.y1 {
+                    if f.left {
+                        l_inset = l_inset.max(f.x1 - content_x);
+                    } else {
+                        r_inset = r_inset.max(content_x + content_w - f.x0);
+                    }
+                }
+            }
+            let avail_top = (content_w - l_inset - r_inset).max(0.0);
+            let shrink = (pref - extras - ml - mr).clamp(0.0, avail_top);
             fs.width = Length::Px(shrink);
         }
         let mt = fs.margin[0].resolve(font, Some(content_w)).unwrap_or(0.0);
@@ -4536,6 +4563,49 @@ mod tests {
         // b raised 10px: above = 34, so a drops to 18, b at 8.
         assert!(close(yof("a"), 18.0), "a y {}", yof("a"));
         assert!(close(yof("b"), 8.0), "b y {}", yof("b"));
+    }
+
+    #[test]
+    fn float_shrink_to_fit_beside_float() {
+        let (doc, root) = lay(
+            "<div style=\"width: 200px\">
+               <div style=\"float: left; width: 120px; height: 20px\"></div>
+               <div style=\"float: left\"><div style=\"width: 150px; height: 10px\"></div></div>
+             </div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // Second float prefers 150px but only 80px remain beside
+        // the first float: it shrinks to 80 and stays on the row.
+        assert!(close(divs[2].rect.width, 80.0), "w {}", divs[2].rect.width);
+        assert!(close(divs[2].rect.x, 128.0) && close(divs[2].rect.y, 8.0),
+            "pos {},{}", divs[2].rect.x, divs[2].rect.y);
+    }
+
+    #[test]
+    fn flex_percentage_gap_definite_vs_indefinite() {
+        // Indefinite container height: % row-gap computes to 0.
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-direction: column; gap: 10%\">
+               <div style=\"height: 10px\"></div>
+               <div style=\"height: 10px\"></div>
+             </div>",
+            800.0,
+        );
+        let outer = named(&doc, &root, "div")[0];
+        let items: Vec<_> = outer.children.iter().filter(|c| c.kind == BoxKind::Block).collect();
+        assert!(close(items[1].rect.y, 18.0), "y {}", items[1].rect.y);
+        // Definite height 100px: 10% gap = 10px.
+        let (doc, root) = lay(
+            "<div style=\"display: flex; flex-direction: column; gap: 10%; height: 100px\">
+               <div style=\"height: 10px\"></div>
+               <div style=\"height: 10px\"></div>
+             </div>",
+            800.0,
+        );
+        let outer = named(&doc, &root, "div")[0];
+        let items: Vec<_> = outer.children.iter().filter(|c| c.kind == BoxKind::Block).collect();
+        assert!(close(items[1].rect.y, 28.0), "y {}", items[1].rect.y);
     }
 
     #[test]
