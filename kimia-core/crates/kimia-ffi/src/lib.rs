@@ -113,6 +113,13 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                 }
                 let _ = writeln!(out, "I {:.2} {:.2} {:.2} {:.2} {}", r.x, r.y, r.width, r.height, esc);
             }
+            kimia_layout::PaintOp::RoundStroke(r, rad, w, c) => {
+                let _ = writeln!(
+                    out,
+                    "K {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} {:02X}{:02X}{:02X}{:02X}",
+                    r.x, r.y, r.width, r.height, rad, w, c.r, c.g, c.b, c.a
+                );
+            }
             kimia_layout::PaintOp::Text {
                 rect,
                 text,

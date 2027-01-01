@@ -193,6 +193,10 @@ pub enum PaintOp {
     Fill(Rect, Color),
     /// Rounded-rect fill (border radius; rx == ry).
     RoundFill(Rect, f64, Color),
+    /// Rounded-rect border stroke (border box, radius,
+    /// stroke width). Emitted instead of the four strips
+    /// when radius > 0 and no edges are suppressed.
+    RoundStroke(Rect, f64, f64, Color),
     /// Decoded-image slot (`<img src>`); the URL is as
     /// written in the page (the host resolves it).
     Image(Rect, String),
@@ -364,7 +368,14 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
         ));
     }
     let bw = b.border_width;
-    if bw > 0.0 {
+    if bw > 0.0 && radius > 0.0 && b.suppress_edges == 0 {
+        ops.push(PaintOp::RoundStroke(
+            shifted(b.rect, dx, dy),
+            radius,
+            bw,
+            tint(b.border_color),
+        ));
+    } else if bw > 0.0 {
         let (x, y, w, h) = (b.rect.x + dx, b.rect.y + dy, b.rect.width, b.rect.height);
         let inner_h = (h - 2.0 * bw).max(0.0);
         if b.suppress_edges & 8 == 0 {
@@ -6397,6 +6408,29 @@ mod tests {
         assert!(imgs("<div style=\"background:#ff0000 url(x.png);width:10px;height:10px\"></div>").contains(&"x.png".to_string()), "shorthand color+url");
         assert!(imgs("<div style=\"background-image:none;width:10px;height:10px\"></div>").is_empty(), "none");
         assert!(imgs("<div style=\"background-image:linear-gradient(red,blue);width:10px;height:10px\"></div>").is_empty(), "gradient not modeled");
+    }
+
+    #[test]
+    fn rounded_border_paints_stroke_not_strips() {
+        let ops = |html: &str| {
+            let (_, root) = lay(html, 800.0);
+            paint(&root)
+        };
+        let os = ops("<div style=\"width:100px;height:50px;border:3px solid #ff0000;border-radius:10px\">x</div>");
+        let strokes: Vec<&PaintOp> = os.iter().filter(|o| matches!(o, PaintOp::RoundStroke(..))).collect();
+        assert_eq!(strokes.len(), 1, "one stroke: {os:?}");
+        match strokes[0] {
+            PaintOp::RoundStroke(_, rad, w, c) => {
+                assert!(close(*rad, 10.0) && close(*w, 3.0), "stroke params");
+                assert_eq!((c.r, c.g, c.b), (255, 0, 0));
+            }
+            _ => unreachable!(),
+        }
+        // Square border still paints four strips.
+        let os = ops("<div style=\"width:100px;height:50px;border:3px solid #ff0000\">x</div>");
+        let strips = os.iter().filter(|o| matches!(o, PaintOp::Fill(r, c) if c.r == 255 && c.g == 0)).count();
+        assert_eq!(strips, 4, "square strips: {os:?}");
+        assert!(!os.iter().any(|o| matches!(o, PaintOp::RoundStroke(..))), "no stroke: {os:?}");
     }
 
     #[test]
