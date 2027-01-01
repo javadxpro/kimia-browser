@@ -1675,7 +1675,7 @@ impl<'a> Ctx<'a> {
                 .map(|a| a.to_string());
         }
         if atomic.is_some() {
-            bx.text = self.atomic_label(node, tag);
+            bx.text = self.atomic_label(node, &tag);
             if tag == "img" && bx.background.is_none() {
                 bx.background = Some(Color {
                     r: 238,
@@ -4648,7 +4648,7 @@ link,
                         owner,
                         valign: st.vertical_align,
                         hidden: st.visibility_hidden,
-                        alt: self.atomic_label(node, tag),
+                        alt: self.atomic_label(node, &tag),
                         border_width: st.border_width,
                         border_color: st.border_color,
                         image: if is_img {
