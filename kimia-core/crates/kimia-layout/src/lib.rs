@@ -4052,6 +4052,7 @@ impl<'a> Ctx<'a> {
                                     segment.to_string(),
                                     parent_style,
                                     owner,
+                                    link,
                                 ));
                             }
                         } else {
