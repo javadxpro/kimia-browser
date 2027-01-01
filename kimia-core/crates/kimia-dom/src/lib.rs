@@ -155,20 +155,22 @@ impl Document {
     /// DOM `textContent` getter).
     pub fn text_content(&self, id: NodeId) -> String {
         let mut out = String::new();
-        self.collect_text(id, &mut out);
+        self.collect_text(id, &mut out, true);
         out
     }
 
-    fn collect_text(&self, id: NodeId, out: &mut String) {
+    fn collect_text(&self, id: NodeId, out: &mut String, is_root: bool) {
         match &self.nodes[id].kind {
             NodeKind::Text(text) => out.push_str(text),
             NodeKind::Comment(_) => {}
-            // Non-rendered subtrees never contribute visible text.
+            // Non-rendered subtrees never contribute visible text
+            // to an ancestor's text — unless the queried node is
+            // the script/style element itself.
             NodeKind::Element { name, .. }
-                if matches!(name.as_str(), "script" | "style" | "template") => {}
+                if !is_root && matches!(name.as_str(), "script" | "style" | "template") => {}
             _ => {
                 for &child in &self.nodes[id].children {
-                    self.collect_text(child, out);
+                    self.collect_text(child, out, false);
                 }
             }
         }
