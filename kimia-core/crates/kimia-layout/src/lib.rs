@@ -4202,6 +4202,7 @@ impl<'a> Ctx<'a> {
                             None
                         },
                         gray_bg: is_img && st.background.is_none(),
+                        background: st.background,
                     });
                     return;
                 }
@@ -4310,6 +4311,7 @@ enum Atom {
         /// Draw the light-gray placeholder box behind the
         /// alt text (img without a CSS background).
         gray_bg: bool,
+        background: Option<Color>,
     },
     /// A fully laid-out inline-block subtree (laid out at a
     /// tentative origin, shifted into place at emit time).
@@ -4553,6 +4555,7 @@ fn emit_line(
                     color,
                     alt,
                     gray_bg,
+                    background,
                     font_size,
                     ..
                 } => {
@@ -4583,7 +4586,7 @@ fn emit_line(
                                 a: 255,
                             })
                         } else {
-                            None
+                            *background
                         },
                         color: *color,
                         font_size: *font_size,
