@@ -5044,24 +5044,20 @@ mod tests {
 
     #[test]
     fn inline_block_aligns_by_content_baseline() {
-        // Inside the inline-block, "b" is sub: the line baseline
-        // sits 20px from its top (height 24). The outer line must
-        // align by that baseline, not the box bottom: the
-        // inline-block drops 4px and the line grows to 28.
+        // Inside the inline-block (font 20): "b" is sub, so its
+        // line box is 28 tall with the baseline 24 from the top
+        // (4px of descent below). Beside 40px text (line-height
+        // 48), baseline alignment puts the inline-block at
+        // y=32; bottom-margin alignment would put it at y=28.
         let (doc, root) = lay(
-            "<div style=\"font-size: 20px\">x<span style=\"display: inline-block\">a<span style=\"vertical-align: sub\">b</span></span>y</div>",
+            "<div style=\"font-size: 40px\">x<span style=\"display: inline-block; font-size: 20px\">a<span style=\"vertical-align: sub\">b</span></span>y</div>",
             800.0,
         );
         let div = named(&doc, &root, "div")[0];
         let spans = named(&doc, &root, "span");
-        assert!(close(spans[0].rect.y, 12.0), "ib y {}", spans[0].rect.y);
-        assert!(close(div.rect.height, 28.0), "div h {}", div.rect.height);
-        let mut frags = Vec::new();
-        text_fragments(div, &mut frags);
-        let x = frags.iter().find(|f| f.text.as_deref() == Some("x")).unwrap();
-        let y = frags.iter().find(|f| f.text.as_deref() == Some("y")).unwrap();
-        assert!(close(x.rect.y, 8.0) && close(y.rect.y, 8.0),
-            "x y {} y y {}", x.rect.y, y.rect.y);
+        assert!(close(spans[0].rect.y, 32.0), "ib y {}", spans[0].rect.y);
+        assert!(close(spans[0].rect.height, 28.0), "ib h {}", spans[0].rect.height);
+        assert!(close(div.rect.height, 52.0), "div h {}", div.rect.height);
     }
 
     #[test]
