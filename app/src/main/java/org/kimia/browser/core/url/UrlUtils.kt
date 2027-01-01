@@ -174,6 +174,11 @@ object UrlUtils {
 
     /** Host part of a URL, without port, lowercased. Null when not parseable. */
     fun hostOf(url: String): String? {
+        // Native WHATWG host extraction first (IDNA, percent-
+        // decoded host, IPv6 canonicalization); the hand-rolled
+        // parser below covers scheme-less input the native
+        // parser rejects.
+        KimiaCore.urlHost(url.trim())?.takeIf { it.isNotEmpty() }?.let { return it }
         var u = url.trim()
         val scheme = schemeOf(u)
         if (scheme != null) u = u.substring(scheme.length + 1)
