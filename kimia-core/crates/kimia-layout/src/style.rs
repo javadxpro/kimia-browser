@@ -509,6 +509,10 @@ pub struct ComputedStyle {
     pub grid_template_areas: Vec<Vec<Option<String>>>,
     /// `grid-area: <name>` on a grid item.
     pub grid_area_name: Option<String>,
+    /// `counter-reset` (name, value) pairs, in order.
+    pub counter_reset: Vec<(String, i64)>,
+    /// `counter-increment` (name, delta) pairs, in order.
+    pub counter_increment: Vec<(String, i64)>,
     pub justify_items: AlignItems,
     pub justify_self: AlignItems,
     pub align_content: JustifyContent,
@@ -602,6 +606,8 @@ impl ComputedStyle {
             grid_template_columns: Vec::new(),
             grid_template_areas: Vec::new(),
             grid_area_name: None,
+            counter_reset: Vec::new(),
+            counter_increment: Vec::new(),
             grid_template_rows: Vec::new(),
             grid_col_start: None,
             grid_col_span: 1,
@@ -734,6 +740,8 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         grid_template_columns: Vec::new(),
             grid_template_areas: Vec::new(),
             grid_area_name: None,
+            counter_reset: Vec::new(),
+            counter_increment: Vec::new(),
         grid_template_rows: Vec::new(),
         grid_col_start: None,
         grid_col_span: 1,
@@ -1776,6 +1784,32 @@ fn split_tracks(value: &str) -> Vec<String> {
 fn minmax_min(value: &str) -> Option<Length> {
     let inner = value.trim().strip_prefix("minmax(")?.strip_suffix(')')?;
     parse_length(inner.split(',').next()?.trim())
+}
+
+fn parse_counter_list(value: &str, default: i64) -> Vec<(String, i64)> {
+    let v = value.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    let tokens: Vec<&str> = v.split_whitespace().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let name = tokens[i];
+        i += 1;
+        if name.parse::<i64>().is_ok() {
+            continue;
+        }
+        let mut val = default;
+        if i < tokens.len() {
+            if let Ok(n) = tokens[i].parse::<i64>() {
+                val = n;
+                i += 1;
+            }
+        }
+        out.push((name.to_string(), val));
+    }
+    out
 }
 
 fn parse_grid_areas(value: &str) -> Option<Vec<Vec<Option<String>>>> {
@@ -3208,6 +3242,12 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                 }
                 rest = rest[open + close + 1..].trim_start();
             }
+        }
+        "counter-reset" => {
+            style.counter_reset = parse_counter_list(value, 0);
+        }
+        "counter-increment" => {
+            style.counter_increment = parse_counter_list(value, 1);
         }
         "content" => {
             let v = value.trim();

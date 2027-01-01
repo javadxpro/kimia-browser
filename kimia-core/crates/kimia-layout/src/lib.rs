@@ -265,6 +265,7 @@ pub fn layout_document_fragment(
         fragment: fragment
             .map(|f| f.trim_start_matches('#').to_string())
             .filter(|f| !f.is_empty()),
+        counters: std::cell::RefCell::new(std::collections::HashMap::new()),
         abs_stack: std::cell::RefCell::new(Vec::new()),
         abs_base: std::cell::RefCell::new(Vec::new()),
     };
@@ -617,6 +618,10 @@ struct Ctx<'a> {
     viewport_width: f64,
     /// URL fragment for `:target` matching (None = no target).
     fragment: Option<String>,
+    /// Live CSS counters (flat scoping subset: reset and
+    /// increments apply in layout order; the map is restored
+    /// when a parent's child layout finishes).
+    counters: std::cell::RefCell<std::collections::HashMap<String, i64>>,
     /// Stack of pending out-of-flow boxes per positioned ancestor
     /// (innermost last); `abs_base` collects boxes with no
     /// positioned ancestor (placed against the initial containing
@@ -1544,6 +1549,71 @@ impl<'a> Ctx<'a> {
     /// Resolves a `content` value to text: quoted strings
     /// (with CSS escapes) and attr(name) are concatenated;
     /// other components (counters, open-quote, ...) skipped.
+    fn format_counter(&self, value: i64, style_name: &str) -> String {
+        match style_name {
+            "decimal-leading-zero" => {
+                if value < 0 {
+                    format!("-{:02}", value.unsigned_abs())
+                } else {
+                    format!("{:02}", value)
+                }
+            }
+            "lower-alpha" | "upper-alpha" => {
+                if value < 1 {
+                    return value.to_string();
+                }
+                let mut n = value;
+                let mut s = String::new();
+                while n > 0 {
+                    n -= 1;
+                    let c = (b'a' + (n % 26) as u8) as char;
+                    s.push(c);
+                    n /= 26;
+                }
+                let alpha: String = s.chars().rev().collect();
+                if style_name == "upper-alpha" {
+                    alpha.to_uppercase()
+                } else {
+                    alpha
+                }
+            }
+            "lower-roman" | "upper-roman" => {
+                if !(1..=3999).contains(&value) {
+                    return value.to_string();
+                }
+                const TABLE: [(i64, &str); 13] = [
+                    (1000, "m"),
+                    (900, "cm"),
+                    (500, "d"),
+                    (400, "cd"),
+                    (100, "c"),
+                    (90, "xc"),
+                    (50, "l"),
+                    (40, "xl"),
+                    (10, "x"),
+                    (9, "ix"),
+                    (5, "v"),
+                    (4, "iv"),
+                    (1, "i"),
+                ];
+                let mut n = value;
+                let mut s = String::new();
+                for (v, sym) in TABLE {
+                    while n >= v {
+                        s.push_str(sym);
+                        n -= v;
+                    }
+                }
+                if style_name == "upper-roman" {
+                    s.to_uppercase()
+                } else {
+                    s
+                }
+            }
+            _ => value.to_string(),
+        }
+    }
+
     fn content_text(&self, node: NodeId, raw: &str) -> String {
         let mut out = String::new();
         let mut rest = raw.trim();
@@ -1597,6 +1667,26 @@ impl<'a> Ctx<'a> {
                     out.push_str(&v);
                 }
                 rest = rest[(close + 1).min(rest.len())..].trim_start();
+            } else if rest.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("counter("))
+                || rest.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("counters("))
+            {
+                let open = rest.find('(').unwrap_or(rest.len());
+                let close = rest.find(')').unwrap_or(rest.len());
+                let inner = &rest[open + 1..close.min(rest.len())];
+                let parts: Vec<&str> = inner.split(',').collect();
+                let cname = parts.first().map(|part| part.trim()).unwrap_or("");
+                let cstyle = parts
+                    .get(1)
+                    .map(|part| part.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| "decimal".to_string());
+                let value = self
+                    .counters
+                    .borrow()
+                    .get(cname)
+                    .copied()
+                    .unwrap_or(0);
+                out.push_str(&self.format_counter(value, &cstyle));
+                rest = rest[(close + 1).min(rest.len())..].trim_start();
             } else {
                 let end = rest.find(|ch: char| ch.is_whitespace()).unwrap_or(rest.len());
                 rest = rest[end..].trim_start();
@@ -1648,6 +1738,17 @@ impl<'a> Ctx<'a> {
         ambient_floats: &[FloatRect],
         cb_height: Option<f64>,
     ) -> LayoutBox {
+        // Counter reset/increment apply as the element's
+        // layout starts (document order).
+        {
+            let mut map = self.counters.borrow_mut();
+            for (name, v) in &style.counter_reset {
+                map.insert(name.clone(), *v);
+            }
+            for (name, d) in &style.counter_increment {
+                *map.entry(name.clone()).or_insert(0) += *d;
+            }
+        }
         let font = style.font_size;
         let pad = resolve_edges(style.padding, font, Some(cb_width));
         let border = style.border_width;
@@ -4347,6 +4448,10 @@ impl<'a> Ctx<'a> {
         cb_height: Option<f64>,
     ) -> (Vec<LayoutBox>, f64, Option<f64>) {
         let mut boxes: Vec<LayoutBox> = Vec::new();
+        // Counter scope: values visible entering these
+        // children are restored when they finish, so a reset
+        // inside does not leak to the parent's siblings.
+        let counter_snapshot = self.counters.borrow().clone();
         let mut cursor = content_top;
         // Baseline of the last in-flow line box, offset from
         // content_top (propagated for inline-block alignment).
@@ -4534,6 +4639,7 @@ impl<'a> Ctx<'a> {
                 content_h = content_h.max(f.y1 - content_top);
             }
         }
+        *self.counters.borrow_mut() = counter_snapshot;
         (boxes, content_h, last_baseline)
     }
 
@@ -6263,6 +6369,34 @@ mod tests {
             x_of("rightwords") > x_of("leftwords") + 10.0,
             "right area placed after left"
         );
+    }
+
+    #[test]
+    fn css_counters_in_generated_content() {
+        let (_doc, root) = lay(
+            "<style>body{counter-reset:sec} h2{counter-increment:sec} \
+             h2::before{content:counter(sec) '. '}</style>             <h2>Alpha</h2><h2>Beta</h2><h2>Gamma</h2>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        let p1 = texts.find("Alpha").expect("Alpha");
+        let p2 = texts.find("Beta").expect("Beta");
+        let p3 = texts.find("Gamma").expect("Gamma");
+        assert!(texts[..p1].contains('1'), "first h2 numbered 1: {texts}");
+        assert!(texts[p1..p2].contains('2'), "second h2 numbered 2: {texts}");
+        assert!(texts[p2..p3].contains('3'), "third h2 numbered 3: {texts}");
+
+        // Reset offset and negative increments.
+        let (_doc, root) = lay(
+            "<style>div{counter-reset:n 4} span{display:block;counter-increment:n -2} \
+             span::before{content:'[' counter(n) ']'}</style>             <div><span>first</span><span>second</span></div>",
+            800.0,
+        );
+        let mut texts = String::new();
+        all_texts(&root, &mut texts);
+        assert!(texts.contains("[2]first"), "4-2=2: {texts}");
+        assert!(texts.contains("[0]second"), "2-2=0: {texts}");
     }
 
     #[test]
