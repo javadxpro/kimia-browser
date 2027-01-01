@@ -63,6 +63,8 @@ object KimiaCore {
     @JvmStatic
     external fun layoutPaintListNative(html: String, viewportWidth: Double): String?
 
+    external fun layoutAnchorYNative(html: String, viewportWidth: Double, fragment: String): Double
+
     // ---- Safe wrappers (never throw; null/deny on any failure) ----
 
     fun coreVersion(): String? =
@@ -97,6 +99,20 @@ object KimiaCore {
     fun layoutPaintList(html: String, viewportWidth: Double): String? =
         if (!isAvailable) null
         else try { layoutPaintListNative(html, viewportWidth) } catch (t: Throwable) { null }
+
+    /**
+     * CSS-px Y of the element matching [fragment] (with or
+     * without `#`), or null when missing/unavailable.
+     */
+    fun layoutAnchorY(html: String, viewportWidth: Double, fragment: String): Double? {
+        if (!isAvailable) return null
+        return try {
+            val y = layoutAnchorYNative(html, viewportWidth, fragment)
+            if (y >= 0.0) y else null
+        } catch (t: Throwable) {
+            null
+        }
+    }
 
     /** 0 = allow, 1 = ask the user, 2 = deny (fail closed). */
     fun trustDecision(url: String): Int =

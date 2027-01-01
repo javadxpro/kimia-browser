@@ -170,7 +170,17 @@ class WebHost(
             val sv = scroll ?: ScrollView(context).also { sview ->
                 val inner = NativePaintView(context)
                 inner.linkClickHandler = { href ->
-                    resolveNativeLink(tab.id, href)?.let { loadUrlById(tab.id, it) }
+                    val resolved = resolveNativeLink(tab.id, href)
+                    if (resolved != null) {
+                        val cur = currentUrl(tab.id)
+                        val frag = resolved.substringAfter('#', "")
+                        val samePage = resolved.substringBefore('#') == cur.substringBefore('#')
+                        if (samePage && frag.isNotEmpty()) {
+                            scrollNativeToFragment(tab.id, frag)
+                        } else {
+                            loadUrlById(tab.id, resolved)
+                        }
+                    }
                 }
                 inner.linkLongPressHandler = { href ->
                     resolveNativeLink(tab.id, href)?.let { resolved ->
@@ -212,6 +222,33 @@ class WebHost(
         return child.height + sv.paddingTop + sv.paddingBottom
     }
 
+    /**
+     * Scrolls the native view of [tabId] to a same-page
+     * fragment: re-reads the page HTML, asks the Rust core
+     * for the target's CSS-px Y, and scrolls to it.
+     */
+    private fun scrollNativeToFragment(tabId: String, fragment: String) {
+        val view = nativeViews[tabId] ?: return
+        val wv = webViews[tabId] ?: return
+        val sv = nativeScrollViews[tabId] ?: return
+        wv.evaluateJavascript("document.documentElement.outerHTML") { value ->
+            val html = NativePaintParser.decodeJsString(value) ?: return@evaluateJavascript
+            val metrics = context.resources.displayMetrics
+            val scale = metrics.density * view.zoomFactor
+            val width = (if (view.width > 0) view.width.toFloat()
+                else metrics.widthPixels.toFloat()) / scale
+            val app = KimiaApplication.from(context)
+            app.appScope.launch {
+                val y = KimiaCore.layoutAnchorY(html, width.toDouble(), fragment)
+                if (y != null) {
+                    withContext(Dispatchers.Main) {
+                        sv.scrollTo(0, (y * scale).toInt())
+                    }
+                }
+            }
+        }
+    }
+
     fun refreshNativeRender(tabId: String) {
         val view = nativeViews[tabId] ?: return
         val wv = webViews[tabId] ?: return
@@ -229,8 +266,15 @@ class WebHost(
                 val width = (if (view.width > 0) view.width.toFloat()
                     else metrics.widthPixels.toFloat()) / scale
                 val app = KimiaApplication.from(context)
+                val pageUrl = wv.url ?: ""
                 app.appScope.launch {
                     val payload = KimiaCore.layoutPaintList(html, width.toDouble())
+                    val frag = pageUrl.substringAfter('#', "")
+                    val anchorY = if (frag.isNotEmpty()) {
+                        KimiaCore.layoutAnchorY(html, width.toDouble(), frag)
+                    } else {
+                        null
+                    }
                     withContext(Dispatchers.Main) {
                         if (nativeRenderSeq[tabId] == seq) {
                             val sv = nativeScrollViews[tabId]
@@ -251,7 +295,11 @@ class WebHost(
                                 sv.post {
                                     val rangeAfter = scrollRangeOf(sv)
                                     val maxAfter = (rangeAfter - sv.height).coerceAtLeast(0)
-                                    val target = if (samePage) (maxAfter * fraction).toInt() else 0
+                                    val target = when {
+                                        anchorY != null -> (anchorY * scale).toInt()
+                                        samePage -> (maxAfter * fraction).toInt()
+                                        else -> 0
+                                    }
                                     sv.scrollTo(0, target)
                                 }
                             }

@@ -297,6 +297,38 @@ pub extern "C" fn kimia_html_title(html: *const c_char) -> *mut c_char {
     catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
 }
 
+/// CSS-px Y of the element matching a URL fragment
+/// (`id` attribute, or `<a name>`), for in-page anchor
+/// scrolling. Empty fragment targets the top (0).
+fn layout_anchor_y(html: &str, viewport_width: f64, fragment: &str) -> Option<f64> {
+    if !(viewport_width > 0.0) || viewport_width > 1_000_000.0 {
+        return None;
+    }
+    let frag = fragment.trim_start_matches('#');
+    if frag.is_empty() {
+        return Some(0.0);
+    }
+    let doc = Document::parse(html);
+    let mut target: Option<usize> = None;
+    for id in 0..doc.nodes().len() {
+        if doc.get_attribute(id, "id") == Some(frag)
+            || (doc.element_name(id) == Some("a") && doc.get_attribute(id, "name") == Some(frag))
+        {
+            target = Some(id);
+            break;
+        }
+    }
+    let target = target?;
+    let root = kimia_layout::layout_document(&doc, viewport_width);
+    fn find(b: &kimia_layout::LayoutBox, target: usize) -> Option<f64> {
+        if b.node == target {
+            return Some(b.rect.y);
+        }
+        b.children.iter().find_map(|c| find(c, target))
+    }
+    find(&root, target)
+}
+
 /// Lays out HTML and returns the encoded paint list (see
 /// `layout_paint_list`). Null on bad input.
 #[no_mangle]
@@ -305,6 +337,21 @@ pub extern "C" fn kimia_layout_paint(html: *const c_char, viewport_width: f64) -
         c_in(html).and_then(|s| layout_paint_list(&s, viewport_width)).map(c_out)
     });
     catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
+}
+
+/// CSS-px Y of a fragment target, or -1 when missing.
+#[no_mangle]
+pub extern "C" fn kimia_layout_anchor(
+    html: *const c_char,
+    viewport_width: f64,
+    fragment: *const c_char,
+) -> f64 {
+    let run = AssertUnwindSafe(|| {
+        let h = c_in(html)?;
+        let f = c_in(fragment)?;
+        layout_anchor_y(&h, viewport_width, &f)
+    });
+    catch_unwind(run).unwrap_or(None).unwrap_or(-1.0)
 }
 
 /// Site-trust decision for a navigation target URL:
@@ -452,6 +499,22 @@ mod jni {
         catch_unwind(run).unwrap_or(None).unwrap_or(std::ptr::null_mut())
     }
 
+    #[export_name = "Java_org_kimia_browser_core_KimiaCore_layoutAnchorYNative"]
+    pub extern "C" fn layout_anchor_y(
+        env: JNIEnv,
+        _this: JClass,
+        input: JString,
+        viewport_width: f64,
+        fragment: JString,
+    ) -> f64 {
+        let run = AssertUnwindSafe(|| {
+            let s = unsafe { get_string(env, input) }?;
+            let f = unsafe { get_string(env, fragment) }?;
+            super::layout_anchor_y(&s, viewport_width, &f)
+        });
+        catch_unwind(run).unwrap_or(None).unwrap_or(-1.0)
+    }
+
     #[export_name = "Java_org_kimia_browser_core_KimiaCore_trustDecisionNative"]
     pub extern "C" fn trust_decision(env: JNIEnv, _this: JClass, input: JString) -> i32 {
         let run = AssertUnwindSafe(|| {
@@ -595,6 +658,20 @@ mod tests {
             bold.lines().any(|l| l.starts_with("T ") && l.contains(":700") && l.contains("heavy")),
             "bold encoding missing: {bold}"
         );
+        // Anchor Y: element with matching id.
+        let html2 = CString::new("<div style=\"height:100px\"></div><p id=\"target\">here</p>").unwrap();
+        let frag = CString::new("target").unwrap();
+        let y = kimia_layout_anchor(html2.as_ptr(), 800.0, frag.as_ptr());
+        assert!(y > 90.0 && y < 130.0, "anchor y after 100px div: {y}");
+        // Unknown fragment, empty fragment, <a name>.
+        let nope = CString::new("nope").unwrap();
+        assert_eq!(kimia_layout_anchor(html2.as_ptr(), 800.0, nope.as_ptr()), -1.0);
+        let empty = CString::new("").unwrap();
+        assert_eq!(kimia_layout_anchor(html2.as_ptr(), 800.0, empty.as_ptr()), 0.0);
+        let named = CString::new("<div style=\"height:50px\"></div><a name=\"sec\">x</a>").unwrap();
+        let sec = CString::new("sec").unwrap();
+        let y2 = kimia_layout_anchor(named.as_ptr(), 800.0, sec.as_ptr());
+        assert!(y2 > 40.0 && y2 < 80.0, "a[name] y: {y2}");
         assert!(kimia_layout_paint(cs.as_ptr(), 0.0).is_null(), "zero width must fail");
         assert!(kimia_layout_paint(std::ptr::null(), 800.0).is_null(), "null must fail");
     }
