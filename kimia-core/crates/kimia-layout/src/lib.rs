@@ -334,6 +334,29 @@ fn establishes_bfc(style: &ComputedStyle) -> bool {
 }
 
 /// Translates a box subtree (used for `position: relative`).
+/// Converts a `width`/`height` (or min/max) value from the
+/// box named by `box-sizing` to a content-box size: identity
+/// for content-box, subtract padding+border for border-box.
+fn bb_content(v: f64, extras: f64, border_box: bool) -> f64 {
+    if border_box {
+        (v - extras).max(0.0)
+    } else {
+        v
+    }
+}
+
+/// Inverse of [bb_content]: hands a content size back to
+/// `layout_block` as a Px width/height on a cloned style
+/// (flex/grid/float/abs sizing passes already computed the
+/// content size, so layout_block must convert exactly once).
+fn bb_value(content: f64, extras: f64, border_box: bool) -> f64 {
+    if border_box {
+        content + extras
+    } else {
+        content
+    }
+}
+
 /// Bijective base-26 label (1->a, 26->z, 27->aa).
 fn alpha_label(mut n: usize) -> String {
     let mut s = Vec::new();
@@ -624,8 +647,17 @@ impl<'a> Ctx<'a> {
         cb_height: Option<f64>,
     ) -> (f64, f64) {
         let tag = self.tag_of(node).to_string();
-        let css_w = style.width.resolve(style.font_size, Some(cb_width));
-        let css_h = style.height.resolve(style.font_size, cb_height);
+        let apad = resolve_edges(style.padding, style.font_size, Some(cb_width));
+        let aex = apad[1] + apad[3] + 2.0 * style.border_width;
+        let aey = apad[0] + apad[2] + 2.0 * style.border_width;
+        let css_w = style
+            .width
+            .resolve(style.font_size, Some(cb_width))
+            .map(|w| bb_content(w, aex, style.box_sizing_border));
+        let css_h = style
+            .height
+            .resolve(style.font_size, cb_height)
+            .map(|h| bb_content(h, aey, style.box_sizing_border));
         let (w, h) = match tag.as_str() {
             "img" | "iframe" | "canvas" | "video" | "embed" | "object" => {
                 let aw = self.attr_dimension(node, "width");
@@ -675,16 +707,26 @@ impl<'a> Ctx<'a> {
             _ => (0.0, 0.0),
         };
         let font = style.font_size;
-        let w = clamp_len(
-            w.max(0.0),
-            style.min_width.resolve(font, Some(cb_width)),
-            style.max_width.resolve(font, Some(cb_width)),
-        );
-        let h = clamp_len(
-            h.max(0.0),
-            style.min_height.resolve(font, cb_height),
-            style.max_height.resolve(font, cb_height),
-        );
+        // min/max are in box-sizing space; sizes here are
+        // content-box, so convert the limits too.
+        let min_w = style
+            .min_width
+            .resolve(font, Some(cb_width))
+            .map(|v| bb_content(v, aex, style.box_sizing_border));
+        let max_w = style
+            .max_width
+            .resolve(font, Some(cb_width))
+            .map(|v| bb_content(v, aex, style.box_sizing_border));
+        let min_h = style
+            .min_height
+            .resolve(font, cb_height)
+            .map(|v| bb_content(v, aey, style.box_sizing_border));
+        let max_h = style
+            .max_height
+            .resolve(font, cb_height)
+            .map(|v| bb_content(v, aey, style.box_sizing_border));
+        let w = clamp_len(w.max(0.0), min_w, max_w);
+        let h = clamp_len(h.max(0.0), min_h, max_h);
         (w, h)
     }
 
@@ -701,7 +743,8 @@ impl<'a> Ctx<'a> {
             return self.atomic_size(node, style, cb_width, None).0;
         }
         if let Some(w) = style.width.resolve(font, Some(cb_width)) {
-            return w.max(0.0);
+            return bb_content(w, pad[1] + pad[3] + 2.0 * border, style.box_sizing_border)
+                .max(0.0);
         }
         let ml = style.margin[3].resolve(font, Some(cb_width)).unwrap_or(0.0);
         let mr = style.margin[1].resolve(font, Some(cb_width)).unwrap_or(0.0);
@@ -885,7 +928,7 @@ impl<'a> Ctx<'a> {
         let content = if is_atomic_tag(&tag) {
             self.atomic_size(node, style, avail, None).0
         } else if let Some(w) = style.width.resolve(font, None) {
-            w.max(0.0)
+            bb_content(w, pad[1] + pad[3] + 2.0 * border, style.box_sizing_border).max(0.0)
         } else {
             let mut block_max = 0.0f64;
             let mut inline_sum = 0.0f64;
@@ -990,6 +1033,8 @@ impl<'a> Ctx<'a> {
         let font = style.font_size;
         let pad = resolve_edges(style.padding, font, Some(cb_width));
         let border = style.border_width;
+        let extras_x = pad[1] + pad[3] + 2.0 * border;
+        let extras_y = pad[0] + pad[2] + 2.0 * border;
         let mt = style.margin[0].resolve(font, Some(cb_width)).unwrap_or(0.0);
         let mb = style.margin[2].resolve(font, Some(cb_width)).unwrap_or(0.0);
 
@@ -1002,11 +1047,20 @@ impl<'a> Ctx<'a> {
         let min_w = style.min_width.resolve(font, Some(cb_width));
         let max_w = style.max_width.resolve(font, Some(cb_width));
         let width_def = match atomic {
-            Some((w, _)) => Some(clamp_len(w, min_w, max_w)),
-            None => style
-                .width
-                .resolve(font, Some(cb_width))
-                .map(|w| clamp_len(w, min_w, max_w)),
+            // atomic_size already returns content-box sizes
+            // clamped in content space; convert the limits.
+            Some((w, _)) => Some(clamp_len(
+                w,
+                min_w.map(|v| bb_content(v, extras_x, style.box_sizing_border)),
+                max_w.map(|v| bb_content(v, extras_x, style.box_sizing_border)),
+            )),
+            None => style.width.resolve(font, Some(cb_width)).map(|w| {
+                bb_content(
+                    clamp_len(w, min_w, max_w),
+                    extras_x,
+                    style.box_sizing_border,
+                )
+            }),
         };
 
         let is_table = style.display == Display::Table && atomic.is_none();
@@ -1014,11 +1068,13 @@ impl<'a> Ctx<'a> {
         let (ml, mr, content_w) = if is_table {
             let mut grid = self.table_grid(node, style, cb_width);
             let spacing_h = grid.spacing[0];
-            let dims = match style
-                .width
-                .resolve(font, Some(cb_width))
-                .map(|w| clamp_len(w, min_w, max_w))
-            {
+            let dims = match style.width.resolve(font, Some(cb_width)).map(|w| {
+                bb_content(
+                    clamp_len(w, min_w, max_w),
+                    extras_x,
+                    style.box_sizing_border,
+                )
+            }) {
                 Some(w) => {
                     let avail = (w.max(0.0)
                         - spacing_h * (grid.cols.len() + 1) as f64)
@@ -1094,17 +1150,18 @@ impl<'a> Ctx<'a> {
         // margins never collapse with its children).
         let separated_top = pad[0] > 0.0 || border > 0.0;
         let separated_bottom = pad[2] > 0.0 || border > 0.0;
+        let min_h = style.min_height.resolve(font, cb_height);
+        let max_h = style.max_height.resolve(font, cb_height);
         let definite_h = match atomic {
-            Some((_, h)) => Some(h),
-            None => style.height.resolve(font, cb_height),
-        }
-        .map(|h| {
-            clamp_len(
-                h.max(0.0),
-                style.min_height.resolve(font, cb_height),
-                style.max_height.resolve(font, cb_height),
-            )
-        });
+            Some((_, h)) => Some(clamp_len(h.max(0.0), min_h, max_h)),
+            None => style.height.resolve(font, cb_height).map(|h| {
+                bb_content(
+                    clamp_len(h.max(0.0), min_h, max_h),
+                    extras_y,
+                    style.box_sizing_border,
+                )
+            }),
+        };
         let height_auto = definite_h.is_none();
         let collapse_top = !is_root
             && !separated_top
@@ -1157,11 +1214,13 @@ impl<'a> Ctx<'a> {
                 definite_h,
             )
         };
-        let content_h = clamp_len(
-            definite_h.unwrap_or(auto_h).max(0.0),
-            style.min_height.resolve(font, cb_height),
-            style.max_height.resolve(font, cb_height),
-        );
+        let raw_h = definite_h.unwrap_or(auto_h).max(0.0);
+        let content_h = if style.box_sizing_border {
+            // min/max-height are in border-box space.
+            (clamp_len(raw_h + extras_y, min_h, max_h) - extras_y).max(0.0)
+        } else {
+            clamp_len(raw_h, min_h, max_h)
+        };
 
         let mut bx = LayoutBox {
             node,
@@ -1355,12 +1414,12 @@ impl<'a> Ctx<'a> {
                     - h_extras;
                 (pref - ml - mr - h_extras).clamp(0.0, avail.max(0.0))
             };
-            fs.width = Length::Px(w);
+            fs.width = Length::Px(bb_value(w, h_extras, fs.box_sizing_border));
         }
         if fs.height.resolve(font, Some(cb.height)).is_none() {
             if let (Some(t), Some(b)) = (top, bottom) {
                 let h = (cb.height - t - b - mt - mb - v_extras).max(0.0);
-                fs.height = Length::Px(h);
+                fs.height = Length::Px(bb_value(h, v_extras, fs.box_sizing_border));
             }
         }
 
@@ -1856,11 +1915,13 @@ impl<'a> Ctx<'a> {
                 item.base = match (&item.node, &item.style) {
                     (Some(n), Some(fs)) => {
                         if let Some(b) = fs.flex_basis.resolve(fs.font_size, Some(content_w)) {
-                            b.max(0.0)
+                            bb_content(b, item.pad_h + 2.0 * item.border, fs.box_sizing_border)
+                                .max(0.0)
                         } else if let Some(w) =
                             fs.width.resolve(fs.font_size, Some(content_w))
                         {
-                            w.max(0.0)
+                            bb_content(w, item.pad_h + 2.0 * item.border, fs.box_sizing_border)
+                                .max(0.0)
                         } else {
                             (self.preferred_width(*n, fs, content_w)
                                 - item.ml
@@ -1939,11 +2000,11 @@ impl<'a> Ctx<'a> {
                         (Some(n), Some(fs)) => {
                             if let Some(h) = fs.height.resolve(fs.font_size, definite_h) {
                                 item.mt + item.mb + item.pad_v + 2.0 * item.border
-                                    + h.max(0.0)
+                                    + bb_content(h, item.pad_v + 2.0 * item.border, fs.box_sizing_border).max(0.0)
                             } else {
                                 let snap = self.abs_snapshot();
                                 let mut fs2 = fs.clone();
-                                fs2.width = Length::Px(item.base.max(0.0));
+                                fs2.width = Length::Px(bb_value(item.base.max(0.0), item.pad_h + 2.0 * item.border, fs.box_sizing_border));
                                 let probe = self.layout_block(
                                     *n,
                                     &fs2,
@@ -2036,7 +2097,7 @@ impl<'a> Ctx<'a> {
                     let bx = match (&item.node, &item.style) {
                         (Some(n), Some(fs)) => {
                             let mut fs = fs.clone();
-                            fs.width = Length::Px(item.base.max(0.0));
+                            fs.width = Length::Px(bb_value(item.base.max(0.0), item.pad_h + 2.0 * item.border, fs.box_sizing_border));
                             self.layout_block(
                                 *n,
                                 &fs,
@@ -2141,7 +2202,8 @@ impl<'a> Ctx<'a> {
             let w = match (&item.node, &item.style) {
                 (Some(n), Some(fs)) => {
                     if let Some(w) = fs.width.resolve(fs.font_size, Some(content_w)) {
-                        w.max(0.0)
+                        bb_content(w, item.pad_h + 2.0 * item.border, fs.box_sizing_border)
+                            .max(0.0)
                     } else if eff_align(item.align) == AlignItems::Stretch {
                         (content_w - item.ml - item.mr - item.pad_h - 2.0 * item.border)
                             .max(0.0)
@@ -2170,13 +2232,15 @@ impl<'a> Ctx<'a> {
             item.base = match (&item.node, &item.style) {
                 (Some(n), Some(fs)) => {
                     if let Some(b) = fs.flex_basis.resolve(fs.font_size, definite_h) {
-                        b.max(0.0)
+                        bb_content(b, item.pad_v + 2.0 * item.border, fs.box_sizing_border)
+                            .max(0.0)
                     } else if let Some(h) = fs.height.resolve(fs.font_size, definite_h) {
-                        h.max(0.0)
+                        bb_content(h, item.pad_v + 2.0 * item.border, fs.box_sizing_border)
+                            .max(0.0)
                     } else {
                         let snap = self.abs_snapshot();
                         let mut fs2 = fs.clone();
-                        fs2.width = Length::Px(widths[idx]);
+                        fs2.width = Length::Px(bb_value(widths[idx], item.pad_h + 2.0 * item.border, fs.box_sizing_border));
                         let probe = self.layout_block(
                             *n,
                             &fs2,
@@ -2355,13 +2419,13 @@ impl<'a> Ctx<'a> {
                 let bx = match (&item.node, &item.style) {
                     (Some(nd), Some(fs)) => {
                         let mut fs = fs.clone();
-                        fs.width = Length::Px(widths[idx]);
+                        fs.width = Length::Px(bb_value(widths[idx], item.pad_h + 2.0 * item.border, fs.box_sizing_border));
                         // Override the height when flexing (or a
                         // definite flex-basis) changed the main size
                         // away from the resolved height property.
-                        let resolved_h = fs.height.resolve(fs.font_size, definite_h);
+                        let resolved_h = fs.height.resolve(fs.font_size, definite_h).map(|h| bb_content(h, item.pad_v + 2.0 * item.border, fs.box_sizing_border));
                         if resolved_h != Some(item.base) {
-                            fs.height = Length::Px(item.base.max(0.0));
+                            fs.height = Length::Px(bb_value(item.base.max(0.0), item.pad_v + 2.0 * item.border, fs.box_sizing_border));
                         }
                         self.layout_block(
                             *nd,
@@ -2813,7 +2877,7 @@ impl<'a> Ctx<'a> {
             it.width = match (&it.node, &it.style) {
                 (Some(_), Some(fs)) => {
                     if let Some(w) = fs.width.resolve(fs.font_size, Some(content_w)) {
-                        w.max(0.0)
+                        bb_content(w, it.pad_h + 2.0 * it.border, fs.box_sizing_border).max(0.0)
                     } else if eff(it.justify_self, style.justify_items) == AlignItems::Stretch {
                         (cell_w(it) - it.ml - it.mr - it.pad_h - 2.0 * it.border).max(0.0)
                     } else {
@@ -2868,11 +2932,11 @@ impl<'a> Ctx<'a> {
             let oh = match (&it.node, &it.style) {
                 (Some(n), Some(fs)) => {
                     if let Some(h) = fs.height.resolve(fs.font_size, definite_h) {
-                        it.mt + it.mb + it.pad_v + 2.0 * it.border + h.max(0.0)
+                        it.mt + it.mb + it.pad_v + 2.0 * it.border + bb_content(h, it.pad_v + 2.0 * it.border, fs.box_sizing_border).max(0.0)
                     } else {
                         let snap = self.abs_snapshot();
                         let mut fs2 = fs.clone();
-                        fs2.width = Length::Px(it.width);
+                        fs2.width = Length::Px(bb_value(it.width, it.pad_h + 2.0 * it.border, fs.box_sizing_border));
                         let probe = self.layout_block(
                             *n,
                             &fs2,
@@ -2986,7 +3050,7 @@ impl<'a> Ctx<'a> {
             let mut bx = match (&it.node, &it.style) {
                 (Some(n), Some(fs)) => {
                     let mut fs = fs.clone();
-                    fs.width = Length::Px(it.width);
+                    fs.width = Length::Px(bb_value(it.width, it.pad_h + 2.0 * it.border, fs.box_sizing_border));
                     self.layout_block(
                         *n,
                         &fs,
@@ -3284,7 +3348,7 @@ impl<'a> Ctx<'a> {
             }
             let avail_top = (content_w - l_inset - r_inset).max(0.0);
             let shrink = (pref - extras - ml - mr).clamp(0.0, avail_top);
-            fs.width = Length::Px(shrink);
+            fs.width = Length::Px(bb_value(shrink, extras, fs.box_sizing_border));
         }
         let mt = fs.margin[0].resolve(font, Some(content_w)).unwrap_or(0.0);
         let mb = fs.margin[2].resolve(font, Some(content_w)).unwrap_or(0.0);
@@ -3727,7 +3791,7 @@ impl<'a> Ctx<'a> {
                         let mr = fs.margin[1].resolve(fs.font_size, Some(cb_width)).unwrap_or(0.0);
                         let shrink =
                             (pref - extras - ml - mr).clamp(0.0, cb_width.max(0.0));
-                        fs.width = Length::Px(shrink);
+                        fs.width = Length::Px(bb_value(shrink, extras, fs.box_sizing_border));
                     }
                     let bx = self.layout_block(node, &fs, 0.0, cb_width, 0.0, false, &[], cb_height);
                     let margin = bx.margin;
@@ -5595,6 +5659,59 @@ mod tests {
             ),
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn box_sizing_border_box() {
+        // Border-box: width includes padding+border.
+        let (doc, root) = lay(
+            "<div style=\"box-sizing: border-box; width: 200px; padding: 10px; border-width: 5px; background: #ff0000\">x</div>",
+            800.0,
+        );
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.width, 200.0), "bb width {}", d.rect.width);
+        // Content-box control: 200 + 20 padding + 10 border.
+        let (doc, root) = lay(
+            "<div style=\"width: 200px; padding: 10px; border-width: 5px; background: #ff0000\">x</div>",
+            800.0,
+        );
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.width, 230.0), "cb width {}", d.rect.width);
+
+        // Border-box height; a 50% child resolves against the
+        // content height (100 - 20 - 10 = 70 -> 35).
+        let (doc, root) = lay(
+            "<div style=\"box-sizing: border-box; height: 100px; padding: 10px; border-width: 5px\"><div style=\"height: 50%; background: #00ff00\"></div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.height, 100.0), "bb height {}", divs[0].rect.height);
+        assert!(close(divs[1].rect.height, 35.0), "pct child height {}", divs[1].rect.height);
+
+        // min-height in border-box space.
+        let (doc, root) = lay(
+            "<div style=\"box-sizing: border-box; min-height: 80px; padding: 10px; border-width: 5px\"></div>",
+            800.0,
+        );
+        let d = named(&doc, &root, "div")[0];
+        assert!(close(d.rect.height, 80.0), "bb min-height {}", d.rect.height);
+
+        // Flex items: border-box width is the basis size.
+        let (doc, root) = lay(
+            "<div style=\"display: flex\"><div style=\"box-sizing: border-box; width: 100px; padding: 10px; border-width: 5px; background: #ff0000\">a</div><div style=\"width: 50px\">b</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.width, 100.0), "flex bb item width {}", divs[1].rect.width);
+        assert!(close(divs[2].rect.x, 108.0), "flex second item x {}", divs[2].rect.x);
+
+        // Grid items: specified border-box width stays 60.
+        let (doc, root) = lay(
+            "<div style=\"display: grid; grid-template-columns: 100px 100px\"><div style=\"box-sizing: border-box; width: 60px; padding: 10px; background: #ff0000\">a</div><div>b</div></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[1].rect.width, 60.0), "grid bb item width {}", divs[1].rect.width);
     }
 
     #[test]

@@ -221,6 +221,8 @@ pub struct ComputedStyle {
     pub visibility_hidden: bool,
     pub list_style_type: ListStyleType,
     pub list_item: bool,
+    /// `box-sizing: border-box` (not inherited).
+    pub box_sizing_border: bool,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -280,6 +282,7 @@ impl ComputedStyle {
             visibility_hidden: false,
             list_style_type: ListStyleType::Disc,
             list_item: false,
+            box_sizing_border: false,
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -357,6 +360,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         visibility_hidden: parent.visibility_hidden,
         list_style_type: parent.list_style_type,
         list_item: false,
+        box_sizing_border: false,
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -1586,6 +1590,13 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     style.list_style_type = t;
                     break;
                 }
+            }
+        }
+        "box-sizing" => {
+            match value.trim().to_ascii_lowercase().as_str() {
+                "border-box" => style.box_sizing_border = true,
+                "content-box" => style.box_sizing_border = false,
+                _ => {}
             }
         }
         "overflow" | "overflow-x" | "overflow-y" => {
