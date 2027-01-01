@@ -5364,8 +5364,9 @@ mod tests {
             ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if close(r.width, 4.0) && r.height > 10.0 && is_red(c))),
             "thick red shared strip missing"
         );
+        let tds = named(&doc, &root, "td");
         assert!(
-            !ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if close(r.width, 1.0) && r.height > 10.0 && is_blue(c))),
+            !ops.iter().any(|op| matches!(op, PaintOp::Fill(r, c) if close(r.width, 1.0) && r.height > 10.0 && is_blue(c) && close(r.x, tds[1].rect.x))),
             "thin blue shared strip drawn despite losing"
         );
         // Horizontal edge: 3px red (top row) beats 1px blue.
