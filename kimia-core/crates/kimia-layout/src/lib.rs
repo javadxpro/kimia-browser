@@ -5747,6 +5747,36 @@ mod tests {
     }
 
     #[test]
+    fn math_functions_min_max_clamp() {
+        // min picks the smaller resolved value.
+        let (doc, root) = lay(
+            "<div style=\"width:min(50%, 80px);height:10px\"></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        // 50% of body content (784) = 392 -> min is 80.
+        assert!(close(divs[0].rect.width, 80.0), "min: {:?}", divs[0].rect);
+        // max picks the larger: max(10px, 2em=32) = 32.
+        let (doc, root) = lay("<div style=\"width:max(10px, 2em);height:10px\"></div>", 800.0);
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.width, 32.0), "max: {:?}", divs[0].rect);
+        // clamp(20px, 50%, 100px) at 50% of 784 = 392 -> capped 100.
+        let (doc, root) = lay(
+            "<div style=\"width:clamp(20px, 50%, 100px);height:10px\"></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.width, 100.0), "clamp hi: {:?}", divs[0].rect);
+        // clamp floor: mid 5% of 784 = 39.2 within [40, 100] -> 40.
+        let (doc, root) = lay(
+            "<div style=\"width:clamp(40px, 5%, 100px);height:10px\"></div>",
+            800.0,
+        );
+        let divs = named(&doc, &root, "div");
+        assert!(close(divs[0].rect.width, 40.0), "clamp lo: {:?}", divs[0].rect);
+    }
+
+    #[test]
     fn percent_height_against_definite_parent() {
         let (doc, root) = lay(
             "<div style=\"height: 100px\"><div style=\"height: 50%\">x</div></div>",

@@ -108,6 +108,12 @@ pub enum Length {
     Percent(f64),
     /// A `calc()` expression, kept symbolic until resolution.
     Calc(CalcVal),
+    /// `min(...)` over calc values.
+    Min(Vec<CalcVal>),
+    /// `max(...)` over calc values.
+    Max(Vec<CalcVal>),
+    /// `clamp(lo, mid, hi)`.
+    Clamp(CalcVal, CalcVal, CalcVal),
     Auto,
 }
 
@@ -121,6 +127,20 @@ impl Length {
             Length::Em(v) => Some(v * font_size),
             Length::Percent(v) => percent_base.map(|base| v / 100.0 * base),
             Length::Calc(v) => v.resolve(font_size, percent_base),
+            Length::Min(vs) => vs
+                .iter()
+                .filter_map(|v| v.resolve(font_size, percent_base))
+                .reduce(f64::min),
+            Length::Max(vs) => vs
+                .iter()
+                .filter_map(|v| v.resolve(font_size, percent_base))
+                .reduce(f64::max),
+            Length::Clamp(lo, mid, hi) => {
+                let lo = lo.resolve(font_size, percent_base)?;
+                let mid = mid.resolve(font_size, percent_base)?;
+                let hi = hi.resolve(font_size, percent_base)?;
+                Some(mid.max(lo).min(hi))
+            }
             Length::Auto => None,
         }
     }
@@ -1823,19 +1843,71 @@ impl CalcParser {
     }
 }
 
+/// Parses the argument list of a `min(`/`max(`/`clamp(`
+/// function: comma-separated calc expressions up to the
+/// closing paren. The parser sits just past the opening.
+fn parse_math_args(parser: &mut CalcParser) -> Option<Vec<CalcVal>> {
+    let mut args = Vec::new();
+    loop {
+        parser.skip_ws();
+        args.push(parser.parse_expr()?);
+        parser.skip_ws();
+        match parser.peek() {
+            Some(',') => {
+                parser.pos += 1;
+            }
+            Some(')') => {
+                parser.pos += 1;
+                return Some(args);
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn parse_length(value: &str) -> Option<Length> {
     let trimmed = value.trim();
-    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("calc(") {
+    let lower_head: String = trimmed.chars().take(6).collect::<String>().to_ascii_lowercase();
+    if lower_head.starts_with("calc(")
+        || lower_head.starts_with("min(")
+        || lower_head.starts_with("max(")
+        || lower_head.starts_with("clamp(")
+    {
         let mut parser = CalcParser {
             cs: trimmed.chars().collect(),
             pos: 0,
         };
-        let val = parser.parse_factor()?;
+        let head_len = lower_head.find('(').unwrap() + 1;
+        let func = lower_head[..head_len].to_string();
+        parser.pos = head_len;
+        let out = if func == "calc(" {
+            let v = parser.parse_expr()?;
+            parser.skip_ws();
+            if parser.peek() != Some(')') {
+                return None;
+            }
+            parser.pos += 1;
+            Length::Calc(v)
+        } else {
+            let args = parse_math_args(&mut parser)?;
+            match func.as_str() {
+                "min(" => Length::Min(args),
+                "max(" => Length::Max(args),
+                "clamp(" => {
+                    if args.len() != 3 {
+                        return None;
+                    }
+                    let mut it = args.into_iter();
+                    Length::Clamp(it.next()?, it.next()?, it.next()?)
+                }
+                _ => return None,
+            }
+        };
         parser.skip_ws();
         if parser.pos != parser.cs.len() {
             return None;
         }
-        return Some(Length::Calc(val));
+        return Some(out);
     }
     let v = trimmed.to_ascii_lowercase();
     if v == "auto" {
