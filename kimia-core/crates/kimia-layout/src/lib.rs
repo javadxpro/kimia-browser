@@ -45,7 +45,7 @@ pub use style::{
     AlignItems, ClearSide, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
     FloatSide, JustifyContent, Length, ListStyleType, OverflowWrap, Position, PseudoElt,
     TextAlign,
-    BoxShadow, TextOverflow, TextShadow, TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
+    BoxShadow, Gradient, TextOverflow, TextShadow, TextTransform, TrackSize, VerticalAlign, WhiteSpace, WordBreak,
 };
 
 use kimia_dom::{Document, NodeId, NodeKind};
@@ -127,6 +127,8 @@ pub struct LayoutBox {
     pub image_fit: u8,
     /// `background-size` code for `background_image` paint.
     pub background_fit: u8,
+    /// `linear-gradient` background, if any.
+    pub background_gradient: Option<Gradient>,
     /// `background-image` URL as written (host resolves
     /// and decodes; stretched to the border box).
     pub background_image: Option<String>,
@@ -197,6 +199,9 @@ pub enum PaintOp {
     Fill(Rect, Color),
     /// Rounded-rect fill (border radius; rx == ry).
     RoundFill(Rect, f64, Color),
+    /// Linear gradient fill: rect, CSS angle degrees,
+    /// stops (position 0..1, color).
+    LinearGradient(Rect, f64, Vec<(f64, Color)>),
     /// Rounded-rect border stroke (border box, radius,
     /// stroke width). Emitted instead of the four strips
     /// when radius > 0 and no edges are suppressed.
@@ -363,6 +368,15 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
     }
     if let Some(bg) = b.background {
         fill_rect(ops, b.rect, tint(bg));
+    }
+    if let Some(g) = &b.background_gradient {
+        let stops: Vec<(f64, Color)> =
+            g.stops.iter().map(|(p, c)| (*p, tint(*c))).collect();
+        ops.push(PaintOp::LinearGradient(
+            shifted(b.rect, dx, dy),
+            g.angle_deg,
+            stops,
+        ));
     }
     if let Some(img_url) = &b.background_image {
         // background-image over the background color,
@@ -1671,6 +1685,7 @@ impl<'a> Ctx<'a> {
             outline_width: style.outline_width,
             outline_offset: style.outline_offset,
             outline_color: style.outline_color,
+            background_gradient: style.background_gradient.clone(),
             background_image: style.background_image.clone(),
             image_fit: style.object_fit,
             background_fit: style.background_fit,
@@ -1788,6 +1803,7 @@ impl<'a> Ctx<'a> {
                     font_italic: false,
                     background_image: None,
                     image_fit: 0,
+                    background_gradient: None,
                     background_fit: 0,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
@@ -2728,6 +2744,7 @@ impl<'a> Ctx<'a> {
                                 font_italic: false,
                                 background_image: None,
                                 image_fit: 0,
+                                background_gradient: None,
                                 background_fit: 0,
                                 border_radius: Length::Px(0.0),
                                 outline_width: 0.0,
@@ -3114,6 +3131,7 @@ impl<'a> Ctx<'a> {
                             font_italic: false,
                             background_image: None,
                             image_fit: 0,
+                            background_gradient: None,
                             background_fit: 0,
                             border_radius: Length::Px(0.0),
                             outline_width: 0.0,
@@ -3768,6 +3786,7 @@ impl<'a> Ctx<'a> {
                         font_italic: false,
                         background_image: None,
                         image_fit: 0,
+                        background_gradient: None,
                         background_fit: 0,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
@@ -5107,6 +5126,7 @@ fn emit_line(
                         image: None,
                         background_image: None,
                         image_fit: 0,
+                        background_gradient: None,
                         background_fit: 0,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
@@ -5165,6 +5185,7 @@ fn emit_line(
                         image_fit: *image_fit,
                         font_weight: *font_weight,
                         font_italic: *font_italic,
+                        background_gradient: None,
                         background_image: None,
                         background_fit: 0,
                         border_radius: Length::Px(0.0),
@@ -5243,6 +5264,7 @@ fn emit_line(
                     font_italic: false,
                     background_image: None,
                     image_fit: 0,
+                    background_gradient: None,
                     background_fit: 0,
                     border_radius: Length::Px(0.0),
                     outline_width: 0.0,
@@ -6450,7 +6472,13 @@ mod tests {
         assert!(imgs("<div style=\"background:url(\'hero.jpg\') no-repeat;width:10px;height:10px\"></div>").contains(&"hero.jpg".to_string()), "shorthand quoted");
         assert!(imgs("<div style=\"background:#ff0000 url(x.png);width:10px;height:10px\"></div>").contains(&"x.png".to_string()), "shorthand color+url");
         assert!(imgs("<div style=\"background-image:none;width:10px;height:10px\"></div>").is_empty(), "none");
-        assert!(imgs("<div style=\"background-image:linear-gradient(red,blue);width:10px;height:10px\"></div>").is_empty(), "gradient not modeled");
+        // Gradients paint as LinearGradient, not Image.
+        let os = {
+            let (_, root) = lay("<div style=\"background-image:linear-gradient(red,blue);width:10px;height:10px\"></div>", 800.0);
+            paint(&root)
+        };
+        assert!(os.iter().any(|o| matches!(o, PaintOp::LinearGradient(..))), "gradient op: {os:?}");
+        assert!(!os.iter().any(|o| matches!(o, PaintOp::Image(..))), "no image op: {os:?}");
         // background-size cover reaches the op.
         let (_, root) = lay("<div style=\"background-image:url(bg.png);background-size:cover;width:10px;height:10px\"></div>", 800.0);
         let os = paint(&root);
@@ -6465,6 +6493,30 @@ mod tests {
             os.iter().any(|o| matches!(o, PaintOp::Image(_, _, 2))),
             "object-fit cover: {os:?}"
         );
+        // Linear-gradient parsing: direction + stops.
+        let grads = |html: &str| -> Option<(f64, Vec<(f64, u8, u8, u8)>)> {
+            let (_, root) = lay(html, 800.0);
+            paint(&root).iter().find_map(|op| match op {
+                PaintOp::LinearGradient(_, a, stops) => Some((
+                    *a,
+                    stops.iter().map(|(p, c)| (*p, c.r, c.g, c.b)).collect(),
+                )),
+                _ => None,
+            })
+        };
+        // Default is to bottom (180), stops spread 0..1.
+        let (a, stops) = grads("<div style=\"background:linear-gradient(red,green,blue);width:10px;height:10px\"></div>").unwrap();
+        assert!(close(a, 180.0), "default angle {a}");
+        assert_eq!(stops.len(), 3);
+        assert!(close(stops[0].0, 0.0) && close(stops[1].0, 0.5) && close(stops[2].0, 1.0), "spread: {stops:?}");
+        assert_eq!((stops[0].1, stops[0].2, stops[0].3), (255, 0, 0), "red first");
+        // Explicit direction and positions.
+        let (a, stops) = grads("<div style=\"background:linear-gradient(to right,#000 20%,#fff 80%);width:10px;height:10px\"></div>").unwrap();
+        assert!(close(a, 90.0), "to right {a}");
+        assert!(close(stops[0].0, 0.2) && close(stops[1].0, 0.8), "positions: {stops:?}");
+        // Degree angle.
+        let (a, _) = grads("<div style=\"background:linear-gradient(45deg,#000,#fff);width:10px;height:10px\"></div>").unwrap();
+        assert!(close(a, 45.0), "45deg {a}");
         // Video poster paints as an image slot.
         let os = {
             let (_, root) = lay("<video poster=\"thumb.jpg\" width=\"320\" height=\"180\"></video>", 800.0);

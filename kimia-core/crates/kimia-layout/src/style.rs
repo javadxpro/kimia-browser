@@ -464,6 +464,8 @@ pub struct ComputedStyle {
     /// `background-size` coded: 0 fill (auto/lengths),
     /// 1 contain, 2 cover (not inherited).
     pub background_fit: u8,
+    /// `linear-gradient(...)` background (not inherited).
+    pub background_gradient: Option<Gradient>,
     /// `background-image: url(...)` value as written
     /// (not inherited; stretched to the border box).
     /// Gradient values are not modeled.
@@ -556,6 +558,7 @@ impl ComputedStyle {
             background: None,
             background_image: None,
             object_fit: 0,
+            background_gradient: None,
             background_fit: 0,
             white_space: WhiteSpace::Normal,
             flex_direction: FlexDirection::Row,
@@ -677,6 +680,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         background: None,
         background_image: None,
         object_fit: 0,
+        background_gradient: None,
         background_fit: 0,
         white_space: parent.white_space,
         flex_direction: FlexDirection::Row,
@@ -2067,6 +2071,142 @@ fn parse_url_value(value: &str) -> Option<String> {
     }
 }
 
+/// A parsed `linear-gradient()`: CSS angle in degrees
+/// (0 = to top, 90 = to right) and color stops with
+/// positions as fractions (0..1 along the gradient line).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    pub angle_deg: f64,
+    pub stops: Vec<(f64, Color)>,
+}
+
+fn parse_gradient_angle(part: &str) -> Option<f64> {
+    let v = part.trim().to_ascii_lowercase();
+    if let Some(rest) = v.strip_prefix("to ") {
+        let mut angle: Option<f64> = None;
+        for w in rest.split_whitespace() {
+            let a = match w {
+                "top" => 0.0,
+                "right" => 90.0,
+                "bottom" => 180.0,
+                "left" => 270.0,
+                _ => continue,
+            };
+            angle = Some(match angle {
+                None => a,
+                // Corner: average of the two sides.
+                Some(prev) => {
+                    let mut d = (a - prev).abs();
+                    if d > 180.0 {
+                        d = 360.0 - d;
+                    }
+                    if (a - prev).abs() > 180.0 {
+                        // Wrap across 0 (e.g. left+top).
+                        ((prev + a + 360.0) / 2.0) % 360.0
+                    } else {
+                        (prev + a) / 2.0
+                    }
+                }
+            });
+        }
+        return angle;
+    }
+    for (suffix, factor) in [("deg", 1.0), ("rad", 57.29577951308232), ("grad", 0.9), ("turn", 360.0)] {
+        if let Some(num) = v.strip_suffix(suffix) {
+            if let Ok(n) = num.trim().parse::<f64>() {
+                return Some(((n * factor) % 360.0 + 360.0) % 360.0);
+            }
+        }
+    }
+    None
+}
+
+/// Parses a `linear-gradient(...)` value. Pixel stop
+/// positions are treated as unspecified (percentages of
+/// the gradient line are modeled).
+fn parse_linear_gradient(value: &str) -> Option<Gradient> {
+    let v = value.trim();
+    let lower = v.to_ascii_lowercase();
+    let start = lower.find("linear-gradient(")? + "linear-gradient(".len();
+    if !v[start..].trim_end().ends_with(')') {
+        return None;
+    }
+    let inner = &v[start..v.len() - 1];
+    let parts = split_top_level_commas(inner);
+    let mut angle = 180.0f64; // to bottom
+    let mut stop_parts: Vec<&str> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i == 0 {
+            if let Some(a) = parse_gradient_angle(part) {
+                angle = a;
+                continue;
+            }
+        }
+        stop_parts.push(part);
+    }
+    if stop_parts.len() < 2 {
+        return None;
+    }
+    let mut raw: Vec<(Option<f64>, Color)> = Vec::new();
+    for part in &stop_parts {
+        let text = part.trim();
+        // Trailing position token?
+        let (color_str, pos) = match text.rsplit_once(char::is_whitespace) {
+            Some((head, last)) if last.ends_with('%') => {
+                match last[..last.len() - 1].parse::<f64>() {
+                    Ok(n) => (head.trim(), Some(n / 100.0)),
+                    Err(_) => (text, None),
+                }
+            }
+            Some((head, last)) => {
+                // Length positions are not modeled but
+                // must not poison the color parse.
+                if parse_length(last).is_some() {
+                    (head.trim(), None)
+                } else {
+                    (text, None)
+                }
+            }
+            None => (text, None),
+        };
+        let color = parse_color(color_str)?;
+        raw.push((pos, color));
+    }
+    // Resolve unspecified positions: ends default to
+    // 0/1, interior runs spread evenly.
+    let n = raw.len();
+    let mut pos: Vec<f64> = raw.iter().map(|(p, _)| p.unwrap_or(f64::NAN)).collect();
+    if pos[0].is_nan() {
+        pos[0] = 0.0;
+    }
+    if pos[n - 1].is_nan() {
+        pos[n - 1] = 1.0;
+    }
+    let mut i = 1;
+    while i < n {
+        if pos[i].is_nan() {
+            let mut j = i;
+            while pos[j].is_nan() {
+                j += 1;
+            }
+            let (a, b) = (pos[i - 1], pos[j]);
+            let span = (j - (i - 1)) as f64;
+            for k in i..j {
+                pos[k] = a + (b - a) * ((k - (i - 1)) as f64 / span);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    let stops = raw
+        .into_iter()
+        .zip(pos)
+        .map(|((_, c), p)| (p.clamp(0.0, 1.0), c))
+        .collect();
+    Some(Gradient { angle_deg: angle, stops })
+}
+
 fn parse_color(value: &str) -> Option<Color> {
     let v = value.trim().to_ascii_lowercase();
     let named: Option<Color> = match v.as_str() {
@@ -2674,12 +2814,24 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
             };
         }
         "background-image" => {
-            style.background_image = parse_url_value(value);
+            if let Some(g) = parse_linear_gradient(value) {
+                style.background_gradient = Some(g);
+                style.background_image = None;
+            } else {
+                style.background_image = parse_url_value(value);
+                style.background_gradient = None;
+            }
         }
         "background" => {
             // Shorthand: take the first color token and
             // any url(...) image.
-            style.background_image = parse_url_value(value);
+            if let Some(g) = parse_linear_gradient(value) {
+                style.background_gradient = Some(g);
+                style.background_image = None;
+            } else {
+                style.background_image = parse_url_value(value);
+                style.background_gradient = None;
+            }
             style.background_fit = 0;
             for token in value.split_whitespace() {
                 if let Some(c) = parse_color(token) {

@@ -120,6 +120,22 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                     r.x, r.y, r.width, r.height, rad, w, c.r, c.g, c.b, c.a
                 );
             }
+            kimia_layout::PaintOp::LinearGradient(r, angle, stops) => {
+                let mut line = format!(
+                    "D {:.2} {:.2} {:.2} {:.2} {:.2} {}",
+                    r.x, r.y, r.width, r.height, angle,
+                    stops.len()
+                );
+                for (pos, c) in stops {
+                    let _ = write!(
+                        line,
+                        " {:.2} {:02X}{:02X}{:02X}{:02X}",
+                        pos, c.r, c.g, c.b, c.a
+                    );
+                }
+                out.push_str(&line);
+                out.push('\n');
+            }
             kimia_layout::PaintOp::Text {
                 rect,
                 text,
