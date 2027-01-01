@@ -98,6 +98,28 @@ impl CalcVal {
     }
 }
 
+/// Up to four calc values (for `min()`/`max()`); keeps
+/// `Length` Copy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalcList {
+    pub len: u8,
+    pub vals: [CalcVal; 4],
+}
+
+impl CalcList {
+    fn from_slice(v: &[CalcVal]) -> Option<CalcList> {
+        if v.is_empty() || v.len() > 4 {
+            return None;
+        }
+        let mut vals = [CalcVal { px: 0.0, em: 0.0, pct: 0.0, num: 0.0 }; 4];
+        vals[..v.len()].copy_from_slice(v);
+        Some(CalcList { len: v.len() as u8, vals })
+    }
+    fn as_slice(&self) -> &[CalcVal] {
+        &self.vals[..self.len as usize]
+    }
+}
+
 /// A CSS length before resolution against font size / percentages.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
@@ -108,10 +130,10 @@ pub enum Length {
     Percent(f64),
     /// A `calc()` expression, kept symbolic until resolution.
     Calc(CalcVal),
-    /// `min(...)` over calc values.
-    Min(Vec<CalcVal>),
-    /// `max(...)` over calc values.
-    Max(Vec<CalcVal>),
+    /// `min(...)` over calc values (at most 4 arguments).
+    Min(CalcList),
+    /// `max(...)` over calc values (at most 4 arguments).
+    Max(CalcList),
     /// `clamp(lo, mid, hi)`.
     Clamp(CalcVal, CalcVal, CalcVal),
     Auto,
@@ -128,10 +150,12 @@ impl Length {
             Length::Percent(v) => percent_base.map(|base| v / 100.0 * base),
             Length::Calc(v) => v.resolve(font_size, percent_base),
             Length::Min(vs) => vs
+                .as_slice()
                 .iter()
                 .filter_map(|v| v.resolve(font_size, percent_base))
                 .reduce(f64::min),
             Length::Max(vs) => vs
+                .as_slice()
                 .iter()
                 .filter_map(|v| v.resolve(font_size, percent_base))
                 .reduce(f64::max),
@@ -1891,8 +1915,8 @@ fn parse_length(value: &str) -> Option<Length> {
         } else {
             let args = parse_math_args(&mut parser)?;
             match func.as_str() {
-                "min(" => Length::Min(args),
-                "max(" => Length::Max(args),
+                "min(" => Length::Min(CalcList::from_slice(&args)?),
+                "max(" => Length::Max(CalcList::from_slice(&args)?),
                 "clamp(" => {
                     if args.len() != 3 {
                         return None;
