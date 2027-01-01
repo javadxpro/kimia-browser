@@ -2156,6 +2156,16 @@ impl<'a> Ctx<'a> {
                 ]
             },
         };
+        // <col>/<colgroup> width specs (resolved later
+        // against the containing block width).
+        let mut col_specs: Vec<Option<Length>> = Vec::new();
+        let span_attr = |ctx: &Ctx, n: NodeId| -> usize {
+            ctx.doc
+                .get_attribute(n, "span")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(1)
+        };
         for child in self.doc.node(node).children.clone() {
             if self.doc.element_name(child).is_none() {
                 continue;
@@ -2163,6 +2173,50 @@ impl<'a> Ctx<'a> {
             let cs = self.style_of(child, style);
             if cs.display == Display::None {
                 continue;
+            }
+            match self.tag_of(child) {
+                "col" => {
+                    let w = match cs.width {
+                        Length::Auto => None,
+                        other => Some(other),
+                    };
+                    for _ in 0..span_attr(self, child) {
+                        col_specs.push(w);
+                    }
+                    continue;
+                }
+                "colgroup" => {
+                    let group_w = match cs.width {
+                        Length::Auto => None,
+                        other => Some(other),
+                    };
+                    let cols: Vec<NodeId> = self
+                        .doc
+                        .node(child)
+                        .children
+                        .iter()
+                        .copied()
+                        .filter(|c| self.tag_of(*c) == "col")
+                        .collect();
+                    if cols.is_empty() {
+                        for _ in 0..span_attr(self, child) {
+                            col_specs.push(group_w);
+                        }
+                    } else {
+                        for col in cols {
+                            let ccs = self.style_of(col, &cs);
+                            let w = match ccs.width {
+                                Length::Auto => group_w,
+                                other => Some(other),
+                            };
+                            for _ in 0..span_attr(self, col) {
+                                col_specs.push(w);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
             }
             if self.tag_of(child) == "caption" {
                 if grid.caption.is_none() {
@@ -2232,6 +2286,18 @@ impl<'a> Ctx<'a> {
                     for j in cell.col..(cell.col + cell.span).min(ncols) {
                         prefs[j] = prefs[j].max(per);
                     }
+                }
+            }
+        }
+        // Specified <col> widths act as minima over the
+        // content-based preferences.
+        for (idx, spec) in col_specs.iter().enumerate() {
+            if idx < ncols {
+                if let Some(w) = spec
+                    .and_then(|l| l.resolve(style.font_size, Some(cb_width)))
+                    .filter(|w| *w > 0.0)
+                {
+                    prefs[idx] = prefs[idx].max(w);
                 }
             }
         }
@@ -6081,6 +6147,30 @@ mod tests {
         // Two text lines (38.4) + cell padding (2) = 40.4 for both.
         assert!(close(tds[0].rect.height, 40.4), "td0 h {}", tds[0].rect.height);
         assert!(close(tds[1].rect.height, 40.4), "td1 h {}", tds[1].rect.height);
+    }
+
+    #[test]
+    fn table_col_widths() {
+        let cells = |html: &str| -> Vec<Rect> {
+            let (doc, root) = lay(html, 800.0);
+            let tds = named(&doc, &root, "td");
+            tds.iter().map(|b| b.rect).collect()
+        };
+        // <col style width=200px> widens column 1.
+        let rs = cells("<table><col style=\"width:200px\"><tr><td>a</td><td>bb</td></tr></table>");
+        assert_eq!(rs.len(), 2);
+        assert!(close(rs[0].width, 200.0), "col width: {:?}", rs[0]);
+        assert!(rs[1].x >= rs[0].x + 200.0, "second after col: {:?}", rs[1]);
+        // colgroup with span=2 applies to both columns.
+        let rs = cells("<table><colgroup span=\"2\" style=\"width:150px\"></colgroup><tr><td>a</td><td>b</td><td>c</td></tr></table>");
+        assert!(close(rs[0].width, 150.0), "group col1: {:?}", rs[0]);
+        assert!(close(rs[1].width, 150.0), "group col2: {:?}", rs[1]);
+        // Explicit <col> children inside a colgroup.
+        let rs = cells("<table><colgroup><col style=\"width:120px\"><col></colgroup><tr><td>a</td><td>b</td></tr></table>");
+        assert!(close(rs[0].width, 120.0), "child col: {:?}", rs[0]);
+        // No col elements: content widths as before (small).
+        let rs = cells("<table><tr><td>a</td><td>b</td></tr></table>");
+        assert!(rs[0].width < 100.0, "auto narrow: {:?}", rs[0]);
     }
 
     #[test]
