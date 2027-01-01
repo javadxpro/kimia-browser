@@ -235,6 +235,7 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     pub letter_spacing: Length,
     pub word_spacing: Length,
+    pub text_indent: Length,
     pub overflow_hidden: bool,
     pub clear: ClearSide,
     pub position: Position,
@@ -298,6 +299,7 @@ impl ComputedStyle {
             text_transform: TextTransform::None,
             letter_spacing: Length::Auto,
             word_spacing: Length::Auto,
+            text_indent: Length::Auto,
             overflow_hidden: false,
             clear: ClearSide::None,
             position: Position::Static,
@@ -395,6 +397,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         text_transform: parent.text_transform,
         letter_spacing: parent.letter_spacing,
         word_spacing: parent.word_spacing,
+        text_indent: parent.text_indent,
         overflow_hidden: false,
         color: parent.color,
         background: None,
@@ -1624,6 +1627,11 @@ fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &s
                     style.list_style_type = t;
                     break;
                 }
+            }
+        }
+        "text-indent" => {
+            if let Some(l) = parse_length(value) {
+                style.text_indent = l;
             }
         }
         "text-transform" => {
