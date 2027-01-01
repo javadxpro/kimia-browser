@@ -6651,6 +6651,21 @@ mod tests {
     }
 
     #[test]
+    fn legend_is_block_level() {
+        let (doc, root) = lay(
+            "<fieldset><legend>legtext</legend></fieldset>",
+            800.0,
+        );
+        let legends = named(&doc, &root, "legend");
+        assert_eq!(legends.len(), 1);
+        assert!(
+            legends[0].rect.width > 600.0,
+            "legend fills the fieldset content width: {}",
+            legends[0].rect.width
+        );
+    }
+
+    #[test]
     fn stylesheet_specificity_and_order() {
         let (doc, root) = lay(
             "<style>div{width:100px} .w{width:200px} #i{width:300px}</style><div class=\"w\" id=\"i\">x</div><div class=\"w\">y</div>",

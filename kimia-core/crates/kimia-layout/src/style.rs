@@ -773,6 +773,7 @@ fn ua_style(tag: &str, parent: &ComputedStyle) -> ComputedStyle {
         "html" | "body" | "address" | "article" | "aside" | "blockquote" | "div" | "dl"
         | "dt" | "dd" | "fieldset" | "figure" | "figcaption" | "footer" | "form" | "header"
         | "hr" | "li" | "main" | "nav" | "ol" | "p" | "pre" | "section" | "ul" | "caption"
+        | "legend"
         | "details" | "summary"
         | "hgroup" | "menu" | "center" | "listing" | "h1" | "h2" | "h3" | "h4" | "h5"
         | "h6" => {
