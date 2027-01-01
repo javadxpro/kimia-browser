@@ -111,6 +111,10 @@ pub struct LayoutBox {
     /// Opacity of this box's group; paint multiplies it down
     /// the tree (approximation of spec group opacity).
     pub opacity: f64,
+    /// Link target when this fragment is (part of) an
+    /// `<a href>` (inline content only); paint emits a
+    /// clickable-area op for it.
+    pub link: Option<String>,
     /// Visual offset from `transform: translate(...)`:
     /// layout is unaffected; paint shifts this box's whole
     /// subtree by it (accumulated down the tree).
@@ -171,6 +175,9 @@ pub enum PaintOp {
         color: Color,
         font_size: f64,
     },
+    /// Clickable area of a link (metadata for the host view;
+    /// not itself painted).
+    Link(Rect, String),
 }
 
 /// Lays out a document at the given viewport width and returns the
@@ -274,26 +281,29 @@ fn paint_into(b: &LayoutBox, ops: &mut Vec<PaintOp>, alpha: f64, dx: f64, dy: f6
             ));
         }
     }
-    if b.kind == BoxKind::Text || (b.kind == BoxKind::Atomic && b.text.is_some()) {
+    if b.kind == BoxKind::Text || b.kind == BoxKind::Atomic {
+        // Atomic placeholder text (img alt) sits inside the
+        // border box.
+        let trect = if b.kind == BoxKind::Atomic {
+            Rect {
+                x: b.rect.x + bw,
+                y: b.rect.y + bw,
+                width: (b.rect.width - 2.0 * bw).max(0.0),
+                height: (b.rect.height - 2.0 * bw).max(0.0),
+            }
+        } else {
+            b.rect
+        };
         if let Some(text) = &b.text {
-            // Atomic placeholder text (img alt) sits inside
-            // the border box.
-            let trect = if b.kind == BoxKind::Atomic {
-                Rect {
-                    x: b.rect.x + bw,
-                    y: b.rect.y + bw,
-                    width: (b.rect.width - 2.0 * bw).max(0.0),
-                    height: (b.rect.height - 2.0 * bw).max(0.0),
-                }
-            } else {
-                b.rect
-            };
             ops.push(PaintOp::Text {
                 rect: shifted(trect, dx, dy),
                 text: text.clone(),
                 color: tint(b.color),
                 font_size: b.font_size,
             });
+        }
+        if let Some(url) = &b.link {
+            ops.push(PaintOp::Link(shifted(trect, dx, dy), url.clone()));
         }
     }
     if b.clip {
@@ -1034,6 +1044,7 @@ impl<'a> Ctx<'a> {
         owner: Option<NodeId>,
         out: &mut Vec<Atom>,
         space_pending: &mut bool,
+        link: &Option<String>,
     ) {
         let pst = style::pseudo_style(self.doc, node, element_style, &self.rules, elt);
         if pst.display == Display::None {
@@ -1049,7 +1060,7 @@ impl<'a> Ctx<'a> {
         for c in text.chars() {
             if is_collapsible_space(c) {
                 if !word.is_empty() {
-                    out.push(make_word(std::mem::take(&mut word), &pst, owner));
+                    out.push(make_word(std::mem::take(&mut word), &pst, owner, link));
                 }
                 *space_pending = true;
                 prev_cjk = false;
@@ -1058,20 +1069,21 @@ impl<'a> Ctx<'a> {
                     out.push(Atom::Space {
                         width: pst.space_width(),
                         owner,
+                        link: link.clone(),
                     });
                     *space_pending = false;
                 }
                 let cur_cjk = is_cjk(c);
                 if pst.word_break != WordBreak::KeepAll && !word.is_empty() && (cur_cjk || prev_cjk)
                 {
-                    out.push(make_word(std::mem::take(&mut word), &pst, owner));
+                    out.push(make_word(std::mem::take(&mut word), &pst, owner, link));
                 }
                 word.push(c);
                 prev_cjk = cur_cjk;
             }
         }
         if !word.is_empty() {
-            out.push(make_word(word, &pst, owner));
+            out.push(make_word(word, &pst, owner, link));
         }
     }
 
@@ -1404,6 +1416,7 @@ impl<'a> Ctx<'a> {
             clip: style.overflow_hidden,
             opacity: style.opacity,
             visual_offset: (0.0, 0.0),
+            link: None,
             border_color: style.border_color,
             background: style.background,
             color: style.color,
@@ -1484,6 +1497,7 @@ impl<'a> Ctx<'a> {
                     clip: false,
                     opacity: 1.0,
                     visual_offset: (0.0, 0.0),
+                    link: None,
                     border_color: Color::BLACK,
                     background: None,
                     color: style.color,
@@ -2351,6 +2365,7 @@ impl<'a> Ctx<'a> {
                                 clip: false,
                                 opacity: 1.0,
                                 visual_offset: (0.0, 0.0),
+                                link: None,
                                 border_color: Color::BLACK,
                                 background: None,
                                 color: style.color,
@@ -2698,6 +2713,7 @@ impl<'a> Ctx<'a> {
                             clip: false,
                             opacity: 1.0,
                             visual_offset: (0.0, 0.0),
+                            link: None,
                             border_color: Color::BLACK,
                             background: None,
                             color: style.color,
@@ -3328,6 +3344,7 @@ impl<'a> Ctx<'a> {
                         clip: false,
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
+                        link: None,
                         border_color: Color::BLACK,
                         background: None,
                         color: style.color,
@@ -3728,6 +3745,7 @@ impl<'a> Ctx<'a> {
                 Some(container_node),
                 &mut atoms,
                 &mut pending_space,
+                &None,
             );
         }
         for &item in items {
@@ -3739,6 +3757,7 @@ impl<'a> Ctx<'a> {
                 cb_height,
                 &mut atoms,
                 &mut pending_space,
+                &None,
             );
         }
         // Horizontal bounds of a line whose band starts at `ty`
@@ -3767,6 +3786,7 @@ impl<'a> Ctx<'a> {
                 Some(container_node),
                 &mut atoms,
                 &mut pending_space,
+                &None,
             );
         }
         // overflow-wrap: break-word / word-break: break-all:
@@ -3791,6 +3811,7 @@ impl<'a> Ctx<'a> {
                         owner,
                         valign,
                         hidden,
+                        link,
                     } if ww > width => {
                         let n = text.chars().count();
                         let per = ww / n.max(1) as f64;
@@ -3804,6 +3825,7 @@ impl<'a> Ctx<'a> {
                             owner,
                             valign,
                             hidden,
+                            link: link.clone(),
                         };
                         let mut rest = text.as_str();
                         while rest.chars().count() > take {
@@ -4009,6 +4031,7 @@ impl<'a> Ctx<'a> {
         cb_height: Option<f64>,
         out: &mut Vec<Atom>,
         space_pending: &mut bool,
+        link: &Option<String>,
     ) {
         match self.doc.node(node).kind.clone() {
             NodeKind::Text(text) => {
@@ -4045,6 +4068,7 @@ impl<'a> Ctx<'a> {
                                             std::mem::take(&mut word),
                                             parent_style,
                                             owner,
+\slink,
                                         ));
                                     }
                                     spaces += 1;
@@ -4057,6 +4081,7 @@ impl<'a> Ctx<'a> {
                                                 out.push(Atom::Space {
                                                     width: parent_style.space_width(),
                                                     owner,
+                                                    link: link.clone(),
                                                 });
                                             }
                                         }
@@ -4067,12 +4092,13 @@ impl<'a> Ctx<'a> {
                                 }
                             }
                             if !word.is_empty() {
-                                out.push(make_word(word, parent_style, owner));
+                                out.push(make_word(word, parent_style, owner, link));
                             } else if spaces > 0 && !first {
                                 for _ in 0..spaces {
                                     out.push(Atom::Space {
                                         width: parent_style.space_width(),
                                         owner,
+                                        link: link.clone(),
                                     });
                                 }
                             }
@@ -4096,6 +4122,7 @@ impl<'a> Ctx<'a> {
                                         std::mem::take(&mut word),
                                         parent_style,
                                         owner,
+\slink,
                                     ));
                                 }
                                 pending = true;
@@ -4104,6 +4131,7 @@ impl<'a> Ctx<'a> {
                                     out.push(Atom::Space {
                                         width: parent_style.space_width(),
                                         owner,
+                                        link: link.clone(),
                                     });
                                     pending = false;
                                 }
@@ -4111,7 +4139,7 @@ impl<'a> Ctx<'a> {
                             }
                         }
                         if !word.is_empty() {
-                            out.push(make_word(word, parent_style, owner));
+                            out.push(make_word(word, parent_style, owner, link));
                         }
                     }
                 } else {
@@ -4124,6 +4152,7 @@ impl<'a> Ctx<'a> {
                                     std::mem::take(&mut word),
                                     parent_style,
                                     owner,
+\slink,
                                 ));
                             }
                             *space_pending = true;
@@ -4133,6 +4162,7 @@ impl<'a> Ctx<'a> {
                                 out.push(Atom::Space {
                                     width: parent_style.space_width(),
                                     owner,
+                                    link: link.clone(),
                                 });
                                 *space_pending = false;
                             }
@@ -4150,6 +4180,7 @@ impl<'a> Ctx<'a> {
                                     std::mem::take(&mut word),
                                     parent_style,
                                     owner,
+\slink,
                                 ));
                             }
                             word.push(c);
@@ -4157,7 +4188,7 @@ impl<'a> Ctx<'a> {
                         }
                     }
                     if !word.is_empty() {
-                        out.push(make_word(word, parent_style, owner));
+                        out.push(make_word(word, parent_style, owner, link));
                     }
                 }
             }
@@ -4167,6 +4198,17 @@ impl<'a> Ctx<'a> {
                     return;
                 }
                 let tag = self.tag_of(node).to_string();
+                // Inline-link context: an <a href> stamps its
+                // subtree; nested content keeps the nearest
+                // enclosing link.
+                let my_link: Option<String> = if tag == "a" {
+                    self.doc
+                        .get_attribute(node, "href")
+                        .filter(|h| !h.is_empty())
+                        .map(|h| h.to_string())
+                } else {
+                    link.clone()
+                };
                 if tag == "br" {
                     out.push(Atom::Break {
                         line_height: st.line_height_px(),
@@ -4179,6 +4221,7 @@ impl<'a> Ctx<'a> {
                         out.push(Atom::Space {
                             width: parent_style.space_width(),
                             owner,
+                            link: link.clone(),
                         });
                         *space_pending = false;
                     }
@@ -4203,6 +4246,7 @@ impl<'a> Ctx<'a> {
                         },
                         gray_bg: is_img && st.background.is_none(),
                         background: st.background,
+                        link: link.clone(),
                     });
                     return;
                 }
@@ -4211,6 +4255,7 @@ impl<'a> Ctx<'a> {
                         out.push(Atom::Space {
                             width: parent_style.space_width(),
                             owner,
+                            link: link.clone(),
                         });
                         *space_pending = false;
                     }
@@ -4262,10 +4307,11 @@ impl<'a> Ctx<'a> {
                     Some(node),
                     out,
                     space_pending,
+                    &my_link,
                 );
                 let child_ids: Vec<NodeId> = self.doc.node(node).children.clone();
                 for child in child_ids {
-                    self.flatten(child, &st, Some(node), cb_width, cb_height, out, space_pending);
+                    self.flatten(child, &st, Some(node), cb_width, cb_height, out, space_pending, &my_link);
                 }
                 self.pseudo_content_atoms(
                     node,
@@ -4274,6 +4320,7 @@ impl<'a> Ctx<'a> {
                     Some(node),
                     out,
                     space_pending,
+                    &my_link,
                 );
             }
             _ => {}
@@ -4291,10 +4338,12 @@ enum Atom {
         owner: Option<NodeId>,
         valign: VerticalAlign,
         hidden: bool,
+        link: Option<String>,
     },
     Space {
         width: f64,
         owner: Option<NodeId>,
+        link: Option<String>,
     },
     Atomic {
         node: NodeId,
@@ -4312,6 +4361,7 @@ enum Atom {
         /// alt text (img without a CSS background).
         gray_bg: bool,
         background: Option<Color>,
+        link: Option<String>,
     },
     /// A fully laid-out inline-block subtree (laid out at a
     /// tentative origin, shifted into place at emit time).
@@ -4519,6 +4569,7 @@ fn emit_line(
                     line_height,
                     color,
                     hidden,
+                    link,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -4539,6 +4590,7 @@ fn emit_line(
                         clip: false,
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
+                        link: link.clone(),
                         border_color: Color::BLACK,
                         background: None,
                         color: *color,
@@ -4557,6 +4609,7 @@ fn emit_line(
                     gray_bg,
                     background,
                     font_size,
+                    link,
                     ..
                 } => {
                     fragments.push(LayoutBox {
@@ -4577,6 +4630,7 @@ fn emit_line(
                         clip: false,
                         opacity: 1.0,
                         visual_offset: (0.0, 0.0),
+                        link: link.clone(),
                         border_color: Color::BLACK,
                         background: if *gray_bg {
                             Some(Color {
@@ -4640,6 +4694,7 @@ fn emit_line(
                     clip: false,
                     opacity: 1.0,
                     visual_offset: (0.0, 0.0),
+                    link: None,
                     border_color: Color::BLACK,
                     background: None,
                     color: Color::BLACK,
@@ -4743,7 +4798,7 @@ fn ellipsize_line(
         line.pop();
     }
     let ex = line.last().map(|(a, x)| x + a.width()).unwrap_or(lx);
-    let ell = make_word("\u{2026}".to_string(), style, Some(owner));
+    let ell = make_word("\u{2026}".to_string(), style, Some(owner), &None);
     line.push((ell, ex));
 }
 
@@ -4763,7 +4818,12 @@ fn is_cjk(c: char) -> bool {
         | 0xFFE0..=0xFFE6)
 }
 
-fn make_word(text: String, style: &ComputedStyle, owner: Option<NodeId>) -> Atom {
+fn make_word(
+    text: String,
+    style: &ComputedStyle,
+    owner: Option<NodeId>,
+    link: &Option<String>,
+) -> Atom {
     let text = apply_text_transform(&text, style.text_transform);
     Atom::Word {
         width: text.chars().count() as f64 * style.char_width(),
@@ -4774,6 +4834,7 @@ fn make_word(text: String, style: &ComputedStyle, owner: Option<NodeId>) -> Atom
         owner,
         valign: style.vertical_align,
         hidden: style.visibility_hidden,
+        link: link.clone(),
     }
 }
 
@@ -6827,6 +6888,38 @@ mod tests {
             !ops.iter().any(|op| matches!(op, PaintOp::Text { .. })),
             "no alt text: {ops:?}"
         );
+    }
+
+    #[test]
+    fn link_paint_ops_carry_href() {
+        let links = |ops: &[PaintOp]| -> Vec<(Rect, String)> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    PaintOp::Link(r, u) => Some((*r, u.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (_, root) = lay("<p><a href=\"https://example.com/x\">link</a> plain</p>", 800.0);
+        let ls = links(&paint(&root));
+        assert_eq!(ls.len(), 1, "one link: {ls:?}");
+        assert_eq!(ls[0].1, "https://example.com/x");
+        assert!(close(ls[0].0.x, 8.0) && close(ls[0].0.width, 38.4), "link rect: {ls:?}");
+
+        // Nested inline elements inherit the link.
+        let (_, root) = lay("<p><a href=\"/in\"><span>nested</span></a></p>", 800.0);
+        let ls = links(&paint(&root));
+        assert_eq!(ls.len(), 1, "nested link: {ls:?}");
+        assert_eq!(ls[0].1, "/in");
+
+        // Linked image (no alt) still gets a clickable area.
+        let (_, root) = lay("<p><a href=\"https://example.com/i\"><img width=\"10\" height=\"10\"></a></p>", 800.0);
+        let ls = links(&paint(&root));
+        assert_eq!(ls.len(), 1, "img link: {ls:?}");
+
+        // Plain text: no link ops.
+        let (_, root) = lay("<p>plain</p>", 800.0);
+        assert!(links(&paint(&root)).is_empty());
     }
 
     #[test]

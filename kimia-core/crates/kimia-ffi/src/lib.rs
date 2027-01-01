@@ -98,6 +98,23 @@ fn layout_paint_list(html: &str, viewport_width: f64) -> Option<String> {
                     rect.x, rect.y, font_size, color.r, color.g, color.b, color.a, esc
                 );
             }
+            kimia_layout::PaintOp::Link(r, url) => {
+                let mut esc = String::with_capacity(url.len());
+                for ch in url.chars() {
+                    match ch {
+                        '\\' => esc.push_str("\\\\"),
+                        '\n' => esc.push_str("\\n"),
+                        '\r' => esc.push_str("\\r"),
+                        '\t' => esc.push_str("\\t"),
+                        _ => esc.push(ch),
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "L {:.2} {:.2} {:.2} {:.2} {}",
+                    r.x, r.y, r.width, r.height, esc
+                );
+            }
         }
     }
     Some(out)
