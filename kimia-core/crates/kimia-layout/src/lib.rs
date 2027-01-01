@@ -5004,8 +5004,6 @@ fn emit_line(
                         font_italic: *font_italic,
                         box_shadow: Default::default(),
                         image: None,
-                        font_weight: 400,
-                        font_italic: false,
                         border_radius: Length::Px(0.0),
                         outline_width: 0.0,
                         outline_offset: 0.0,
